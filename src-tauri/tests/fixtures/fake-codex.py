@@ -11,6 +11,7 @@ FAKE_CODEX_DIR (tests/chatgpt.rs `Fake`), so tests can run side by side:
   `version`; `account` (null: signed out); `limits` (the answer of
   `account/rateLimits/read`); `login`: `ok`, `fail`, `wait` or `badLink`;
   `refuse`: {method: message}; `silent`: [methods it never answers];
+  `slow`: {method: seconds before it answers};
   `crash`: the method it ends at; `startError`: ends at once with this.
   `config`: more of the person's settings (`config/read`).
 * `log.jsonl`: `{"start": {argv, env, cwd}}`, then each line it read
@@ -24,8 +25,17 @@ not), `[net <host>]`, `[patch <path>,…]`, `[askpatch <path>,…]`, `[access <d
 `[ask]`, `[app]`, `[plan]`, `[search <words>]`, `[picture <words>]`,
 `[nopicture]`, `[mc <tool> <json>]` (calls Mother Claude's tool; `[mc list]`
 names the ones it is offered), `[wait]` (until it is steered or interrupted),
-`[busy]` (takes no steer), `[fail <why>]`, `[crash]`, `[agent <command>]` (an
-agent's thread asks), `[say <text>]` (the answer; else "You said: …").
+`[busy]` (takes no steer), `[fail <why>]`, `[crash]`, `[say <text>]` (the
+answer; else "You said: …"), `[runin <dir> <command>]` (asks to run it there),
+`[askmove <from>,<to>]`, `[deaf]` (the turn ends without taking the message),
+`[nap <seconds>]` (it reads nothing for a while).
+
+An agent of the turn has a thread of its own, which Codex announces nowhere:
+`[agent <command>]` asks as one the call that started it names, `[stray
+<command>]` as one only `thread/read` can place, `[agentpatch <path>]` asks
+about a change; `[later <command>]` asks while the turn itself ends, and
+`[leave <command>]` too, but is over, unanswered, once the file `go-on` is
+there.
 """
 import base64
 import json
@@ -220,7 +230,7 @@ class Thread:
             "extra": None,
             "forkedFromId": d.get("forkedFrom"),
             "attachedToThreadId": None,
-            "parentThreadId": None,
+            "parentThreadId": d.get("parent"),
             "preview": d.get("preview", ""),
             "ephemeral": False,
             "section": None,
@@ -380,14 +390,14 @@ class Turn:
     def tell_resolved(self, call):
         tell("serverRequest/resolved", {"threadId": self.t.id, "requestId": call})
 
-    def command(self, command, ask=False, host=None, thread=None):
+    def command(self, command, ask=False, host=None, cwd=None):
         item = {
             "type": "commandExecution",
             "id": "exec-" + str(uuid.uuid4()),
             "pluginId": None,
             "scriptPath": None,
             "command": f"/bin/zsh -lc '{command}'",
-            "cwd": self.t.data["cwd"],
+            "cwd": cwd or self.t.data["cwd"],
             "processId": None,
             "source": "unifiedExecStartup",
             "status": "inProgress",
@@ -402,8 +412,6 @@ class Turn:
             more = {}
             if host:
                 more["networkApprovalContext"] = {"host": host, "protocol": "https"}
-            if thread:
-                more["threadId"] = thread
             answer = self.ask(
                 "item/commandExecution/requestApproval",
                 **{
@@ -432,13 +440,15 @@ class Turn:
         )
         self.end(item)
 
-    def patch(self, path, ask=False):
+    def patch(self, path, ask=False, to=None):
+        changes = [{"path": p, "kind": {"type": "add"}, "diff": "hello\n"} for p in path.split(",")]
+        if to:
+            kind = {"type": "update", "move_path": to}
+            changes = [{"path": path, "kind": kind, "diff": f"\n\nMoved to: {to}"}]
         item = {
             "type": "fileChange",
             "id": "exec-" + str(uuid.uuid4()),
-            "changes": [
-                {"path": p, "kind": {"type": "add"}, "diff": "hello\n"} for p in path.split(",")
-            ],
+            "changes": changes,
             "status": "inProgress",
         }
         self.begin(dict(item))
@@ -541,6 +551,61 @@ class Turn:
         item["startedAtMs"] = now_ms()
         self.end(item)
 
+    def agent(self, named=True):
+        """An agent this turn starts: a turn in a thread of its own."""
+        t = self.t
+        data = {**json.loads(json.dumps(t.data)), "id": new_id(), "items": [], "parent": t.id}
+        thread = Thread(t.server, data)
+        thread.save()
+        if named:
+            item = {
+                "type": "collabAgentToolCall",
+                "id": "exec-" + str(uuid.uuid4()),
+                "tool": "spawnAgent",
+                "status": "inProgress",
+                "senderThreadId": t.id,
+                "receiverThreadIds": [],
+                "prompt": "Do your part.",
+                "model": None,
+                "reasoningEffort": None,
+                "agentsStates": {},
+            }
+            self.begin(dict(item))
+            started = {"status": "completed", "receiverThreadIds": [thread.id]}
+            self.end({**item, **started, "startedAtMs": now_ms()})
+        turn = thread.turn = Turn(thread, {"input": []})
+        with t.server.lock:
+            t.server.threads[thread.id] = thread
+        tell("turn/started", {"threadId": thread.id, "turn": turn.view("inProgress")})
+        return turn
+
+    def works(self, how, rest):
+        """What an agent does in its turn."""
+        status = "completed"
+        try:
+            if how == "agentpatch":
+                self.patch(rest, ask=True)
+            elif how == "leave":
+                self.t.server.asks(
+                    "item/commandExecution/requestApproval",
+                    {
+                        "threadId": self.t.id,
+                        "turnId": self.id,
+                        "itemId": "exec-left",
+                        "startedAtMs": now_ms(),
+                        "command": rest,
+                        "cwd": self.t.data["cwd"],
+                    },
+                )
+                while not os.path.exists(os.path.join(DIR, "go-on")):
+                    self.pause()
+            else:
+                self.command(rest, ask=True)
+        except Interrupted:
+            status = "interrupted"
+        self.t.turn = None
+        tell("turn/completed", {"threadId": self.t.id, "turn": self.view(status)})
+
     def step(self, what, rest):
         t = self.t
         if what == "think":
@@ -559,8 +624,14 @@ class Turn:
             self.command(rest)
         elif what == "net":
             self.command("curl " + rest, ask=True, host=rest)
+        elif what == "runin":
+            there, _, command = rest.partition(" ")
+            self.command(command, ask=True, cwd=there)
         elif what in ("patch", "askpatch"):
             self.patch(rest, ask=what == "askpatch")
+        elif what == "askmove":
+            path, _, to = rest.partition(",")
+            self.patch(path, ask=True, to=to)
         elif what == "access":
             asked = {"network": None, "fileSystem": {"read": None, "write": [rest]}}
             answer = self.ask(
@@ -640,11 +711,11 @@ class Turn:
                 if not self.steerable and os.path.exists(os.path.join(DIR, "go-on")):
                     break
             self.steerable = True
-        elif what == "agent":
-            agent = new_id()
-            view = {**t.view(), "id": agent, "parentThreadId": t.id}
-            tell("thread/started", {"thread": view})
-            self.command(rest, ask=True, thread=agent)
+        elif what in ("agent", "stray", "agentpatch"):
+            self.agent(named=what != "stray").works(what, rest)
+        elif what in ("later", "leave"):
+            agent = self.agent()
+            threading.Thread(target=agent.works, args=(what, rest), daemon=True).start()
         elif what == "fail":
             raise RuntimeError(rest)
         elif what == "crash":
@@ -661,6 +732,11 @@ class Turn:
         status, error, last = "completed", None, None
         tell("thread/status/changed", {"threadId": t.id, "status": {"type": "active", "activeFlags": []}})
         tell("turn/started", {"threadId": t.id, "turn": self.view("inProgress")})
+        if "[deaf]" in json.dumps(self.given.get("input")):
+            with t.server.lock:
+                t.turn = None
+            tell("turn/completed", {"threadId": t.id, "turn": self.view("completed")})
+            return
         try:
             self.user_message(self.given)
             while True:
@@ -840,6 +916,8 @@ class Server:
         for name in os.listdir(folder) if os.path.isdir(folder) else []:
             if name.endswith(".json"):
                 view = self.stored(name[:-5]).view()
+                if view["parentThreadId"]:
+                    continue
                 text = f"{view['name'] or ''} {view['preview']}".lower()
                 if (p.get("searchTerm") or "").lower() in text:
                     found.append(view)
@@ -897,7 +975,14 @@ class Server:
         text = " ".join(i.get("text", "") for i in p["input"])
         thread.data.setdefault("preview", text)
         turn = thread.turn = Turn(thread, p)
-        self.after = lambda: threading.Thread(target=turn.play, daemon=True).start()
+        nap = re.search(r"\[nap ([\d.]+)\]", text)
+
+        def after():
+            threading.Thread(target=turn.play, daemon=True).start()
+            if nap:
+                time.sleep(float(nap[1]))
+
+        self.after = after
         return {"turn": turn.view("inProgress")}
 
     def turn_steer(self, p):
@@ -913,9 +998,18 @@ class Server:
 
     def turn_interrupt(self, p):
         turn = self.loaded(p).turn
+        if p["turnId"] == "":
+            # Whichever runs, if one does.
+            if turn is not None:
+                turn.stop.set()
+            return {}
         if turn is None or turn.id != p["turnId"]:
             raise Refused("no active turn to interrupt")
         turn.stop.set()
+        return {}
+
+    def settings_update(self, p):
+        self.apply(self.loaded(p).data, p)
         return {}
 
     def nothing(self, _p):
@@ -993,6 +1087,7 @@ class Server:
         "thread/items/list": items_list,
         "thread/items/read": items_read,
         "thread/backgroundTerminals/clean": nothing,
+        "thread/settings/update": settings_update,
         "turn/start": turn_start,
         "turn/steer": turn_steer,
         "turn/interrupt": turn_interrupt,
@@ -1038,13 +1133,21 @@ class Server:
             die(f"the fake ends at {method}")
         if method in OPTIONS.get("silent", []):
             return
-        self.after = None
+        slow = OPTIONS.get("slow", {}).get(method)
+        if slow:
+            threading.Timer(slow, self.reply, (method, call, message)).start()
+        else:
+            self.reply(method, call, message)
+
+    def reply(self, method, call, message):
         try:
             with self.lock:
+                self.after = None
                 result = self.answer(method, message.get("params") or {})
+                after = self.after
             out({"id": call, "result": result})
-            if self.after:
-                self.after()
+            if after:
+                after()
         except Refused as e:
             out({"id": call, "error": {"code": e.code, "message": str(e)}})
 

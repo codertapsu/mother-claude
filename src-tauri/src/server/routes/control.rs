@@ -293,7 +293,10 @@ async fn deliver_on(
         // Nothing reaches it: refused before a pause lets go of what it holds.
         Route::None(s) => return Err(no_channel(s)),
         Route::Owned => return deliver_owned(state, ctx, id, text, images).await,
-        Route::ChatGpt => return crate::chatgpt::threads::send(state, id, text, images).await,
+        Route::ChatGpt => {
+            let may = ctx.may_dangerous();
+            return crate::chatgpt::threads::send(state, may, id, text, images).await;
+        }
         _ => {}
     }
     // Someone chose to go on with it: a usage pause leaves it alone now (one
@@ -311,7 +314,10 @@ async fn deliver_on(
         }
         // Answered above, as is `Route::None`.
         Route::Owned => return owned::send_as(state, ctx.may_dangerous(), id, text, images).await,
-        Route::ChatGpt => return crate::chatgpt::threads::send(state, id, text, images).await,
+        Route::ChatGpt => {
+            let may = ctx.may_dangerous();
+            return crate::chatgpt::threads::send(state, may, id, text, images).await;
+        }
         Route::Tmux(s) => match tmux::send_text_as(state, ctx, &s, text).await {
             Ok(()) => Delivery::Relayed,
             // The pane cannot be reached from here (custom socket, tmux gone)
@@ -777,7 +783,7 @@ pub async fn continue_session(
     }
     gate_unapproved(&state, &ctx, &id).await?;
     if !s.is_claude() {
-        let new_id = continue_chatgpt(&state, &id, req).await?;
+        let new_id = continue_chatgpt(&state, ctx.may_dangerous(), &id, req).await?;
         let forked = new_id != id;
         return Ok((
             StatusCode::CREATED,
@@ -796,7 +802,12 @@ pub async fn continue_session(
 
 /// Go on with a ChatGPT conversation — in a copy with `fork` — with the
 /// settings and the message it brings.
-async fn continue_chatgpt(state: &AppState, id: &str, req: ContinueRequest) -> ApiResult<String> {
+async fn continue_chatgpt(
+    state: &AppState,
+    may_dangerous: bool,
+    id: &str,
+    req: ContinueRequest,
+) -> ApiResult<String> {
     use crate::chatgpt::threads;
     let id = if req.fork == Some(true) {
         threads::copy(state, id).await?
@@ -812,7 +823,7 @@ async fn continue_chatgpt(state: &AppState, id: &str, req: ContinueRequest) -> A
     }
     let prompt = req.prompt.unwrap_or_default();
     if !prompt.trim().is_empty() || !req.images.is_empty() {
-        threads::send(state, &id, &prompt, &req.images).await?;
+        threads::send(state, may_dangerous, &id, &prompt, &req.images).await?;
     }
     Ok(id)
 }

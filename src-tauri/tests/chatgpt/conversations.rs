@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use super::{kept, Fake, Test};
 
+mod edges;
 mod live;
 mod together;
 
@@ -520,16 +521,6 @@ async fn sites_files_access_questions_and_apps_are_cards_too() {
     assert!(said[0].contains("\"write\": [\"/other\"]"), "{said:?}");
     assert_eq!(said[1], "text: The tone is ['Warm'].");
     assert_eq!(said[2], "text: The app: decline.");
-}
-
-#[tokio::test]
-async fn an_agents_question_is_its_conversations() {
-    let t = Test::on(json!({})).await;
-    let id = t.talk("[agent make release]").await;
-    let card = t.card(&id).await;
-    assert_eq!(card["input"]["command"], "make release");
-    t.respond(&id, &card, json!({ "decision": "allow" })).await;
-    t.done(&id).await;
 }
 
 #[tokio::test]

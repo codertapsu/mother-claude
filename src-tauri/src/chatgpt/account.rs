@@ -90,6 +90,8 @@ pub struct SignInView {
 struct SignIn {
     /// Codex's id of it.
     id: String,
+    /// The Codex process it waits in.
+    process: u64,
     link: Link,
     view: SignInView,
 }
@@ -356,7 +358,9 @@ fn merge_limits(limits: &mut Limits, told: &Value, at: i64) -> bool {
     before != (limits.windows.clone(), limits.reached)
 }
 
-/// Read the account and its limits now. Its failure is kept for the view.
+/// Read the account and its limits now. Its failure is kept for the view. In
+/// a task of its own: when who asked goes away, it would stay *being read*
+/// for good.
 pub async fn read(state: &AppState) {
     {
         let mut known = state.chatgpt.account.lock();
@@ -365,6 +369,11 @@ pub async fn read(state: &AppState) {
         }
         known.reading = true;
     }
+    let state = state.clone();
+    let _ = tokio::spawn(async move { read_now(&state).await }).await;
+}
+
+async fn read_now(state: &AppState) {
     super::publish(state, "status");
     let outcome = ask(state).await;
     {
@@ -495,13 +504,17 @@ fn end_sign_in(
     ended
 }
 
-/// Codex ended: so did a sign-in that waited in it.
-pub fn ended(state: &AppState, why: Option<&str>) {
+/// A Codex process ended: so did a sign-in that waited in it.
+pub fn ended(state: &AppState, process: u64, why: Option<&str>) {
+    let known = state.chatgpt.account.lock().sign_in.clone();
+    let Some(in_it) = known.filter(|s| s.process == process) else {
+        return;
+    };
     let error = why.map_or_else(
         || "Codex ended before the sign-in was finished.".to_string(),
         |w| format!("Codex ended before the sign-in was finished: {w}"),
     );
-    end_sign_in(state, None, SignInState::Failed, Some(error));
+    end_sign_in(state, Some(&in_it.id), SignInState::Failed, Some(error));
 }
 
 /// Why a sign-in did not start, open or end.
@@ -534,10 +547,10 @@ pub async fn sign_in(state: &AppState) -> Result<SignInView, SignInError> {
     if state.chatgpt.account.is_signing_in() {
         return open(state, Browser::Default);
     }
-    let answer = state
+    let (process, answer) = state
         .chatgpt
         .rpc
-        .call(state, "account/login/start", json!({ "type": "chatgpt" }))
+        .call_at(state, "account/login/start", json!({ "type": "chatgpt" }))
         .await?;
     let id = answer.get("loginId").and_then(Value::as_str).unwrap_or("");
     let link = answer
@@ -556,6 +569,7 @@ pub async fn sign_in(state: &AppState) -> Result<SignInView, SignInError> {
     };
     state.chatgpt.account.lock().sign_in = Some(SignIn {
         id: id.to_string(),
+        process,
         link,
         view,
     });

@@ -470,10 +470,12 @@ pub async fn sync_pending(state: &AppState, session_id: &str) {
         if s.pending.iter().any(|p| p.answerable) {
             s.status = SessionStatus::Waiting;
         } else if s.status == SessionStatus::Waiting && s.pending.is_empty() {
-            s.status = if s.live {
-                SessionStatus::Working
-            } else {
-                SessionStatus::Ended
+            // What an agent asks outlives its ChatGPT conversation's turn.
+            let rests = !s.is_claude() && !state.chatgpt.threads.is_working(session_id);
+            s.status = match (s.live, rests) {
+                (true, false) => SessionStatus::Working,
+                (true, true) => SessionStatus::Idle,
+                (false, _) => SessionStatus::Ended,
             };
         }
         // The refresh's activity says more (what runs, what resumes it,

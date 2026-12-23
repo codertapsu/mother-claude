@@ -516,58 +516,66 @@ fn reply_of(reply: &Reply, decision: &Decision) -> Value {
     }
 }
 
-/// Codex asks something about a conversation. On the reader: the card waits
-/// in a task of its own.
+/// Codex asks something about a conversation, or an agent of one does. On
+/// the reader: the card waits in a task of its own.
 pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) {
     let threads = &state.chatgpt.threads;
-    let owner = params
-        .get("threadId")
-        .and_then(Value::as_str)
-        .and_then(|t| threads.owner_of(t));
-    let made = owner.as_deref().and_then(|id| {
-        let running = text(&params, "itemId").and_then(|item| threads.running_item(id, item));
-        item_for(
-            method,
-            &params,
-            id,
-            running.as_ref(),
-            threads.cwd_of(id).as_deref(),
-        )
-    });
-    let Some((item, reply)) = made else {
-        tracing::debug!(
-            method,
-            "Codex asked something Mother Claude does not answer"
-        );
-        state
-            .chatgpt
-            .rpc
-            .refuse(&asked, "Mother Claude does not answer this.")
-            .await;
-        return;
-    };
-    let state = state.clone();
+    let thread = text(&params, "threadId").unwrap_or("").to_string();
+    // The change it is about, as long as Codex makes it.
+    let running = text(&params, "itemId").and_then(|item| threads.running_item(&thread, item));
+    let owner = threads.owner_of(&thread);
+    threads.cards.expect(&asked, &thread);
+    let (state, method) = (state.clone(), method.to_string());
     tokio::spawn(async move {
+        let threads = &state.chatgpt.threads;
+        let owner = match owner {
+            // A picture for a session of Claude's asks nobody.
+            None if !state.chatgpt.drawing.has(&thread) => {
+                super::threads::find_owner(&state, asked.process(), &thread).await
+            }
+            known => known,
+        };
+        let made = owner.as_deref().and_then(|id| {
+            let cwd = threads.cwd_of(id);
+            item_for(&method, &params, id, running.as_ref(), cwd.as_deref())
+        });
+        let Some((mut item, reply)) = made else {
+            tracing::debug!(
+                method,
+                "Codex asked something Mother Claude does not answer"
+            );
+            if threads.cards.take(&asked) {
+                let why = "Mother Claude does not answer this.";
+                state.chatgpt.rpc.refuse(&asked, why).await;
+            }
+            return;
+        };
         let id = item.session_id.clone();
+        let mut agent = None;
+        if id != thread {
+            // Its card outlives the conversation's own turn.
+            item.agent_id = Some(thread);
+            let what = item.detail.as_deref().unwrap_or(&item.title);
+            agent = Some(clip(what.lines().next().unwrap_or(""), 200));
+        }
         let (guard, rx) = pending::raise(&state, item).await;
-        state
-            .chatgpt
-            .threads
-            .cards
-            .put(&asked, guard.id().to_string());
-        let decision = match pending::wait_end(rx, pending::DEFAULT_TIMEOUT).await {
+        if !threads.cards.put(&asked, guard.id()) {
+            // Codex went on without the answer while the card was made.
+            return;
+        }
+        let end = pending::wait_end(rx, pending::DEFAULT_TIMEOUT).await;
+        let waits = threads.cards.take(&asked);
+        let decision = match end {
             WaitEnd::Decided(d) => d,
             WaitEnd::TimedOut => {
                 guard.expire();
                 Decision::deny(None)
             }
             // Withdrawn: the turn ended, or Codex has its answer.
-            WaitEnd::Closed => {
-                state.chatgpt.threads.cards.take(&asked);
-                return;
-            }
+            WaitEnd::Closed if !waits => return,
+            // By somebody else, and Codex still waits.
+            WaitEnd::Closed => Decision::deny(None),
         };
-        state.chatgpt.threads.cards.take(&asked);
         state
             .chatgpt
             .rpc
@@ -584,8 +592,13 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
             }
         } else if let Some(why) = decision.message.filter(|m| !m.trim().is_empty()) {
             // Codex takes a no without a reason: the reason is a message to
-            // the same turn.
-            super::threads::send(&state, &id, &why, &[])
+            // the conversation, with the right of who wrote it. An agent's
+            // is asked about there by what it is for.
+            let why = match agent {
+                Some(what) => format!("About what an agent of yours asked (“{what}”): {why}"),
+                None => why,
+            };
+            super::threads::send(&state, decision.may_dangerous, &id, &why, &[])
                 .await
                 .map(|_| ())
         } else {
@@ -598,11 +611,12 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
 }
 
 /// `serverRequest/resolved`: Codex does not wait for this answer any more.
-pub async fn resolved(state: &AppState, params: &Value) {
+pub async fn resolved(state: &AppState, process: u64, params: &Value) {
     let Some(request) = params.get("requestId") else {
         return;
     };
-    if let Some(card) = state.chatgpt.threads.cards.take_request(request) {
+    let cards = &state.chatgpt.threads.cards;
+    for card in cards.take_request(process, request) {
         pending::withdraw(state, &card, "answered elsewhere").await;
     }
 }

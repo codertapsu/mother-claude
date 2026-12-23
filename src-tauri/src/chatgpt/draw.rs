@@ -50,6 +50,8 @@ struct End {
 
 #[derive(Debug)]
 struct Job {
+    /// The Codex process it is made in.
+    process: u64,
     end: End,
     done: Option<oneshot::Sender<End>>,
 }
@@ -70,9 +72,15 @@ impl Drawing {
         !self.lock().is_empty()
     }
 
-    fn begin(&self, id: &str) -> oneshot::Receiver<End> {
+    /// One of these is made in conversation `id`.
+    pub(super) fn has(&self, id: &str) -> bool {
+        self.lock().contains_key(id)
+    }
+
+    fn begin(&self, process: u64, id: &str) -> oneshot::Receiver<End> {
         let (done, wait) = oneshot::channel();
         let job = Job {
+            process,
             end: End::default(),
             done: Some(done),
         };
@@ -84,9 +92,10 @@ impl Drawing {
         self.lock().remove(id);
     }
 
-    /// Codex ended: who waits hears nothing more.
-    pub(super) fn clear(&self) {
-        self.lock().clear();
+    /// A Codex process ended: who waits for one of its pictures hears
+    /// nothing more.
+    pub(super) fn clear(&self, process: u64) {
+        self.lock().retain(|_, job| job.process != process);
     }
 
     /// Something happened in a conversation: whether it was one of these.
@@ -160,6 +169,39 @@ pub struct Ask {
     pub references: Vec<ImageInput>,
 }
 
+/// The conversation of one picture, for as long as somebody wants it. When
+/// nobody does any more — it is made, or the session that asked was
+/// stopped — what still runs in it is stopped and Codex lets go of it.
+struct Making {
+    state: AppState,
+    process: u64,
+    id: String,
+    /// Its turn is over.
+    done: bool,
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.state.chatgpt.drawing.forget(&self.id);
+        let Ok(tasks) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (state, process, done) = (self.state.clone(), self.process, self.done);
+        let id = std::mem::take(&mut self.id);
+        tasks.spawn(async move {
+            let rpc = &state.chatgpt.rpc;
+            if !done {
+                // Whichever turn runs.
+                let stop = json!({ "threadId": id, "turnId": "" });
+                let _ = rpc.call_in(process, "turn/interrupt", stop).await;
+            }
+            let _ = rpc
+                .call_in(process, "thread/unsubscribe", json!({ "threadId": id }))
+                .await;
+        });
+    }
+}
+
 /// Have ChatGPT make a picture.
 pub async fn draw(state: &AppState, ask: Ask) -> ApiResult<images::Bytes> {
     let references = crate::claude::owned::validate_images(&ask.references)?;
@@ -198,12 +240,16 @@ pub async fn draw(state: &AppState, ask: Ask) -> ApiResult<images::Bytes> {
         .await
         .map_err(rpc_error)?;
     let id = threads::thread_id(&answer)?;
-    let wait = state.chatgpt.drawing.begin(&id);
+    let wait = state.chatgpt.drawing.begin(process, &id);
+    let mut making = Making {
+        state: state.clone(),
+        process,
+        id: id.clone(),
+        done: false,
+    };
     let end = turn(state, process, &id, &ask.prompt, &references, wait).await;
-    state.chatgpt.drawing.forget(&id);
-    let _ = rpc
-        .call_in(process, "thread/unsubscribe", json!({ "threadId": id }))
-        .await;
+    making.done = end.is_ok();
+    drop(making);
     let root = images::made_in(state);
     let made = tokio::task::spawn_blocking(move || picture_of(end?, root.as_deref()));
     made.await.map_err(|e| ApiError::internal(e.to_string()))?
@@ -220,32 +266,21 @@ async fn turn(
 ) -> ApiResult<End> {
     let rpc = &state.chatgpt.rpc;
     let input = threads::input_of(prompt, references);
-    let started = rpc
-        .call_in(
-            process,
-            "turn/start",
-            json!({ "threadId": id, "input": input }),
-        )
-        .await
-        .map_err(rpc_error)?;
+    rpc.call_in(
+        process,
+        "turn/start",
+        json!({ "threadId": id, "input": input }),
+    )
+    .await
+    .map_err(rpc_error)?;
     match tokio::time::timeout(LIMIT, wait).await {
         Ok(Ok(end)) => Ok(end),
         Ok(Err(_)) => Err(rpc_error(RpcError::Gone(None))),
-        Err(_) => {
-            let turn = started.pointer("/turn/id").cloned().unwrap_or(Value::Null);
-            let _ = rpc
-                .call_in(
-                    process,
-                    "turn/interrupt",
-                    json!({ "threadId": id, "turnId": turn }),
-                )
-                .await;
-            Err(ApiError::new(
-                axum::http::StatusCode::GATEWAY_TIMEOUT,
-                "chatgpt_timeout",
-                "ChatGPT did not finish the picture in five minutes.",
-            ))
-        }
+        Err(_) => Err(ApiError::new(
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "chatgpt_timeout",
+            "ChatGPT did not finish the picture in five minutes.",
+        )),
     }
 }
 
@@ -299,8 +334,10 @@ mod tests {
         let d = Drawing::default();
         let item = json!({ "item": { "type": "agentMessage", "id": "m", "text": "Here." } });
         assert!(!told(&d, "item/completed", item.clone()), "nobody's");
-        let mut wait = d.begin(ID);
-        assert!(d.any());
+        let mut wait = d.begin(1, ID);
+        assert!(d.any() && d.has(ID));
+        d.clear(0);
+        assert!(d.any(), "another Codex ended");
         let picture = json!({ "type": "imageGeneration", "id": "i", "savedPath": "/x.png" });
         assert!(told(&d, "item/completed", json!({ "item": picture })));
         assert!(told(&d, "item/completed", item));
@@ -313,7 +350,7 @@ mod tests {
         let end = wait.try_recv().unwrap();
         assert_eq!(end.said.as_deref(), Some("Here."));
         assert_eq!(end.picture.unwrap()["savedPath"], "/x.png");
-        d.forget(ID);
+        d.clear(1);
         assert!(!d.any());
     }
 

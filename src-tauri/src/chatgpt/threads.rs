@@ -32,15 +32,15 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::routes::rpc_error;
-use super::rpc::RpcError;
+use super::rpc::{Asked, RpcError};
 use super::{events, transcript};
 use crate::claude::activity::tool_activity;
 use crate::claude::model::{
     Access, Activity, ActivityKind, ApproveVia, Assistant, AttachCap, ContextFill, ControlCaps,
     ControlChannel, Delivery, ImageInput, InterruptCap, LastError, LifecycleCaps, MessageCap,
-    MessageReceipt, ModelInfo, PendingPreview, QueueStatus, QueueVia, QueuedMessage, RenameCap,
-    SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface, Todo,
-    TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
+    MessageReceipt, ModelInfo, NoticeLevel, PendingPreview, QueueStatus, QueueVia, QueuedMessage,
+    RenameCap, SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface,
+    Todo, TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
 };
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
@@ -59,6 +59,11 @@ const KEEP: usize = 1000;
 pub const TEXT_MAX: usize = 1024 * 1024;
 /// The longest name.
 const NAME_MAX: usize = 120;
+/// Turns a message starts that never take it (a hook of the person's Codex
+/// refuses it, a server it needs does not start), before it waits for them.
+const TRIES: u8 = 2;
+/// A stop waits this long for a message on its way out.
+const GATE_WAIT: Duration = Duration::from_secs(20);
 /// Live text goes out in pieces at least this far apart.
 const DELTA_GAP: Duration = Duration::from_millis(50);
 
@@ -151,14 +156,34 @@ pub struct Kept {
 }
 
 /// A message Codex has not taken into a turn yet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Waiting {
     id: String,
     text: String,
     images: Vec<ImageInput>,
     at: i64,
-    /// Codex has it (a steer); else it waits here for the turn's end.
+    /// Codex has it; else it waits here for the turn's end.
     given: bool,
+    /// The turn it was given to, once that has a name.
+    turn: Option<String>,
+    /// … to start it, not into one that ran.
+    starts: bool,
+    /// Turns it started that did not take it ([`TRIES`]).
+    tries: u8,
+    /// Not sent again by itself: the person sends it or takes it back.
+    stuck: bool,
+    /// From somebody without the dangerous right: never into a turn that
+    /// asks nobody, also when it may do so only since this was sent.
+    restricted: bool,
+}
+
+impl Waiting {
+    /// Codex does not have it any more.
+    fn take_back(&mut self) {
+        self.given = false;
+        self.starts = false;
+        self.turn = None;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +191,8 @@ struct Turn {
     id: String,
     started: Instant,
     started_at: i64,
+    /// What it may do: what it began with, whatever is chosen meanwhile.
+    access: Access,
 }
 
 /// Live text on its way out.
@@ -182,6 +209,8 @@ struct Conversation {
     /// The Codex process it is open in.
     open_in: Option<u64>,
     turn: Option<Turn>,
+    /// What it may do as Codex has it: a turn begins with that.
+    held: Access,
     /// The turn that ended last (its start may be heard of later).
     ended_turn: Option<String>,
     activity: Option<Activity>,
@@ -208,34 +237,101 @@ struct Conversation {
     reading: Arc<AsyncMutex<()>>,
 }
 
+impl Conversation {
+    /// Nobody is asked about what it does: as it is set, or as the turn that
+    /// runs began. A message goes into that turn.
+    fn unprompted(&self) -> bool {
+        let running = self.turn.as_ref().map(|t| t.access);
+        self.kept.access == Access::Full || running == Some(Access::Full)
+    }
+
+    /// The turn `turn` is over: what it was given and never took waits
+    /// again, but not for ever — one that several turns did not take is the
+    /// person's. Whether some goes with the next turn, and the words of the
+    /// ones that stay.
+    fn left_by(&mut self, turn: &str) -> (bool, Vec<String>) {
+        let (mut left, mut untaken) = (false, Vec::new());
+        for w in &mut self.waiting {
+            if w.given && w.turn.as_deref() == Some(turn) {
+                w.take_back();
+            }
+            if w.given || w.stuck {
+                continue;
+            }
+            if w.tries < TRIES {
+                left = true;
+            } else {
+                w.stuck = true;
+                untaken.push(clip(&w.text, 120));
+            }
+        }
+        (left, untaken)
+    }
+}
+
 /// The conversations (`state.chatgpt.threads`).
 #[derive(Debug, Default)]
 pub struct Threads {
     all: Mutex<HashMap<String, Conversation>>,
     /// Agents a conversation started: their thread, and whose it is.
     agents: Mutex<HashMap<String, String>>,
+    /// The changes agents are making, by their item, with their process and
+    /// thread: a card about one names its files.
+    changes: Mutex<HashMap<String, (u64, String, Value)>>,
     /// The questions of Codex that wait as cards.
     pub(super) cards: Cards,
 }
 
-/// Which card answers which question of Codex.
+/// Which card answers which question of Codex, and whose thread asked.
 #[derive(Debug, Default)]
 pub(super) struct Cards {
-    by_question: Mutex<HashMap<String, String>>,
+    open: Mutex<Vec<Card>>,
+}
+
+#[derive(Debug, Clone)]
+struct Card {
+    asked: Asked,
+    thread: String,
+    /// The card's id, once it is there.
+    id: Option<String>,
 }
 
 impl Cards {
-    pub(super) fn put(&self, asked: &super::rpc::Asked, card: String) {
-        lock(&self.by_question).insert(asked.key(), card);
+    /// Codex asks: its card comes.
+    pub(super) fn expect(&self, asked: &Asked, thread: &str) {
+        lock(&self.open).push(Card {
+            asked: asked.clone(),
+            thread: thread.to_string(),
+            id: None,
+        });
     }
 
-    pub(super) fn take(&self, asked: &super::rpc::Asked) {
-        lock(&self.by_question).remove(&asked.key());
+    /// Its card is there. `false`: Codex does not wait for it any more.
+    pub(super) fn put(&self, asked: &Asked, id: &str) -> bool {
+        let mut open = lock(&self.open);
+        let card = open.iter_mut().find(|c| &c.asked == asked);
+        card.map(|c| c.id = Some(id.to_string())).is_some()
     }
 
-    /// The card of the question with this id.
-    pub(super) fn take_request(&self, id: &Value) -> Option<String> {
-        lock(&self.by_question).remove(&id.to_string())
+    /// Its card is gone. Whether Codex still waits for an answer.
+    pub(super) fn take(&self, asked: &Asked) -> bool {
+        let mut open = lock(&self.open);
+        let before = open.len();
+        open.retain(|c| &c.asked != asked);
+        open.len() < before
+    }
+
+    /// The card of the question `request` of a process.
+    pub(super) fn take_request(&self, process: u64, request: &Value) -> Vec<String> {
+        self.take_where(|c| c.asked.is(process, request))
+    }
+
+    /// Codex waits for these no more: their cards.
+    fn take_where(&self, gone: impl Fn(&Card) -> bool) -> Vec<String> {
+        let mut open = lock(&self.open);
+        let (out, stay): (Vec<Card>, Vec<Card>) = open.drain(..).partition(|c| gone(c));
+        *open = stay;
+        out.into_iter().filter_map(|c| c.id).collect()
     }
 }
 
@@ -285,6 +381,13 @@ impl Threads {
         self.with(id, |c| c.kept.clone())
     }
 
+    /// The thread is an agent of `owner`'s.
+    fn adopt(&self, thread: &str, owner: &str) {
+        if !self.has(thread) && crate::claude::ids::is_session_id(thread) {
+            lock(&self.agents).insert(thread.to_string(), owner.to_string());
+        }
+    }
+
     /// The conversation a Codex thread belongs to: itself, or the one whose
     /// agent it is.
     pub(super) fn owner_of(&self, thread: &str) -> Option<String> {
@@ -294,14 +397,31 @@ impl Threads {
         lock(&self.agents).get(thread).cloned()
     }
 
+    fn agents_of(&self, owner: &str) -> Vec<String> {
+        let agents = lock(&self.agents);
+        let its = agents.iter().filter(|(_, o)| *o == owner);
+        its.map(|(agent, _)| agent.clone()).collect()
+    }
+
+    /// A turn of it runs.
+    pub fn is_working(&self, id: &str) -> bool {
+        self.with(id, |c| c.turn.is_some()) == Some(true)
+    }
+
     /// Some conversation is open in Codex: it must keep running.
     pub fn any_open(&self) -> bool {
         lock(&self.all).values().any(|c| c.open_in.is_some())
     }
 
-    /// An item that has begun and not ended.
-    pub(super) fn running_item(&self, id: &str, item: &str) -> Option<Value> {
-        self.with(id, |c| c.running.get(item).cloned()).flatten()
+    /// An item of a thread that has begun and not ended: a conversation's
+    /// own, or a change an agent makes.
+    pub(super) fn running_item(&self, thread: &str, item: &str) -> Option<Value> {
+        if let Some(own) = self.with(thread, |c| c.running.get(item).cloned()) {
+            return own;
+        }
+        let changes = lock(&self.changes);
+        let made = changes.get(item).filter(|(_, of, _)| of == thread);
+        made.map(|(_, _, item)| item.clone())
     }
 
     pub(super) fn cwd_of(&self, id: &str) -> Option<String> {
@@ -440,7 +560,7 @@ fn summary_of(c: &Conversation, model_name: &dyn Fn(&str) -> Option<String>) -> 
         }),
         effort: k.effort.clone().or_else(|| c.effort.clone()),
         // What every check for a session that asks nobody reads.
-        permission_mode: (k.access == Access::Full).then(|| "bypassPermissions".to_string()),
+        permission_mode: c.unprompted().then(|| "bypassPermissions".to_string()),
         started_at: Some(k.created_at),
         last_activity_at: Some(k.active_at),
         usage: k.usage,
@@ -624,8 +744,23 @@ fn config_for(own: &Value, kept: &Kept, ours: Option<Value>) -> Value {
     config
 }
 
-/// Start a conversation, with its first message when it has one; its id.
+/// Goes on to its end when whoever asked goes away meanwhile: half done, it
+/// would lose a message, or leave a conversation open in Codex that nobody
+/// here knows of.
+async fn to_its_end<T: Send + 'static>(
+    work: impl std::future::Future<Output = ApiResult<T>> + Send + 'static,
+) -> ApiResult<T> {
+    let done = tokio::spawn(work).await;
+    done.unwrap_or_else(|e| Err(ApiError::internal(e.to_string())))
+}
+
+/// Start a conversation with its first message; its id.
 pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
+    let state = state.clone();
+    to_its_end(async move { begin_new(&state, req).await }).await
+}
+
+async fn begin_new(state: &AppState, req: Start) -> ApiResult<String> {
     // Codex writes a conversation down with its first turn: one nobody said
     // anything in is gone as soon as it is let go.
     if req.prompt.trim().is_empty() && req.images.is_empty() {
@@ -659,6 +794,7 @@ pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
     lock(&state.chatgpt.threads.all).insert(
         id.clone(),
         Conversation {
+            held: kept.access,
             kept,
             open_in: Some(process),
             log: Some(transcript::Log::new()),
@@ -681,7 +817,8 @@ pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
     }
     state.chatgpt.save_soon(state);
     publish(state, &id).await;
-    if let Err(e) = send(state, &id, &req.prompt, &req.images).await {
+    // Whoever starts one may say what it may do: checked by the caller.
+    if let Err(e) = send(state, true, &id, &req.prompt, &req.images).await {
         // Nothing was said in it: nobody misses it.
         forget(state, &id).await;
         return Err(e);
@@ -706,6 +843,11 @@ pub(super) async fn add(state: &AppState, kept: Kept) {
 /// Go on in a copy: a conversation of its own with everything said so far.
 /// This is what to do with one the ChatGPT app has open.
 pub async fn copy(state: &AppState, id: &str) -> ApiResult<String> {
+    let (state, id) = (state.clone(), id.to_string());
+    to_its_end(async move { fork(&state, &id).await }).await
+}
+
+async fn fork(state: &AppState, id: &str) -> ApiResult<String> {
     let kept = state.chatgpt.threads.get(id).ok_or_else(|| no_such(id))?;
     let (process, answer, new) = open_new(state, &kept, |params| {
         params["threadId"] = json!(id);
@@ -729,6 +871,7 @@ pub async fn copy(state: &AppState, id: &str) -> ApiResult<String> {
     .await;
     state.chatgpt.threads.with(&new, |c| {
         c.open_in = Some(process);
+        c.held = c.kept.access;
         c.quiet_since = Some(Instant::now());
     });
     note_settings(state, &new, &answer);
@@ -808,10 +951,14 @@ fn note_settings(state: &AppState, id: &str, answer: &Value) {
     });
 }
 
-/// Drop one from the list (it stays in the ChatGPT app).
+/// Drop one from the list (it stays in the ChatGPT app, which may write in it
+/// then).
 pub async fn forget(state: &AppState, id: &str) {
-    if lock(&state.chatgpt.threads.all).remove(id).is_none() {
+    let Some(gone) = lock(&state.chatgpt.threads.all).remove(id) else {
         return;
+    };
+    if let Some(process) = gone.open_in {
+        unsubscribe(state, process, id).await;
     }
     lock(&state.chatgpt.threads.agents).retain(|_, owner| owner != id);
     state.chatgpt.tools.forget(id);
@@ -829,8 +976,12 @@ async fn open(state: &AppState, id: &str) -> ApiResult<u64> {
         .threads
         .with(id, |c| (c.kept.clone(), c.open_in))
         .ok_or_else(|| no_such(id))?;
-    if let Some(process) = open_in.filter(|p| state.chatgpt.rpc.process() == Some(*p)) {
-        return Ok(process);
+    if let Some(process) = open_in {
+        if state.chatgpt.rpc.process() == Some(process) {
+            return Ok(process);
+        }
+        // That Codex ended, and nobody said so yet.
+        cut_off(state, process, id, None).await;
     }
     let secret = state.chatgpt.tools.secret_for(Some(id));
     let mut params = settings(state, &kept, &secret).await.map_err(rpc_error)?;
@@ -842,11 +993,17 @@ async fn open(state: &AppState, id: &str) -> ApiResult<u64> {
         .call_at(state, "thread/resume", params)
         .await
         .map_err(open_error)?;
-    state.chatgpt.threads.with(id, |c| {
+    let there = state.chatgpt.threads.with(id, |c| {
         c.open_in = Some(process);
+        c.held = kept.access;
         c.turn = None;
         c.quiet_since = Some(Instant::now());
     });
+    if there.is_none() {
+        // Taken out of the list meanwhile: it is not ours to hold.
+        unsubscribe(state, process, id).await;
+        return Err(no_such(id));
+    }
     note_settings(state, id, &answer);
     Ok(process)
 }
@@ -886,12 +1043,16 @@ async fn release(state: &AppState, id: &str) {
         .with(id, |c| c.open_in.take())
         .flatten();
     if let Some(process) = process {
-        let _ = state
-            .chatgpt
-            .rpc
-            .call_in(process, "thread/unsubscribe", json!({ "threadId": id }))
-            .await;
+        unsubscribe(state, process, id).await;
     }
+}
+
+async fn unsubscribe(state: &AppState, process: u64, id: &str) {
+    let _ = state
+        .chatgpt
+        .rpc
+        .call_in(process, "thread/unsubscribe", json!({ "threadId": id }))
+        .await;
 }
 
 // ───────────────────────────────── sending ─────────────────────────────────
@@ -908,8 +1069,12 @@ pub(super) fn input_of(text: &str, images: &[ImageInput]) -> Vec<Value> {
 }
 
 /// Send a message: it starts a turn, or goes to the one that runs.
+/// `may_dangerous`: the sender has the right to what nobody approves; one
+/// without it never writes into a turn that asks nobody, which is looked at
+/// when the message goes in, not only when it was sent.
 pub async fn send(
     state: &AppState,
+    may_dangerous: bool,
     id: &str,
     text: &str,
     images: &[ImageInput],
@@ -924,19 +1089,21 @@ pub async fn send(
             "The message is too long.",
         ));
     }
-    let gate = state
-        .chatgpt
-        .threads
-        .with(id, |c| c.gate.clone())
-        .ok_or_else(|| no_such(id))?;
     let message = Waiting {
         id: uuid::Uuid::new_v4().to_string(),
         text: text.to_string(),
         images,
         at: now_ms(),
-        given: false,
+        restricted: !may_dangerous,
+        ..Waiting::default()
     };
-    let message_id = message.id.clone();
+    let (state, id) = (state.clone(), id.to_string());
+    to_its_end(async move { put_in(&state, &id, message).await }).await
+}
+
+async fn put_in(state: &AppState, id: &str, message: Waiting) -> ApiResult<MessageReceipt> {
+    let gate = gate_of(state, id)?;
+    let (text, message_id) = (message.text.clone(), message.id.clone());
     let _one = gate.lock().await;
     let delivery = deliver(state, id, message).await?;
     drop(_one);
@@ -945,10 +1112,10 @@ pub async fn send(
         k.open = true;
         k.active_at = now_ms();
         if !text.trim().is_empty() {
-            k.last_prompt = Some(clip(text, 240));
+            k.last_prompt = Some(clip(&text, 240));
             // What names it: not the line on which session asked.
             k.first_prompt
-                .get_or_insert_with(|| clip(crate::mcp::sessions::words_of(text), 240));
+                .get_or_insert_with(|| clip(crate::mcp::sessions::words_of(&text), 240));
         }
         c.quiet_since = Some(Instant::now());
     });
@@ -960,26 +1127,59 @@ pub async fn send(
     })
 }
 
-/// Give one message to Codex. Call with the conversation's gate held.
+/// Its gate: whoever gives it a message, or ends it, holds it.
+fn gate_of(state: &AppState, id: &str) -> ApiResult<Arc<AsyncMutex<()>>> {
+    let gate = state.chatgpt.threads.with(id, |c| c.gate.clone());
+    gate.ok_or_else(|| no_such(id))
+}
+
+/// Give one message to Codex. Call with the conversation's gate held. One
+/// that could not be given does not wait.
 async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Delivery> {
+    let given = give(state, id, &message).await;
+    if given.is_err() {
+        state
+            .chatgpt
+            .threads
+            .with(id, |c| c.waiting.retain(|w| w.id != message.id));
+    }
+    given
+}
+
+async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<Delivery> {
     let mut last = RpcError::Timeout;
     for _ in 0..4 {
         let process = open(state, id).await?;
         let input = input_of(&message.text, &message.images);
-        let turn = state
+        let (turn, settings) = state
             .chatgpt
             .threads
-            .with(id, |c| c.turn.as_ref().map(|t| t.id.clone()))
-            .ok_or_else(|| no_such(id))?;
-        // It counts as waiting before it is sent: Codex may say that it took
-        // it before it answers.
-        state.chatgpt.threads.with(id, |c| {
-            c.waiting.retain(|w| w.id != message.id);
-            c.waiting.push(Waiting {
-                given: true,
-                ..message.clone()
-            });
-        });
+            .with(id, |c| {
+                if message.restricted && c.unprompted() {
+                    return Err(ApiError::dangerous_blocked(
+                        "ChatGPT works without asking in this conversation: only this computer \
+                         or a device allowed dangerous actions can write to it.",
+                    ));
+                }
+                let turn = c.turn.as_ref().map(|t| t.id.clone());
+                let starts = turn.is_none();
+                if starts {
+                    c.held = c.kept.access;
+                }
+                // It counts as waiting before it is sent: Codex may say that
+                // it took it before it answers.
+                c.waiting.retain(|w| w.id != message.id);
+                c.waiting.push(Waiting {
+                    given: true,
+                    turn: turn.clone(),
+                    starts,
+                    tries: message.tries + u8::from(starts),
+                    stuck: false,
+                    ..message.clone()
+                });
+                Ok((turn, turn_settings(&c.kept)))
+            })
+            .ok_or_else(|| no_such(id))??;
         let sent = match &turn {
             Some(turn) => {
                 state
@@ -996,7 +1196,7 @@ async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Deli
                     .await
             }
             None => {
-                let mut params = turn_settings(state, id).ok_or_else(|| no_such(id))?;
+                let mut params = settings;
                 params["threadId"] = json!(id);
                 params["clientUserMessageId"] = json!(message.id);
                 params["input"] = json!(input);
@@ -1015,7 +1215,7 @@ async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Deli
                     .and_then(|t| t.get("id"))
                     .and_then(Value::as_str);
                 if let Some(turn) = started {
-                    begin(state, id, turn);
+                    note_started(state, process, id, &message.id, turn);
                 }
                 return Ok(Delivery::Sent);
             }
@@ -1024,37 +1224,23 @@ async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Deli
                 if is_running(state, id, &turn) && !why.contains("active turn") =>
             {
                 state.chatgpt.threads.with(id, |c| {
-                    for w in &mut c.waiting {
-                        if w.id == message.id {
-                            w.given = false;
-                        }
-                    }
+                    let mine = c.waiting.iter_mut().filter(|w| w.id == message.id);
+                    mine.for_each(Waiting::take_back);
                 });
                 return Ok(Delivery::Queued);
             }
             // The turn ended (or another began) meanwhile: once Codex said so.
             (Err(e @ RpcError::Refused { .. }), Some(turn)) => {
                 last = e;
-                for _ in 0..40 {
-                    if !is_running(state, id, &turn) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+                wait_until(|| !is_running(state, id, &turn)).await;
                 // It never said: that turn is over.
-                if is_running(state, id, &turn) {
-                    state.chatgpt.threads.with(id, |c| c.turn = None);
-                }
+                never_ended(state, id, &turn);
             }
-            // That Codex ended: another opens the conversation.
+            // That Codex ended: another opens the conversation, once that is
+            // known.
             (Err(e @ RpcError::Gone(_)), _) => {
                 last = e;
-                state.chatgpt.threads.with(id, |c| {
-                    if c.open_in == Some(process) {
-                        c.open_in = None;
-                        c.turn = None;
-                    }
-                });
+                wait_until(|| state.chatgpt.rpc.process() != Some(process)).await;
             }
             (Err(e), _) => {
                 last = e;
@@ -1062,30 +1248,97 @@ async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Deli
             }
         }
     }
-    state
-        .chatgpt
-        .threads
-        .with(id, |c| c.waiting.retain(|w| w.id != message.id));
     Err(rpc_error(last))
 }
 
-/// What each turn starts with: the settings as they are now.
-fn turn_settings(state: &AppState, id: &str) -> Option<Value> {
-    state.chatgpt.threads.with(id, |c| {
-        let k = &c.kept;
-        let mut p = json!({
-            "approvalPolicy": k.access.approval_policy(),
-            "approvalsReviewer": "user",
-            "sandboxPolicy": k.access.sandbox_policy(),
+/// Up to two seconds for what is on its way.
+async fn wait_until(is_so: impl Fn() -> bool) {
+    for _ in 0..40 {
+        if is_so() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Codex answered that the message started `turn`. It may be over by now —
+/// or never come, when one that Codex began by itself (an agent reports) at
+/// the same moment took the message.
+fn note_started(state: &AppState, process: u64, id: &str, message: &str, turn: &str) {
+    let now = state
+        .chatgpt
+        .threads
+        .with(id, |c| (c.open_in.is_some(), c.turn.is_some()));
+    let Some((true, runs)) = now else {
+        // Closed here meanwhile, without waiting for this any longer: nobody
+        // would see it work.
+        let stop = json!({ "threadId": id, "turnId": turn });
+        let state = state.clone();
+        tokio::spawn(async move {
+            let rpc = &state.chatgpt.rpc;
+            let _ = rpc.call_in(process, "turn/interrupt", stop).await;
         });
-        if let Some(model) = &k.model {
-            p["model"] = json!(model);
+        return;
+    };
+    if !runs {
+        begin(state, id, turn);
+    }
+    // Over, and nobody said that it began: the message waits again.
+    let lost = state.chatgpt.threads.with(id, |c| {
+        let over = c.turn.is_none();
+        let w = c.waiting.iter_mut().find(|w| w.id == message)?;
+        if !(over && w.given) {
+            return None;
         }
-        if let Some(effort) = &k.effort {
-            p["effort"] = json!(effort);
+        w.turn = Some(turn.to_string());
+        Some(c.left_by(turn))
+    });
+    if let Some((left, untaken)) = lost.flatten() {
+        say_untaken(state, id, untaken);
+        if left {
+            flush_soon(state, id);
         }
-        p
+    }
+}
+
+/// A turn that Codex does not run, and never said ended, is over. Should it
+/// say so later all the same, that is not another one.
+fn never_ended(state: &AppState, id: &str, turn: &str) {
+    let over = state.chatgpt.threads.with(id, |c| {
+        if c.turn.as_ref().is_none_or(|t| t.id != turn) {
+            return None;
+        }
+        c.turn = None;
+        c.ended_turn = Some(turn.to_string());
+        c.activity = None;
+        let (left, _) = c.left_by(turn);
+        Some((c.said.take(), left))
+    });
+    if let Some((said, left)) = over.flatten() {
+        let (said, none) = (said.as_deref(), Vec::new());
+        crate::mcp::sessions::chatgpt_turn_ended(state, id, said, none, false, left);
+    }
+}
+
+/// What it may do, as Codex takes it.
+fn access_settings(access: Access) -> Value {
+    json!({
+        "approvalPolicy": access.approval_policy(),
+        "approvalsReviewer": "user",
+        "sandboxPolicy": access.sandbox_policy(),
     })
+}
+
+/// What each turn starts with: the settings as they are now.
+fn turn_settings(k: &Kept) -> Value {
+    let mut p = access_settings(k.access);
+    if let Some(model) = &k.model {
+        p["model"] = json!(model);
+    }
+    if let Some(effort) = &k.effort {
+        p["effort"] = json!(effort);
+    }
+    p
 }
 
 fn is_running(state: &AppState, id: &str, turn: &str) -> bool {
@@ -1107,7 +1360,12 @@ fn begin(state: &AppState, id: &str, turn: &str) {
             id: turn.to_string(),
             started: Instant::now(),
             started_at: now_ms(),
+            access: c.held,
         });
+        let starter = |w: &&mut Waiting| w.given && w.starts && w.turn.is_none();
+        for w in c.waiting.iter_mut().filter(starter) {
+            w.turn = Some(turn.to_string());
+        }
         c.error = None;
         c.said = None;
         c.made.clear();
@@ -1120,33 +1378,67 @@ fn since_now(mut a: Activity) -> Activity {
     a
 }
 
-/// Send what the last turn left behind.
-async fn flush(state: &AppState, id: &str) {
-    let Some(gate) = state.chatgpt.threads.with(id, |c| c.gate.clone()) else {
-        return;
-    };
+fn flush_soon(state: &AppState, id: &str) {
+    let (state, id) = (state.clone(), id.to_string());
+    tokio::spawn(async move {
+        if let Err(e) = flush(&state, &id).await {
+            tracing::warn!(session = %id, code = %e.code, "a message to ChatGPT waits: it could not be sent");
+        }
+    });
+}
+
+/// Send what the last turn left behind. What cannot be sent goes on waiting.
+async fn flush(state: &AppState, id: &str) -> ApiResult<()> {
+    let gate = gate_of(state, id)?;
     let _one = gate.lock().await;
-    // A message sent meanwhile started the next turn, after which these go.
-    let left = state
+    // A message sent meanwhile started the next turn and stays with it:
+    // these go into that one.
+    let left: Vec<Waiting> = state
         .chatgpt
         .threads
-        .with(id, |c| std::mem::take(&mut c.waiting))
+        .with(id, |c| {
+            let all = std::mem::take(&mut c.waiting);
+            let (go, stay) = all.into_iter().partition(|w| !w.given && !w.stuck);
+            c.waiting = stay;
+            go
+        })
         .unwrap_or_default();
     let mut rest = left.into_iter();
+    let mut refused = 0;
+    let mut done = Ok(());
     while let Some(message) = rest.next() {
-        if let Err(e) = deliver(state, id, message.clone()).await {
-            tracing::warn!(session = %id, code = %e.code, "a message to ChatGPT waits: it could not be sent");
+        let sent = deliver(state, id, message.clone()).await;
+        if message.restricted && sent.as_ref().is_err_and(|e| e.code == "dangerous_blocked") {
+            refused += 1;
+            continue;
+        }
+        if let Err(e) = sent {
+            done = Err(e);
             // Kept, in their order, where they can be seen and taken back.
             state.chatgpt.threads.with(id, |c| {
-                for w in std::iter::once(message).chain(rest) {
-                    c.waiting.push(Waiting { given: false, ..w });
+                for mut w in std::iter::once(message).chain(rest) {
+                    w.take_back();
+                    c.waiting.push(w);
                 }
             });
             break;
         }
     }
     drop(_one);
+    say_withdrawn(state, id, refused);
     publish(state, id).await;
+    done
+}
+
+/// Messages of a device without the dangerous right were taken back.
+fn say_withdrawn(state: &AppState, id: &str, n: usize) {
+    if n > 0 {
+        let text = format!(
+            "{n} message(s) from a device without the right to dangerous actions were withdrawn: \
+             ChatGPT works without asking there now."
+        );
+        ws::publish_notice(state, NoticeLevel::Warning, text, Some(id));
+    }
 }
 
 /// Stop the turn that runs.
@@ -1169,19 +1461,44 @@ pub async fn interrupt(state: &AppState, id: &str) -> ApiResult<()> {
         )
         .await;
     match done {
-        // Its end comes as Codex tells it; one that is over already said so.
-        Ok(_) | Err(RpcError::Refused { .. } | RpcError::Gone(_)) => Ok(()),
+        // Its end comes as Codex tells it.
+        Ok(_) | Err(RpcError::Gone(_)) => Ok(()),
+        // One that is over already said so, or never will.
+        Err(RpcError::Refused { .. }) => {
+            wait_until(|| !is_running(state, id, &turn)).await;
+            if is_running(state, id, &turn) {
+                never_ended(state, id, &turn);
+                publish(state, id).await;
+                flush_soon(state, id);
+            }
+            Ok(())
+        }
         Err(e) => Err(rpc_error(e)),
     }
 }
 
 /// *Send now*: the turn stops, and the messages that wait start the next.
 pub async fn send_now(state: &AppState, id: &str, message: &str) -> ApiResult<()> {
+    let (state, id, message) = (state.clone(), id.to_string(), message.to_string());
+    to_its_end(async move { hurry(&state, &id, &message).await }).await
+}
+
+async fn hurry(state: &AppState, id: &str, message: &str) -> ApiResult<()> {
     let waits = state
         .chatgpt
         .threads
-        .with(id, |c| c.waiting.iter().any(|w| w.id == message))
-        .ok_or_else(|| no_such(id))?;
+        .with(id, |c| {
+            let w = c.waiting.iter_mut().find(|w| w.id == message)?;
+            // The turn that runs began with it: ChatGPT has it.
+            if w.given && w.starts {
+                return None;
+            }
+            // Asked for by hand: it is tried anew.
+            (w.stuck, w.tries) = (false, 0);
+            Some(())
+        })
+        .ok_or_else(|| no_such(id))?
+        .is_some();
     if !waits {
         return Err(ApiError::conflict(
             "not_queued",
@@ -1196,8 +1513,7 @@ pub async fn send_now(state: &AppState, id: &str, message: &str) -> ApiResult<()
     if running {
         interrupt(state, id).await
     } else {
-        flush(state, id).await;
-        Ok(())
+        flush(state, id).await
     }
 }
 
@@ -1230,9 +1546,18 @@ pub async fn cancel(state: &AppState, id: &str, message: &str) -> ApiResult<()> 
 
 /// Stop using it here: its turn ends, and the ChatGPT app may go on with it.
 pub async fn stop(state: &AppState, id: &str) -> ApiResult<()> {
+    let (state, id) = (state.clone(), id.to_string());
+    to_its_end(async move { close(&state, &id).await }).await
+}
+
+async fn close(state: &AppState, id: &str) -> ApiResult<()> {
     if !state.chatgpt.threads.has(id) {
         return Err(no_such(id));
     }
+    // A message on its way out goes first: the turn it starts is ended, and
+    // nothing opens the conversation again behind this.
+    let gate = gate_of(state, id)?;
+    let _one = tokio::time::timeout(GATE_WAIT, gate.lock()).await.ok();
     // What waits is not sent after a stop.
     let left = state
         .chatgpt
@@ -1240,16 +1565,17 @@ pub async fn stop(state: &AppState, id: &str) -> ApiResult<()> {
         .with(id, |c| std::mem::take(&mut c.waiting).len())
         .unwrap_or(0);
     interrupt(state, id).await?;
-    for _ in 0..60 {
-        let running = state.chatgpt.threads.with(id, |c| c.turn.is_some());
-        if running != Some(true) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    // The commands it left running.
+    wait_until(|| state.chatgpt.threads.with(id, |c| c.turn.is_some()) != Some(true)).await;
+    // The agents and the commands it left running.
     let process = state.chatgpt.threads.with(id, |c| c.open_in).flatten();
     if let Some(process) = process {
+        for agent in state.chatgpt.threads.agents_of(id) {
+            // Whichever turn runs.
+            let now = json!({ "threadId": agent, "turnId": "" });
+            let rpc = &state.chatgpt.rpc;
+            let _ = rpc.call_in(process, "turn/interrupt", now).await;
+            unsubscribe(state, process, &agent).await;
+        }
         let _ = state
             .chatgpt
             .rpc
@@ -1269,7 +1595,7 @@ pub async fn stop(state: &AppState, id: &str) -> ApiResult<()> {
     if left > 0 {
         ws::publish_notice(
             state,
-            crate::claude::model::NoticeLevel::Warning,
+            NoticeLevel::Warning,
             format!("{left} message(s) to ChatGPT were not sent: the conversation was stopped."),
             Some(id),
         );
@@ -1321,9 +1647,57 @@ pub async fn set_effort(state: &AppState, id: &str, effort: &str) -> ApiResult<(
     change(state, id, |c| c.kept.effort = Some(effort)).await
 }
 
-/// The caller has checked the dangerous right for [`Access::Full`].
+/// The caller has checked the dangerous right for [`Access::Full`]. What
+/// somebody without it has waiting is withdrawn then: it was allowed because
+/// the conversation asked, which it stops doing.
 pub async fn set_access(state: &AppState, id: &str, access: Access) -> ApiResult<()> {
-    change(state, id, |c| c.kept.access = access).await
+    let mut withdrawn = 0;
+    change(state, id, |c| {
+        c.kept.access = access;
+        if access == Access::Full {
+            let before = c.waiting.len();
+            c.waiting.retain(|w| w.given || !w.restricted);
+            withdrawn = before - c.waiting.len();
+        }
+    })
+    .await?;
+    say_withdrawn(state, id, withdrawn);
+    let (state, id) = (state.clone(), id.to_string());
+    tokio::spawn(async move { hand_over_access(&state, &id).await });
+    Ok(())
+}
+
+/// Tell Codex what the conversation may do from now on: ours say it with
+/// every turn, but one it begins by itself (an agent reports) takes what it
+/// has.
+async fn hand_over_access(state: &AppState, id: &str) {
+    let Ok(gate) = gate_of(state, id) else {
+        return;
+    };
+    let _one = gate.lock().await;
+    let now = state.chatgpt.threads.with(id, |c| {
+        let changed = c.held != c.kept.access;
+        c.open_in
+            .filter(|_| changed)
+            .map(|process| (process, c.kept.access))
+    });
+    let Some((process, access)) = now.flatten() else {
+        return;
+    };
+    let mut settings = access_settings(access);
+    settings["threadId"] = json!(id);
+    let rpc = &state.chatgpt.rpc;
+    match rpc
+        .call_in(process, "thread/settings/update", settings)
+        .await
+    {
+        Ok(_) => {
+            state.chatgpt.threads.with(id, |c| c.held = access);
+        }
+        Err(e) => {
+            tracing::debug!(session = %id, code = e.code(), "Codex keeps the old access until the next turn")
+        }
+    }
 }
 
 async fn change(state: &AppState, id: &str, f: impl FnOnce(&mut Conversation)) -> ApiResult<()> {
@@ -1366,7 +1740,7 @@ pub async fn rename(state: &AppState, id: &str, name: &str) -> ApiResult<()> {
 
 /// One notification about a conversation. On the reader: nothing here waits
 /// for a call to Codex.
-pub async fn told(state: &AppState, method: &str, params: &Value) {
+pub async fn told(state: &AppState, process: u64, method: &str, params: &Value) {
     if method == "thread/started" {
         note_agent(state, params);
         return;
@@ -1376,6 +1750,7 @@ pub async fn told(state: &AppState, method: &str, params: &Value) {
     };
     // An agent's own steps stay its own: only the conversation's show.
     if !state.chatgpt.threads.has(thread) {
+        agent_told(state, process, thread, method, params).await;
         return;
     }
     let id = thread;
@@ -1462,9 +1837,71 @@ fn note_agent(state: &AppState, params: &Value) {
     let text = |k: &str| thread.get(k).and_then(Value::as_str);
     if let (Some(id), Some(parent)) = (text("id"), text("parentThreadId")) {
         if let Some(owner) = state.chatgpt.threads.owner_of(parent) {
-            lock(&state.chatgpt.threads.agents).insert(id.to_string(), owner);
+            state.chatgpt.threads.adopt(id, &owner);
         }
     }
+}
+
+/// The agents an item of `owner`'s names: the calls that start them and
+/// write to them say their threads (Codex announces no thread of theirs).
+fn agents_in(state: &AppState, owner: &str, item: &Value) {
+    let one = item.get("agentThreadId").into_iter();
+    let several = item.get("receiverThreadIds").and_then(Value::as_array);
+    let named = one.chain(several.into_iter().flatten());
+    for id in named.filter_map(Value::as_str) {
+        state.chatgpt.threads.adopt(id, owner);
+    }
+}
+
+/// What an agent does shows nowhere, but its questions are its
+/// conversation's: which files a change names, the agents it starts, and
+/// that its conversation is in use while it works.
+async fn agent_told(state: &AppState, process: u64, thread: &str, method: &str, params: &Value) {
+    let threads = &state.chatgpt.threads;
+    let item = params.get("item");
+    // Known or not yet: its question may come before its name.
+    if let Some((item, id)) = item.and_then(|i| Some((i, events::id_of(i)?))) {
+        if method == "item/started" && events::kind_of(item) == "fileChange" {
+            let made = (process, thread.to_string(), item.clone());
+            lock(&threads.changes).insert(id.to_string(), made);
+        } else if method == "item/completed" {
+            lock(&threads.changes).remove(id);
+        }
+    }
+    if let Some(owner) = threads.owner_of(thread) {
+        threads.with(&owner, |c| c.quiet_since = Some(Instant::now()));
+        if let Some(item) = item {
+            agents_in(state, &owner, item);
+        }
+    }
+    // Its turn is over, and what it asked in it.
+    if matches!(method, "turn/started" | "turn/completed" | "thread/closed") {
+        lock(&threads.changes).retain(|_, (_, of, _)| of != thread);
+        for card in threads.cards.take_where(|c| c.thread == thread) {
+            crate::pending::withdraw(state, &card, "turn ended").await;
+        }
+    }
+}
+
+/// The conversation a thread belongs to, asking the Codex process that names
+/// it about one nobody named here: an agent's thread says whose it is.
+pub(super) async fn find_owner(state: &AppState, process: u64, thread: &str) -> Option<String> {
+    let mut at = thread.to_string();
+    for _ in 0..8 {
+        if let Some(owner) = state.chatgpt.threads.owner_of(&at) {
+            state.chatgpt.threads.adopt(thread, &owner);
+            return Some(owner);
+        }
+        let asked = json!({ "threadId": at, "includeTurns": false });
+        let rpc = &state.chatgpt.rpc;
+        let answer = rpc.call_in(process, "thread/read", asked).await;
+        at = answer
+            .ok()?
+            .pointer("/thread/parentThreadId")?
+            .as_str()?
+            .to_string();
+    }
+    None
 }
 
 fn turn_id(params: &Value) -> Option<&str> {
@@ -1595,6 +2032,7 @@ async fn item_started(state: &AppState, id: &str, params: &Value) {
         return;
     };
     took(state, id, item);
+    agents_in(state, id, item);
     let doing = doing(item);
     let live = doing.as_ref().and_then(|(_, tool)| tool.clone());
     state.chatgpt.threads.with(id, |c| {
@@ -1650,6 +2088,7 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
         return;
     };
     took(state, id, item);
+    agents_in(state, id, item);
     let turn = params.get("turnId").and_then(Value::as_str).unwrap_or("");
     let cwd = state.chatgpt.threads.cwd_of(id);
     let shown = events::events_of(id, turn, item, cwd.as_deref());
@@ -1764,11 +2203,15 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         .to_string();
     let at = now_ms();
     let ending = state.chatgpt.threads.with(id, |c| {
-        c.ended_turn = Some(ended.to_string());
         let ran = match &c.turn {
             Some(t) if t.id == ended => c.turn.take(),
             _ => None,
         };
+        // Given up on before Codex said so ([`never_ended`]): told then.
+        if ran.is_none() && c.ended_turn.as_deref() == Some(ended) {
+            return None;
+        }
+        c.ended_turn = Some(ended.to_string());
         c.running.clear();
         c.activity = None;
         c.kept.active_at = at;
@@ -1780,14 +2223,12 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
                 at,
             });
         }
-        (
-            ran.map(|t| (t.started.elapsed().as_millis() as u64, t.started_at)),
-            !c.waiting.is_empty(),
-            c.said.take(),
-            std::mem::take(&mut c.made),
-        )
+        let (left, untaken) = c.left_by(ended);
+        let ran = ran.map(|t| (t.started.elapsed().as_millis() as u64, t.started_at));
+        let (said, made) = (c.said.take(), std::mem::take(&mut c.made));
+        Some((ran, left, untaken, said, made))
     });
-    let Some((ran, left, said, made)) = ending else {
+    let Some((ran, left, untaken, said, made)) = ending.flatten() else {
         return;
     };
     // A session that asked it something hears how it ended.
@@ -1815,58 +2256,87 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     } else if !left {
         crate::server::push::on_turn_finished(state, id, ran.map_or(0, |(ms, _)| ms));
     }
-    crate::pending::withdraw_session(state, id, "turn ended").await;
+    say_untaken(state, id, untaken);
+    // What was asked in it. An agent of its goes on, and so do its questions
+    // — and the cards of our tools, which may be an agent's call too.
+    let threads = &state.chatgpt.threads;
+    threads.cards.take_where(|c| c.thread == id);
+    if threads.agents_of(id).is_empty() {
+        crate::pending::withdraw_session(state, id, "turn ended").await;
+    } else {
+        crate::pending::withdraw_own(state, id, "turn ended").await;
+    }
     state.chatgpt.save_soon(state);
     publish(state, id).await;
     if left {
-        let (state, id) = (state.clone(), id.to_string());
-        tokio::spawn(async move { flush(&state, &id).await });
+        flush_soon(state, id);
     }
 }
 
-/// Codex ended: every turn it ran is over, and what waited waits.
-pub async fn codex_ended(state: &AppState, why: Option<&str>) {
-    lock(&state.chatgpt.threads.cards.by_question).clear();
-    lock(&state.chatgpt.threads.agents).clear();
-    let hit: Vec<(String, bool)> = {
-        let mut all = lock(&state.chatgpt.threads.all);
-        all.iter_mut()
-            .filter(|(_, c)| c.open_in.is_some() || c.turn.is_some())
-            .map(|(id, c)| {
-                c.open_in = None;
-                c.running.clear();
-                c.activity = None;
-                (id.clone(), c.turn.take().is_some())
-            })
-            .collect()
-    };
-    for (id, ran) in hit {
-        if ran {
-            let text = match why {
-                Some(w) => format!("Codex ended in the middle of the turn: {}", clip(w, 300)),
-                None => "Codex ended in the middle of the turn.".to_string(),
-            };
-            state.chatgpt.threads.with(&id, |c| {
-                c.error = Some(LastError {
-                    kind: "stopped".into(),
-                    text: text.clone(),
-                    at: now_ms(),
-                });
-            });
-            say(state, &id, "error", UiKind::Error, text.clone());
-            crate::mcp::sessions::chatgpt_turn_ended(
-                state,
-                &id,
-                Some(&text),
-                Vec::new(),
-                true,
-                false,
-            );
-            crate::server::push::on_session_failed(state, &id, &text);
-            crate::pending::withdraw_session(state, &id, "process exited").await;
-        }
-        publish(state, &id).await;
+/// Messages no turn took are the person's now.
+fn say_untaken(state: &AppState, id: &str, untaken: Vec<String>) {
+    for text in untaken {
+        let text = format!(
+            "ChatGPT did not take this message, so it is not sent again by itself: “{text}”. Send \
+             it from the queue, or take it back."
+        );
+        say(state, id, "untaken", UiKind::Notice, text);
     }
+}
+
+/// The Codex process `process` ended: every turn it ran is over, and what
+/// waited waits. Another one may run already: its conversations go on.
+pub async fn codex_ended(state: &AppState, process: u64, why: Option<&str>) {
+    let threads = &state.chatgpt.threads;
+    lock(&threads.changes).retain(|_, (of, _, _)| *of != process);
+    for card in threads.cards.take_where(|c| c.asked.process() == process) {
+        crate::pending::withdraw(state, &card, "process exited").await;
+    }
+    let hit: Vec<String> = {
+        let all = lock(&threads.all);
+        let its = all.iter().filter(|(_, c)| c.open_in == Some(process));
+        its.map(|(id, _)| id.clone()).collect()
+    };
+    lock(&threads.agents).retain(|_, owner| !hit.contains(owner));
+    for id in &hit {
+        cut_off(state, process, id, why).await;
+    }
+}
+
+/// The Codex process a conversation was open in is gone, and with it the
+/// turn that ran there. Said once, by whoever notices first.
+async fn cut_off(state: &AppState, process: u64, id: &str, why: Option<&str>) {
+    let ran = state.chatgpt.threads.with(id, |c| {
+        if c.open_in != Some(process) {
+            return None;
+        }
+        c.open_in = None;
+        c.running.clear();
+        c.activity = None;
+        c.waiting.iter_mut().for_each(Waiting::take_back);
+        Some(c.turn.take().is_some())
+    });
+    let Some(ran) = ran.flatten() else {
+        return;
+    };
+    if ran {
+        let text = match why {
+            Some(w) => format!("Codex ended in the middle of the turn: {}", clip(w, 300)),
+            None => "Codex ended in the middle of the turn.".to_string(),
+        };
+        state.chatgpt.threads.with(id, |c| {
+            c.error = Some(LastError {
+                kind: "stopped".into(),
+                text: text.clone(),
+                at: now_ms(),
+            });
+        });
+        say(state, id, "error", UiKind::Error, text.clone());
+        crate::mcp::sessions::chatgpt_turn_ended(state, id, Some(&text), Vec::new(), true, false);
+        crate::server::push::on_session_failed(state, id, &text);
+        crate::pending::withdraw_session(state, id, "process exited").await;
+    }
+    publish(state, id).await;
 }
 
 // ─────────────────────────────── letting go ────────────────────────────────
@@ -1896,7 +2366,8 @@ pub async fn sweep(state: &AppState, after: Duration) {
     {
         let mut all = lock(&state.chatgpt.threads.all);
         for (id, c) in all.iter_mut() {
-            if c.turn.is_some() || !c.waiting.is_empty() {
+            // A message that waits for a person holds nothing up.
+            if c.turn.is_some() || c.waiting.iter().any(|w| w.given) {
                 continue;
             }
             let long = c.quiet_since.is_none_or(|t| t.elapsed() >= after);
@@ -1913,7 +2384,19 @@ pub async fn sweep(state: &AppState, after: Duration) {
         }
     }
     for id in quiet {
-        release(state, &id).await;
+        // Not while a message is on its way into it.
+        let Ok(gate) = gate_of(state, &id) else {
+            continue;
+        };
+        let Ok(_one) = gate.try_lock() else {
+            continue;
+        };
+        let still = state.chatgpt.threads.with(&id, |c| {
+            c.turn.is_none() && c.quiet_since.is_none_or(|t| t.elapsed() >= after)
+        });
+        if still == Some(true) {
+            release(state, &id).await;
+        }
     }
     if !closed.is_empty() {
         state.chatgpt.save_soon(state);
@@ -1968,6 +2451,7 @@ mod tests {
             id: "t".into(),
             started: Instant::now(),
             started_at: 0,
+            access: Access::Folder,
         });
         assert_eq!(shown(&c).status, SessionStatus::Working);
         c.turn = None;

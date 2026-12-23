@@ -158,19 +158,27 @@ async fn ensure(state: &AppState, id: &str) -> ApiResult<()> {
     let one = threads
         .reading(id)
         .ok_or_else(|| ApiError::no_such_session(id))?;
-    let _one = one.lock().await;
-    let here = threads.with_log(id, |log| {
-        if log.is_some() {
-            return true;
-        }
-        *log = Some(Log::being_read());
-        false
-    });
+    let one = one.lock_owned().await;
+    let here = threads.with_log(id, |log| log.is_some());
     match here {
         Some(true) => return Ok(()),
         Some(false) => {}
         None => return Err(ApiError::no_such_session(id)),
     }
+    // In a task of its own: when who asked goes away (a page closed while it
+    // loaded), the history would count as being read for good.
+    let (state, id) = (state.clone(), id.to_string());
+    let read = tokio::spawn(async move {
+        let _one = one;
+        load(&state, &id).await
+    });
+    read.await
+        .unwrap_or_else(|e| Err(ApiError::internal(e.to_string())))
+}
+
+async fn load(state: &AppState, id: &str) -> ApiResult<()> {
+    let threads = &state.chatgpt.threads;
+    threads.with_log(id, |log| *log = Some(Log::being_read()));
     let read = read(state, id).await;
     let failed = threads.with_log(id, |log| match read {
         Ok(events) => {

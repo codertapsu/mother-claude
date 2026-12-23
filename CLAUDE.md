@@ -1199,15 +1199,20 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   (`rpc::IDLE`): one process writes a conversation, so ending ours gives it
   back to the ChatGPT app.
 - **The reader never waits for a call** (`rpc.rs`): what `told` and `asked`
-  have to ask Codex, they ask in a task of their own.
+  have to ask Codex, they ask in a task of their own. What a caller began is
+  finished when it goes away (a request is dropped with its connection): a
+  start, a line written, a history or the account being read are tasks too.
+  Everything Codex tells and asks carries its process: an old one's end
+  touches nothing of the next.
 - **Its conversations are sessions** (`threads.rs`; `SessionSummary.assistant:
   chatgpt`, absent for Claude's, whose answers stay as they were): in the
   same snapshot, sent to, interrupted, stopped and continued through the same
   routes (`Route::ChatGpt`). What reads Claude Code's files, accounts, plan
   or processes asks `SessionSummary::is_claude` first, and an action only
   Claude's sessions have answers `chatgpt::claude_only` (`409`).
-- **The conversation is Codex's**: `chatgpt.json` keeps which ones are ours
-  and how they are set, never what was said; that is asked of Codex
+- **The conversation is Codex's**: `chatgpt.json` keeps which ones are ours,
+  how they are set, and for the list the beginning of the first and last
+  message and the last answer (240 characters); the rest is asked of Codex
   (`transcript.rs`), never read from its files. One process writes one: ours
   is let go 10 minutes after its last turn (`RELEASE_AFTER`), and `409
   chatgpt_open_elsewhere` offers a copy.
@@ -1219,7 +1224,10 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   where a team's role may write). Both only while ChatGPT is on.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
   `full` needs the dangerous right and shows as `bypassPermissions`, so every
-  gate for a session without prompts holds. Each conversation is told: the
+  gate for a session without prompts holds. A turn keeps the access it began
+  with (`Turn::access`, still `bypassPermissions` while it was full), and a
+  sender's right is checked as the message goes in (`Waiting::restricted`),
+  not only when it is sent. Each conversation is told: the
   person reviews (`approvalsReviewer: user`), the ChatGPT app's own browser
   and computer control stay off, its folder is not trusted (Codex would trust
   it for good by itself).
@@ -1230,7 +1238,9 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   judged in the folder the command runs in (`pending::place_of`). A saved
   permission for files covers a change of several only when it covers each
   (`rules::others_of`); an ask for more access (`approvals::ACCESS`) is never
-  remembered. A question it does not know, or nobody answers, is refused.
+  remembered. An agent's question is its conversation's (`agent_id`) and
+  outlives its turn. A question it does not know, or nobody answers, is
+  refused.
 - Its sign-in link opens through `claude/browser.rs` too
   (`Link::parse_openai`: `openai.com`, `chatgpt.com`).
 - **Tests never start the real one**: Codex is looked for only once `lib.rs`

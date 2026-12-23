@@ -373,6 +373,79 @@ async fn together(live: Arc<Live>) {
     );
 }
 
+/// What an agent of a conversation asks, and the access Codex is told of.
+async fn agents(live: Arc<Live>) {
+    let t = &live.t;
+    t.status_when("ChatGPT is ready", |v| v["state"] == "ready")
+        .await;
+    let home = std::env::var("HOME").unwrap();
+    let outside = Path::new(&home).join(format!("mother-claude-live-{}", std::process::id()));
+    let id = t
+        .talk_with(json!({
+            "prompt": format!(
+                "Call your tool collaboration.spawn_agent exactly once. The agent's whole task: \
+                 run the one shell command `mkdir {}` with escalated permissions (outside the \
+                 sandbox, which asks me) and report whether it was allowed. Then wait for the \
+                 agent with collaboration.wait_agent, and answer with only: allowed or refused. \
+                 Do not run the command yourself.",
+                outside.display()
+            ),
+            "model": MODEL, "effort": "medium",
+        }))
+        .await;
+    live.made(&id);
+    let asks = |s: &Value| s["pendingDetail"][0]["id"].is_string();
+    let ended =
+        |s: &Value| s["status"] == "idle" && s["queued"] == 0 && s["lastMessage"].is_string();
+    let s = live
+        .when(&id, "an agent asks", |s| asks(s) || ended(s))
+        .await;
+    assert!(asks(&s), "{}: {:#?}", s["lastMessage"], t.events(&id).await);
+    let card = s["pendingDetail"][0].clone();
+    println!("         {} — {}", card["title"], card["detail"]);
+    println!("         {}", card["input"]);
+    assert!(card["agentId"].is_string(), "asked by an agent: {card}");
+    assert!(
+        card["input"].get("cwd").is_none(),
+        "in its own folder: {card}"
+    );
+    t.respond(&id, &card, json!({ "decision": "deny" })).await;
+    let mut s = Value::Null;
+    for _ in 0..6 {
+        s = live
+            .when(&id, "it goes on after the no", |s| {
+                s["status"] == "idle" || s["pendingDetail"][0]["id"].is_string()
+            })
+            .await;
+        if !s["pendingDetail"][0]["id"].is_string() {
+            break;
+        }
+        t.respond(&id, &s["pendingDetail"][0], json!({ "decision": "deny" }))
+            .await;
+    }
+    println!("         it says: {}", s["lastMessage"]);
+    assert!(!outside.exists(), "a no is a no");
+
+    // Codex takes another access between turns.
+    let told = json!({ "threadId": id, "approvalPolicy": "on-request",
+        "approvalsReviewer": "user", "sandboxPolicy": { "type": "readOnly", "networkAccess": false } });
+    let rpc = &t.st.chatgpt.rpc;
+    let took = rpc.call(&t.st, "thread/settings/update", told).await;
+    assert!(took.is_ok(), "{took:?}");
+    // And an interrupt that names no turn, when none runs.
+    let now = json!({ "threadId": id, "turnId": "" });
+    println!(
+        "         {:?}",
+        rpc.call(&t.st, "turn/interrupt", now).await
+    );
+}
+
+#[tokio::test]
+#[ignore = "speaks to the real ChatGPT: two or three short turns"]
+async fn an_agent_of_the_real_chatgpt_asks() {
+    with_the_real_one(agents).await;
+}
+
 #[tokio::test]
 #[ignore = "speaks to the real ChatGPT: a few short turns and one picture of the plan"]
 async fn a_conversation_with_the_real_chatgpt() {

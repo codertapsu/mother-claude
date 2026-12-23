@@ -12,7 +12,11 @@
 //! * **Each call belongs to its process.** When that one ends, its calls
 //!   fail with its last words; the next call starts another. What a
 //!   conversation is open in is that process ([`Rpc::call_at`],
-//!   [`Rpc::call_in`]).
+//!   [`Rpc::call_in`]), and what it tells, asks and leaves behind is told
+//!   with its number: an old one may still be ending while a new one runs.
+//! * **Nothing is left half done** when whoever asked goes away (a closed
+//!   page drops its request): a start and each line written are tasks of
+//!   their own.
 //!
 //! What Codex says is never logged: it carries conversations.
 
@@ -78,13 +82,6 @@ pub enum RpcError {
     Refused { code: i64, message: String },
 }
 
-impl Asked {
-    /// Its id as Codex wrote it, for finding it again.
-    pub(super) fn key(&self) -> String {
-        self.id.to_string()
-    }
-}
-
 impl RpcError {
     /// The API's error code for it.
     pub fn code(&self) -> &'static str {
@@ -103,6 +100,18 @@ impl RpcError {
 pub struct Asked {
     generation: u64,
     id: Value,
+}
+
+impl Asked {
+    /// The process that asked.
+    pub(super) fn process(&self) -> u64 {
+        self.generation
+    }
+
+    /// It is the question `id` of `process`.
+    pub(super) fn is(&self, process: u64, id: &Value) -> bool {
+        self.generation == process && &self.id == id
+    }
 }
 
 type Answer = Result<Value, RpcError>;
@@ -143,15 +152,25 @@ impl Running {
         self.last_used.store(now_ms(), Ordering::SeqCst);
     }
 
-    async fn write(&self, message: &Value) -> Result<(), RpcError> {
+    /// Write one message. In a task of its own: a caller that goes away in
+    /// the middle of it would leave half a line in the pipe, and the next
+    /// one would be read as its end.
+    async fn write(self: &Arc<Self>, message: &Value) -> Result<(), RpcError> {
         let mut line =
             serde_json::to_vec(message).map_err(|e| RpcError::Unavailable(e.to_string()))?;
         line.push(b'\n');
-        let mut stdin = self.stdin.lock().await;
-        let gone = || RpcError::Gone(self.last_words());
-        let pipe = stdin.as_mut().ok_or_else(gone)?;
-        pipe.write_all(&line).await.map_err(|_| gone())?;
-        pipe.flush().await.map_err(|_| gone())
+        let this = self.clone();
+        let written = tokio::spawn(async move {
+            let mut stdin = this.stdin.lock().await;
+            match stdin.as_mut() {
+                Some(pipe) => pipe.write_all(&line).await.is_ok() && pipe.flush().await.is_ok(),
+                None => false,
+            }
+        });
+        match written.await {
+            Ok(true) => Ok(()),
+            _ => Err(RpcError::Gone(self.last_words())),
+        }
     }
 
     /// The last thing it said on stderr that reads like an error, else its
@@ -177,7 +196,7 @@ impl Running {
     }
 
     async fn call(
-        &self,
+        self: &Arc<Self>,
         id: u64,
         method: &str,
         params: Value,
@@ -365,15 +384,27 @@ impl Rpc {
     /// of a process does can ask for one again.
     fn ensure<'a>(&'a self, state: &'a AppState) -> BoxFuture<'a, Result<Arc<Running>, RpcError>> {
         Box::pin(async move {
-            let mut slot = self.running.lock().await;
-            if let Some(r) = slot.as_ref().filter(|r| r.alive()) {
+            if let Some(r) = self.running.lock().await.as_ref().filter(|r| r.alive()) {
                 return Ok(r.clone());
             }
-            slot.take();
-            let install = state.chatgpt.usable().await?;
-            let running = self.start(state, &install).await?;
-            *slot = Some(running.clone());
-            Ok(running)
+            // In a task of its own: a caller that goes away meanwhile would
+            // leave a Codex that nobody looks after, and that never ends.
+            let state = state.clone();
+            let started = tokio::spawn(async move {
+                let rpc = &state.chatgpt.rpc;
+                let mut slot = rpc.running.lock().await;
+                if let Some(r) = slot.as_ref().filter(|r| r.alive()) {
+                    return Ok(r.clone());
+                }
+                slot.take();
+                let install = state.chatgpt.usable().await?;
+                let running = rpc.start(&state, &install).await?;
+                *slot = Some(running.clone());
+                Ok(running)
+            });
+            started
+                .await
+                .unwrap_or_else(|e| Err(RpcError::Start(e.to_string())))
         })
     }
 
@@ -438,7 +469,7 @@ impl Rpc {
                 let _ = tokio::time::timeout(Duration::from_millis(1500), said).await;
                 running.fail_waiting();
                 state.chatgpt.rpc.forget(&running);
-                super::ended(&state, running.last_words()).await;
+                super::ended(&state, running.generation, running.last_words()).await;
             });
         }
         {
@@ -612,7 +643,9 @@ async fn take(state: &AppState, running: &Arc<Running>, mut message: Value) {
             };
             super::asked(state, asked, &method, params(&mut message)).await;
         }
-        (None, Some(method)) => super::told(state, &method, params(&mut message)).await,
+        (None, Some(method)) => {
+            super::told(state, running.generation, &method, params(&mut message)).await;
+        }
         (None, None) => {}
     }
 }

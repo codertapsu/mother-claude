@@ -60,6 +60,11 @@ and the ChatGPT app can go on with it.
 - What Mother Claude does not know (a newer Codex says more) is passed over; a
   question it does not know is refused, so Codex never waits for it.
 - Nothing Codex says is logged: it carries conversations.
+- Whoever asked may go away (a page closed while it loaded): what was begun is
+  finished all the same, so no message is cut off in the pipe, no history
+  stays half read and no Codex is left that nobody looks after.
+- One Codex may still be ending while the next runs. What it tells, asks and
+  leaves behind counts for its own conversations only.
 
 ## The account
 
@@ -98,15 +103,23 @@ through the session routes, which send what is about one to
 **What is kept where.** The conversation is Codex's (`~/.codex`), so it is in
 the ChatGPT app too. Mother Claude keeps which ones are its own, with their
 folder, name, model, effort and access, in `<app data dir>/chatgpt.json`
-(0600), and reads what was said from Codex when somebody looks
-(`thread/items/list`, `chatgpt/transcript.rs`), never from its files.
+(0600) — and, for the list, the beginning of the first and the last message
+and of the last answer (240 characters each, as its index keeps of Claude's).
+It reads what was said from Codex when somebody looks (`thread/items/list`,
+`chatgpt/transcript.rs`), never from its files.
 
 **Sending** (`chatgpt/threads.rs`). A message starts a turn; one sent while a
 turn runs goes into that turn at once (`turn/steer`), shows as waiting until
 Codex says it took it, and starts the next turn if an interrupt left it
 behind. *Send now* is that interrupt. A turn that takes no message (it
 summarizes earlier ones) gets it afterwards, and it can be taken back until
-then. Nothing is lost and nothing is sent twice.
+then. Nothing is lost and nothing is sent twice. A message two turns began
+with and did not take (a hook of the person's refuses it) stays in the queue,
+with a line that says so, until somebody sends it or takes it back.
+
+Writing to a conversation that asks nobody needs the dangerous right. That is
+looked at when the message goes in, not only when it is sent: one that waited
+is withdrawn when *Full access* is chosen meanwhile, and the desktop is told.
 
 **What it may do** is Codex's own sandbox:
 
@@ -117,7 +130,9 @@ then. Nothing is lost and nothing is sent twice.
 | `full` | none | it never asks: the dangerous right to choose, and shown and treated as a session without permission prompts everywhere |
 
 Model, effort and access can be changed at any time and hold from the next
-turn. For each conversation Mother Claude also tells Codex:
+turn. The one that runs keeps the access it began with: while that is `full`,
+the conversation counts as one that asks nobody, whatever was chosen since.
+For each conversation Mother Claude also tells Codex:
 
 - the **person** answers its questions (`approvalsReviewer: user`), never
   Codex's own automatic reviewer;
@@ -147,6 +162,10 @@ a command that runs in that project, wherever the conversation is; and an ask
 for **more access** is always asked, dangerous when a folder it names holds a
 sensitive place. A question nobody answers, or that this build does not know,
 is refused.
+
+**Agents** a conversation starts work in threads of their own, which show
+nowhere. What one asks is a card of its conversation (*Asked by a subagent*),
+and waits on after the conversation's own turn. *Close it here* stops them too.
 
 **Pictures** (`chatgpt/images.rs`) come from Codex's image tool, on the plan.
 Each is served from the file Codex names (only inside its own folder of
@@ -225,6 +244,7 @@ and never outside. References are files the session could upload to a page: its
 own project's, never one that usually holds secrets, and pictures by their first
 bytes. A role of a team saves only where its role may write. The tool is listed
 only while ChatGPT is turned on. Codex keeps the picture in its own folder too.
+A picture nobody waits for any more is stopped.
 
 **The browser** ([BROWSER.md](BROWSER.md)) is one for both: the same site modes,
 approvals and Stop, a tab group of the conversation's own (*ChatGPT · its name*),

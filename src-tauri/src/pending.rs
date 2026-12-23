@@ -108,6 +108,10 @@ pub struct Decision {
     /// `grant` offers, for this scope, narrowed by these patterns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember: Option<Remember>,
+    /// Who answered has the right to dangerous actions: a note that goes on
+    /// as a message is as good as one they send. Never the caller's to say.
+    #[serde(skip)]
+    pub may_dangerous: bool,
 }
 
 /// An answer's `remember`: the scope and the patterns of the permission it
@@ -195,6 +199,7 @@ impl From<RespondWire> for RespondBody {
                 interrupt: w.interrupt,
                 content: w.content,
                 remember: w.remember,
+                may_dangerous: false,
             },
         }
     }
@@ -347,9 +352,10 @@ impl PendingStore {
     fn resolve_detailed(
         &self,
         id: &str,
-        decision: Decision,
+        mut decision: Decision,
         ctx: &ClientContext,
     ) -> Result<PendingItem, (RespondError, Option<String>)> {
+        decision.may_dangerous = ctx.may_dangerous();
         let mut g = self.lock();
         let Some(slot) = g.slots.get(id) else {
             return Err((
@@ -465,11 +471,21 @@ impl PendingStore {
 
     /// Withdraw every item of one session (process exited, session stopped).
     pub fn withdraw_session(&self, session_id: &str, reason: &str) -> Vec<PendingItem> {
+        self.withdraw_where(session_id, reason, |_| true)
+    }
+
+    /// The items of one session that `gone` names.
+    fn withdraw_where(
+        &self,
+        session_id: &str,
+        reason: &str,
+        gone: impl Fn(&PendingItem) -> bool,
+    ) -> Vec<PendingItem> {
         let ids: Vec<String> = self
             .lock()
             .slots
             .values()
-            .filter(|s| s.item.session_id == session_id)
+            .filter(|s| s.item.session_id == session_id && gone(&s.item))
             .map(|s| s.item.id.clone())
             .collect();
         ids.iter()
@@ -1336,13 +1352,26 @@ pub async fn withdraw_session(
     reason: &str,
 ) -> Vec<PendingItem> {
     let items = state.pending.withdraw_session(session_id, reason);
-    for item in &items {
+    publish_withdrawn(state, session_id, &items).await;
+    items
+}
+
+/// What ChatGPT itself asked in a conversation's own turn, which is over; not
+/// what its agents ask, who go on. A card of one of our tools may be an
+/// agent's too: it goes with the call it is for.
+pub async fn withdraw_own(state: &AppState, session_id: &str, reason: &str) {
+    let own = |item: &PendingItem| item.source == PendingSource::ChatGpt && item.agent_id.is_none();
+    let items = state.pending.withdraw_where(session_id, reason, own);
+    publish_withdrawn(state, session_id, &items).await;
+}
+
+async fn publish_withdrawn(state: &AppState, session_id: &str, items: &[PendingItem]) {
+    for item in items {
         publish_resolution(state, &item.id);
     }
     if !items.is_empty() {
         changed(state, session_id).await;
     }
-    items
 }
 
 /// Answer `request_id` of `session_id` on behalf of `ctx` and publish.

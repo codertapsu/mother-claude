@@ -284,14 +284,14 @@ pub(crate) fn scrub(cmd: &mut tokio::process::Command) {
     }
 }
 
-/// Codex tells something. In order, one at a time: this must not wait for a
-/// call to Codex.
-async fn told(state: &AppState, method: &str, params: Value) {
+/// The Codex process `process` tells something. In order, one at a time: this
+/// must not wait for a call to Codex.
+async fn told(state: &AppState, process: u64, method: &str, params: Value) {
     match method.split('/').next().unwrap_or("") {
         "account" => account::told(state, method, &params),
-        "serverRequest" => approvals::resolved(state, &params).await,
+        "serverRequest" => approvals::resolved(state, process, &params).await,
         _ if state.chatgpt.drawing.told(method, &params) => {}
-        _ => threads::told(state, method, &params).await,
+        _ => threads::told(state, process, method, &params).await,
     }
 }
 
@@ -300,9 +300,10 @@ async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) {
     approvals::asked(state, asked, method, params).await;
 }
 
-/// Codex ended, with its last words when it had any.
-async fn ended(state: &AppState, why: Option<String>) {
-    account::ended(state, why.as_deref());
-    state.chatgpt.drawing.clear();
-    threads::codex_ended(state, why.as_deref()).await;
+/// The Codex process `process` ended, with its last words when it had any.
+/// Another one may run by now: what that one does goes on.
+async fn ended(state: &AppState, process: u64, why: Option<String>) {
+    account::ended(state, process, why.as_deref());
+    state.chatgpt.drawing.clear(process);
+    threads::codex_ended(state, process, why.as_deref()).await;
 }
