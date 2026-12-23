@@ -33,11 +33,7 @@ pub(super) fn checks_run(g: u64, r: &GoalReview, user: bool) -> String {
 /// it: " Mother Claude ran the checks (`a`, then `b`) on it at 1a2b3c4d:
 /// they passed."
 pub(super) fn checks_words(run: &GateRun) -> String {
-    let at = run
-        .commit
-        .as_deref()
-        .map(|c| format!(" at {}", short_commit(c)))
-        .unwrap_or_default();
+    let at = run.on_words();
     match run.state {
         GateState::Passed => format!(" Mother Claude ran {} on it{at}: they passed.", run.named()),
         _ if run.went_without() => format!(
@@ -143,6 +139,24 @@ impl Board {
         })
     }
 
+    /// Run `run` on goal `g`'s whole change is of the application put
+    /// together from `versions` ([`GateRun::together`]), before any of it
+    /// started. `None`: it knew, or started already.
+    pub fn whole_together(
+        &mut self,
+        g: u64,
+        run: u32,
+        versions: &[Version],
+        now: i64,
+    ) -> Option<GoalChange> {
+        self.whole_run(g)
+            .filter(|x| x.run == run && x.commit.is_none() && x.together != versions)?;
+        self.whole_step(g, now, |x| {
+            x.together = versions.to_vec();
+            Some(format!("run {run}:{}", x.on_words()))
+        })
+    }
+
     /// Run `run` on goal `g`'s whole change was cut before it ended (Mother
     /// Claude stopped, or its team was stopped): it waits for its turn
     /// again.
@@ -157,6 +171,7 @@ impl Board {
             x.state = GateState::Queued;
             x.started_at = None;
             x.commit = None;
+            x.together.clear();
             Some(format!("run {run} was cut ({why}): it runs again"))
         })
     }

@@ -373,11 +373,16 @@ impl There {
                 )
             })?;
         let name = peer.display_name().to_string();
+        // What it runs in there is the project's checkout, wherever its
+        // commit is here.
+        let of = self.place.project.clone();
         let (git, repo) = (state.machines.moves.git(), self.place.repo.clone());
-        let (top, project) = tokio::task::spawn_blocking(move || code::checkouts(&git, &repo))
+        let home = of.clone().unwrap_or_else(|| repo.clone());
+        let (top, project) = tokio::task::spawn_blocking(move || code::checkouts(&git, &home))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
+        let top = if of.is_some() { repo } else { top };
         let project = project.display().to_string();
         let there = source::ask_where(state, &peer, &project, &step.cmd, Some(&team.id))
             .await

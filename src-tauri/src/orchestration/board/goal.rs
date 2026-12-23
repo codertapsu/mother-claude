@@ -250,8 +250,9 @@ impl FinalState {
 #[serde(rename_all = "camelCase", default)]
 pub struct Finished {
     pub step: FinishStep,
-    /// Where its work ended: the commit its final review approved, else
-    /// the tip of the team's branch when it closed.
+    /// Where its work ended: the commit its final review approved, else,
+    /// where its finish step reads it or it is for another team, the tip of
+    /// the team's branch when it closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// The branch its work was merged into, or its pull request opened
@@ -421,9 +422,9 @@ pub(super) fn finished(
             .or_else(|| rule.merged.as_ref().map(|m| m.commit.clone()))
             .or_else(|| push.map(|p| p.commit.clone()))
             .or_else(|| {
-                rule.base
-                    .clone()
-                    .filter(|_| rule.finish == FinishStep::HandOver)
+                // What the team it is for takes: from a copy, or as the
+                // version the whole application is checked with.
+                rule.base.clone().filter(|_| goal.from.is_some())
             }),
         target: rule
             .target

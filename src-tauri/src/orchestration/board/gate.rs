@@ -65,8 +65,50 @@ pub struct GateRun {
     /// `cmd` the first step's, so an older build reads it as one command.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<GateStep>,
+    /// A run on a goal's whole change of an application whose parts have
+    /// repositories of their own: the versions it was put together from —
+    /// the team's own first — as the commit it runs on ([`Self::commit`])
+    /// is one of Mother Claude's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<Version>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// One part of an application as a run has it ([`GateRun::together`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Version {
+    /// The folder of the whole it is at; empty: the leading team's own code,
+    /// the rest.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mount: String,
+    /// Whose it is: a team's label, or the title of one nobody started.
+    pub team: String,
+    /// None: it is not in it, as nobody started that team.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The leading lead accepted that version; else it is as it was before
+    /// that team's work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub accepted: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Version {
+    /// "apps/pay at 1a2b3c4d5e6f (shop-pay, as it was before its work)".
+    fn words(&self) -> String {
+        let at = self.commit.as_deref().map(short_commit).unwrap_or_default();
+        match (self.mount.is_empty(), self.accepted) {
+            (true, _) => format!("{} at {at}", self.team),
+            (false, true) => format!("{} at {at} ({})", self.mount, self.team),
+            (false, false) => format!(
+                "{} at {at} ({}, as it was before its work)",
+                self.mount, self.team
+            ),
+        }
+    }
 }
 
 /// One command of a gate run that has several ([`GateRun::steps`]), run in
@@ -430,6 +472,26 @@ impl GateRun {
                 .cloned()
                 .collect(),
         })
+    }
+
+    /// Which code it ran on: " at 1a2b3c4d5e6f", or, of an application put
+    /// together, " put together from shop at …, apps/pay at … (shop-pay),
+    /// without apps/map (nobody started its team)".
+    pub fn on_words(&self) -> String {
+        let commit = self.commit.as_deref();
+        if self.together.is_empty() {
+            return commit.map_or(String::new(), |c| format!(" at {}", short_commit(c)));
+        }
+        let (there, gone): (Vec<&Version>, Vec<&Version>) =
+            self.together.iter().partition(|v| v.commit.is_some());
+        let from: Vec<String> = there.iter().map(|v| v.words()).collect();
+        let without: Vec<&str> = gone.iter().map(|v| v.mount.as_str()).collect();
+        let without = match without.as_slice() {
+            [] => String::new(),
+            [one] => format!(", without {one} (nobody started its team)"),
+            all => format!(", without {} (nobody started their teams)", all.join(", ")),
+        };
+        format!(" put together from {}{without}", from.join(", "))
     }
 
     /// What it runs, as a line names it: "the gate (`npm test`)", "the

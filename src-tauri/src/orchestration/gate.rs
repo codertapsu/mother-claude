@@ -73,6 +73,10 @@ const DIR: &str = "gates";
 /// The work folder of a team's runs on goals' whole changes, in its
 /// folder there.
 const WHOLE: &str = "whole";
+/// The same of an application put together from several repositories, and
+/// the repository of Mother Claude's own it is a worktree of.
+const TOGETHER: &str = "app";
+const TOGETHER_GIT: &str = "app.git";
 /// The one of its runs on the tasks of roles on other computers (with the
 /// folder slot they work in, when that is not the home folder).
 const TASKS: &str = "tasks";
@@ -138,6 +142,8 @@ pub struct Gates {
     /// When the packages of goals long ended were last looked for (epoch
     /// ms, [`packages::sweep`]).
     swept: Mutex<i64>,
+    /// Held while an application is put together: one at a time.
+    together: tokio::sync::Mutex<()>,
 }
 
 /// The waits for a computer the user was told of: each once, and none that
@@ -737,6 +743,9 @@ struct Place {
     /// The work folder of Mother Claude's own that is set to it before a
     /// command runs here: a worktree of `repo`'s.
     own: Option<PathBuf>,
+    /// The project it is the code of, when `repo` is a repository of Mother
+    /// Claude's own: another computer runs it in its checkout of that one.
+    project: Option<PathBuf>,
 }
 
 /// Where the work that `g` checks is: a task's in its role's own worktree
@@ -758,6 +767,9 @@ async fn place_of(
     };
     let (repo, commit, own) = match subject {
         Subject::Goal(id) => {
+            if let Some(p) = together(state, team, id, g).await? {
+                return Ok(Some(p));
+            }
             // What its review reads, however long a computer kept the run
             // waiting: the team's branch goes on meanwhile.
             let read = state.teams.boards.read(&team.project, |b| {
@@ -829,6 +841,7 @@ async fn place_of(
                             rel: String::new(),
                             commit,
                             own: None,
+                            project: None,
                         }))
                     }
                     _ => Err(format!(
@@ -893,6 +906,67 @@ async fn in_own(
         rel,
         commit: Some(commit),
         own: Some(own),
+        project: None,
+    }))
+}
+
+/// Where run `g` on goal `id`'s whole change is, when the application
+/// `team` leads is put together from several repositories: the versions it
+/// takes them at are the run's from its first step on. `None`: it is one
+/// repository, or was as this run started.
+async fn together(
+    state: &AppState,
+    team: &Team,
+    id: u64,
+    g: &GateRun,
+) -> Result<Option<Place>, String> {
+    if g.commit.is_some() && g.together.is_empty() {
+        return Ok(None);
+    }
+    let Some(dir) = team_dir(state, &team.id) else {
+        return Ok(None);
+    };
+    let (ours, folder) = (dir.join(TOGETHER_GIT), dir.join(TOGETHER));
+    let commit = match &g.commit {
+        Some(c) => c.clone(),
+        None => {
+            let read = state.teams.boards.read(&team.project, |b| {
+                let review = b.goal(id).and_then(|x| x.review.as_ref());
+                review.and_then(|r| r.head.clone())
+            });
+            let tip = match read {
+                Some(c) => Some(c),
+                None => super::delegation::branch_tip(state, team).await,
+            };
+            let Some(tip) = tip else {
+                return Ok(None);
+            };
+            let Some((pieces, versions)) = super::links::parts_of(state, team, &tip).await? else {
+                return Ok(None);
+            };
+            let _one = state.teams.gates.together.lock().await;
+            let (git, shell) = (state.machines.moves.git(), PathBuf::from(&team.project));
+            let (o, f) = (ours.clone(), folder.clone());
+            let made = tokio::task::spawn_blocking(move || {
+                code::compose(&git, &shell, &tip, &pieces, &o, &f)
+            });
+            let made = made.await.map_err(|e| e.to_string())?;
+            let made =
+                made.map_err(|e| format!("the application could not be put together: {e}"))?;
+            on_board(state, team, |b, _| {
+                b.whole_together(id, g.run, &versions, now_ms())
+                    .map(|c| GateNews::Goal(Box::new(c)))
+            })
+            .await;
+            made
+        }
+    };
+    let home = PathBuf::from(&team.project);
+    let place = in_own(state, home.clone(), commit, folder.clone()).await?;
+    Ok(place.map(|p| Place {
+        repo: folder,
+        project: Some(home),
+        ..p
     }))
 }
 

@@ -46,9 +46,11 @@ use crate::state::AppState;
 mod ends;
 mod requests;
 mod shared;
+mod whole;
 
 pub use ends::*;
 pub use requests::*;
+pub use whole::{parts_of, puts_together};
 
 /// The teams one team leads at most.
 pub const MAX_LED: usize = 8;
@@ -85,6 +87,10 @@ pub struct LedBy {
     /// ([`super::templates::TeamSlot`]), or of its lead's request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
+    /// The folder of the whole application its own repository belongs at
+    /// ("apps/pay", [`whole`]); none in a copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
 }
 
 /// `ledBy` of a start (`POST /api/teams`).
@@ -99,6 +105,9 @@ pub struct StartLink {
     pub owns: Option<Vec<String>>,
     /// The team of that team's template it is.
     pub slot: Option<String>,
+    /// The folder of the whole its own repository belongs at. Absent: what
+    /// the slot or the request says.
+    pub mount: Option<String>,
     /// The request of that team's lead it is started from.
     pub request: Option<u64>,
 }
@@ -249,6 +258,16 @@ pub fn check(state: &AppState, project: &str, asked: &StartLink) -> ApiResult<Le
     }
     let owns = asked.owns.clone();
     let owns = owns.or_else(|| slot.as_ref().map(|s| s.owns.clone()));
+    let mount = asked.mount.clone();
+    let mount = mount.or_else(|| slot.as_ref().and_then(|s| s.mount.clone()));
+    let mount = match &of {
+        Some(_) => None,
+        None => {
+            let others = led.iter();
+            let others = others.filter(|t| !paths::same_path(&t.project, project));
+            whole::check_mount(&others.collect::<Vec<_>>(), mount.as_deref())?
+        }
+    };
     Ok(LedBy {
         team: leader.id,
         label: leader.label,
@@ -256,6 +275,7 @@ pub fn check(state: &AppState, project: &str, asked: &StartLink) -> ApiResult<Le
         plans: asked.plans.unwrap_or_default(),
         owns: check_owns(&owns.unwrap_or_default())?,
         slot: slot.map(|s| s.id),
+        mount,
     })
 }
 
@@ -265,11 +285,14 @@ pub fn check(state: &AppState, project: &str, asked: &StartLink) -> ApiResult<Le
 pub struct LinkBody {
     pub plans: Option<Plans>,
     pub owns: Option<Vec<String>>,
+    /// Empty: nowhere.
+    pub mount: Option<String>,
 }
 
-/// `PATCH /api/teams/{id}/link {plans?, owns?}` → the team: who answers its
-/// plans, and what it owns. The guard holds its sessions here to that at
-/// once, and a role is told at its next start.
+/// `PATCH /api/teams/{id}/link {plans?, owns?, mount?}` → the team: who
+/// answers its plans, what it owns, and the folder of the whole its own
+/// repository belongs at. The guard holds its sessions here to what it owns
+/// at once, and a role is told at its next start.
 pub async fn change(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -283,7 +306,22 @@ pub async fn change(
             "This team works for no other team.",
         ));
     };
+    let mount = match &body.mount {
+        None => link.mount.clone(),
+        Some(m) => {
+            if link.copy && !m.trim().is_empty() {
+                return Err(bad(
+                    "It works in a copy of the project: its work is merged there, at no folder \
+                     of its own.",
+                ));
+            }
+            let mut others = led_teams(&state, &link.team);
+            others.retain(|t| t.id != id);
+            whole::check_mount(&others.iter().collect::<Vec<_>>(), Some(m))?
+        }
+    };
     let after = LedBy {
+        mount,
         plans: body.plans.unwrap_or(link.plans),
         owns: match &body.owns {
             Some(o) => check_owns(o)?,

@@ -388,8 +388,10 @@ async fn tick_team(
             // The change it reads ends where the team's branch is now.
             let head = super::super::delegation::branch_tip(state, team).await;
             // What it touched, for the checks on the whole change that name
-            // files.
-            let changed = match rule.gate.as_ref().is_some_and(|x| x.whole_reads_changes()) {
+            // files — unless what it changed is in other repositories too,
+            // where nobody reads it: all of them run then.
+            let named = rule.gate.as_ref().is_some_and(|x| x.whole_reads_changes());
+            let changed = match named && !super::super::links::puts_together(state, team) {
                 true => {
                     let base = state
                         .teams

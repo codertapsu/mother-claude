@@ -355,11 +355,7 @@ fn verdict_of(who: Reviewer) -> &'static str {
 /// of its output, and what to do.
 fn checks_failed(head: &str, id: u64, r: &super::super::board::GoalReview) -> Option<String> {
     let run = r.gate.as_ref()?;
-    let at = run
-        .commit
-        .as_deref()
-        .map(|c| format!(" at {}", short_commit(c)))
-        .unwrap_or_default();
+    let at = run.on_words();
     let tail = match run.tail.trim() {
         "" => "It printed nothing.".to_string(),
         t => format!("Its output ends:\n```\n{t}\n```"),

@@ -446,6 +446,12 @@ command; `gate::packages`, `Goal.packages`): only what that run made, never
 through a link or one whose name usually holds a secret, 10 files and 1 GiB
 at most, copied and hashed into `<app data>/gates/<team>/files` and handed
 out as a download or shown in the file manager — never opened or run.
+**An application of several repositories is put together first**
+(`LedBy.mount`, `links::whole`, `code::compose`): the version of each mini-app
+the leading lead accepted at its folder, as one commit in a bare repository of
+Mother Claude's own (`<app data>/gates/<team>/app.git`) that borrows the
+others' objects and writes nothing to them; the run keeps what it was made of
+(`GateRun.together`).
 **Who approves
 a goal's plan** (`Template.approvals`: the lead, or the user) is the
 team's own setting and a state on the board (`Goal.asked_at`), never an

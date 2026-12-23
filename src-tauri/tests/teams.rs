@@ -5089,8 +5089,34 @@ async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
         StatusCode::CONFLICT,
         "team_is_led",
     );
-    // A repository of its own works for it too, all of it its own.
-    let api = id(start(site.to_string_lossy().into_owned(), by(&shop, json!([]))).await);
+    // A repository of its own works for it too, all of it its own; it may
+    // say where it belongs in the whole application.
+    let site_dir = site.to_string_lossy().into_owned();
+    let at = |mount: &str| json!({ "team": shop, "mount": mount });
+    for out in ["../site", "/apps", "apps/*", "apps/.git"] {
+        refused(start(site_dir.clone(), at(out)).await, bad, "invalid_link");
+    }
+    let api = id(start(site_dir, at("apps\\site/")).await);
+    let link = |team: &str, body: Value| {
+        let (f, desk, path) = (&f, desk.clone(), format!("/teams/{team}/link"));
+        async move { f.call("PATCH", &path, &desk, Some(body)).await }
+    };
+    let mount = |team: &str| f.st.teams.get(team).unwrap().led_by.unwrap().mount;
+    assert_eq!(mount(&api).as_deref(), Some("apps/site"));
+    let third = f.project.parent().unwrap().join("third");
+    std::fs::create_dir_all(third.join(".git")).unwrap();
+    repository(&third);
+    let third = third.to_string_lossy().into_owned();
+    refused(start(third, at("apps/site/x")).await, bad, "invalid_link");
+    let nowhere = json!({ "mount": "" });
+    assert_eq!(link(&api, nowhere).await.0, StatusCode::OK);
+    assert_eq!(mount(&api), None);
+    // A copy's work is merged: it has no folder of its own there.
+    refused(
+        link(&pay, json!({ "mount": "apps/pay" })).await,
+        bad,
+        "invalid_link",
+    );
     assert!(f
         .st
         .teams

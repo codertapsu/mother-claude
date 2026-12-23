@@ -37,6 +37,7 @@
 
 mod apply;
 mod check;
+mod compose;
 mod copy;
 mod deliver;
 mod git;
@@ -62,6 +63,7 @@ pub use check::{
     holdable_here, is_lfs_oid, is_oid, safe_name, safe_rel_path, valid_branch, valid_remote_name,
     valid_session,
 };
+pub use compose::{compose, Piece};
 pub use copy::{folder_mark, make_copy, plan_copy, same_disk, CopyPlan, NoCopy};
 pub use deliver::{
     in_commit, in_folder, read_blob, read_in_folder, sha256_of, FileCheck, FileRead, FileState,

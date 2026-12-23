@@ -59,6 +59,18 @@ pub(crate) fn is_inside_relative(p: &str) -> bool {
         && !p.split(['/', '\\']).any(|c| c == "..")
 }
 
+/// The folder `given` names inside the project, as it is written there
+/// ("apps/pay"); `None`: it names none.
+pub(crate) fn mount_folder(given: &str) -> Option<String> {
+    let m = given
+        .trim()
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_string();
+    let named = is_inside_relative(given) && !m.contains(['*', '?', '[']);
+    (named && crate::machines::code::safe_rel_path(&m)).then_some(m)
+}
+
 /// The files its teams share: globs inside the project, none of them one
 /// team's own.
 fn validate_shared(t: &Template, r: &mut Report) {
@@ -95,7 +107,6 @@ fn validate_teams(t: &Template, r: &mut Report) {
     }
     // A folder and the folders above it.
     let within = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
-    let folder = |m: &str| m.trim().replace('\\', "/").trim_matches('/').to_string();
     for (i, s) in t.teams.iter().enumerate() {
         let at = |x: &str| format!("teams[{i}].{x}");
         let before = &t.teams[..i];
@@ -151,16 +162,15 @@ fn validate_teams(t: &Template, r: &mut Report) {
         let Some(given) = s.mount.as_deref() else {
             continue;
         };
-        let m = folder(given);
-        if m.is_empty() || m == "." || !is_inside_relative(given) || m.contains(['*', '?', '[']) {
+        let Some(m) = mount_folder(given) else {
             r.error(
                 at("mount"),
                 "Use a folder inside the project, such as apps/pay.",
             );
             continue;
-        }
+        };
         let taken = |b: &&TeamSlot| {
-            let other = b.mount.as_deref().map(folder);
+            let other = b.mount.as_deref().and_then(mount_folder);
             other.is_some_and(|o| within(&m, &o) || within(&o, &m))
         };
         if let Some(b) = before.iter().find(taken) {

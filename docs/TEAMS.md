@@ -602,8 +602,8 @@ An application too large for one team is shared by several: one team leads
 it, and others each do a part — a module of its repository, or a mini-app
 with a repository of its own (`orchestration::links`).
 
-**Started for another team**: `ledBy {team, plans?, owns?}` in the body of
-`POST /api/teams`.
+**Started for another team**: `ledBy {team, plans?, owns?, mount?}` in the
+body of `POST /api/teams`.
 
 * `team`: the one that leads. **One level only**: a team that works for
   another leads none (`409 team_is_led`), so there is no loop; a team leads
@@ -620,9 +620,12 @@ with a repository of its own (`orchestration::links`).
   waits there until that computer is updated).
 * `plans`: who answers its plans and questions, the lead of the team it
   works for (`lead`, the default) or you (`user`).
+* `mount`: for a repository of its own, the folder of the whole application
+  it belongs at, such as `apps/pay` (*Separate repositories, checked
+  together*). No two teams' folders overlap (`422 invalid_link`).
 * `slot`: the team of the leading team's template it is, below; `request`:
   the lead's own ask it is started from (*A team the lead asks for*).
-  Either gives `owns` unless you say otherwise.
+  Either gives `owns` and `mount` unless you say otherwise.
 
 **A template may name the teams an application needs** (`Template.teams`, 8
 at most): `id`, `title`, one line of `description`, the `template` each is
@@ -736,7 +739,7 @@ it hands over.
 
 The link is kept by the team that works for another (`Team.led_by`), and
 nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
-/api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard
+/api/teams/{id}/link {plans?, owns?, mount?}` (`ManageData`) changes it: the guard
 holds the sessions here to it at once, the lead is told, and each role's
 charter says so from its next start.
 
@@ -836,6 +839,40 @@ besides.
 **A hand-over made without the last change says so**: the leading team's task
 comes back *with concerns* that name the files and the commit, which its
 reviewers read. It is a fact, never a refusal.
+
+### Separate repositories, checked together
+
+A super app whose mini-apps each have a repository of their own is no one
+folder anywhere, so its parts can each pass and still not fit. The checks on
+a goal's whole change of the leading team (`whole: true`, *Checks*) therefore
+run on **the application put together** once a team that works for it has a
+`mount` (`links::whole`, `machines::code::compose`):
+
+* **Its files**: the leading team's own code at the commit its final review
+  reads, and at each team's folder the files of that team's repository. What
+  the leading repository has at such a folder gives way: older files, or a
+  submodule it pins there.
+* **Which version of each**: the last one the leading lead accepted — where
+  that team closed the goal whose task it accepted, however far that team
+  went on since. One nothing was accepted of yet goes in as it was before its
+  first goal of the application. A team the template names that nobody
+  started is not in it, and the run says so.
+* **Where**: a bare repository of Mother Claude's own,
+  `<app data>/gates/<team>/app.git`, which borrows the other repositories'
+  objects where they are and holds only the new folders and commits, with
+  its work folder `<app data>/gates/<team>/app` beside it. Nothing changes in
+  the repositories it is made from: no file, index, branch or worktree. The
+  same versions make the same commit.
+* **On another computer** it runs in a work folder of that computer's
+  checkout of the leading repository, as any whole change does; the
+  mini-apps' files go there with it, so their repositories need not be there.
+* **All the whole checks run**, whatever files they name: nobody reads what
+  changed in the other repositories.
+
+The run keeps what it was put together from (`together`: each folder, its
+team, the commit, whether that version was `accepted`), and the goal's
+history, its review's task and a failure's notice name it. Submodules inside
+a mini-app are not followed, as in any run.
 
 ## How a team runs
 
@@ -1996,7 +2033,9 @@ most six, in order): lint, tests, a build, each with its own result.
   `pending::sensitive_command` first (`422 gate_dangerous`, which names the
   check). An older Mother Claude runs only the gate, and asks for its
   confirmation again.
-* **On a goal's whole change** (`whole: true`): instead of on each task, a
+* **On a goal's whole change** (`whole: true`; an application of several
+  repositories is put together first, *Separate repositories, checked
+  together*): instead of on each task, a
   check runs once a goal's work has ended, before its final review —
   each task passed alone; this proves they pass together. It runs in the
   home folder (its `folder` is `home` or absent; its `classes` do not
@@ -3449,7 +3488,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/application/pause` (`{now?, confirmed?}`), `…/application/unpause`, `…/application/stop` (`POST`) | any authenticated caller, as for one team: `409 confirm_pause` (with `roles`, each with its `team` and `label`), `409 not_paused`, `409 team_stopped`; the application as it is then (*Pausing and stopping an application*) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `POST /api/teams/copies` | the desktop only: what a copy of a project would hold (`dryRun`), or the copy (*A copy of a project*) |
-| `…/link` (`PATCH {plans?, owns?}`) | `ManageData`: who answers a led team's plans, and what it owns (*Teams that work for a team*); `409 team_not_led`, `422 invalid_link` |
+| `…/link` (`PATCH {plans?, owns?, mount?}`) | `ManageData`: who answers a led team's plans, what it owns, and the folder of the whole its own repository belongs at (*Teams that work for a team*); `409 team_not_led`, `422 invalid_link` |
 | `GET /api/teams/events` | any authenticated caller |
 | `GET /api/teams/needs` | any authenticated caller: what every running team waits for from you (*What needs you*) |
 

@@ -5553,6 +5553,204 @@ async fn the_whole_change_is_checked_on_every_computer_before_its_final_review()
     assert_eq!(git(&whole, &["rev-parse", "HEAD"]), head);
 }
 
+/// An application whose mini-app has a repository of its own is checked as
+/// a whole here and on another computer, which has no copy of that
+/// repository at all: Mother Claude puts the version the leading team
+/// accepted at its folder, and says what it was put together from
+/// (docs/TEAMS.md "Separate repositories, checked together").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_application_is_put_together_from_its_repositories_to_be_checked() {
+    let w = world_with(true).await;
+    w.a.st.mcp.set_enabled(false).unwrap();
+    // The mini-app: its first version, on this computer only.
+    let pay = w.r.a.parent().unwrap().join("pay");
+    std::fs::create_dir_all(&pay).unwrap();
+    git(&pay, &["init", "-q", "-b", "main"]);
+    let commit = |version: &str| {
+        put(&pay, "pay.txt", &format!("{version}\n"));
+        git(&pay, &["add", "-A"]);
+        git(&pay, &["commit", "-q", "-m", version]);
+        git(&pay, &["rev-parse", "HEAD"])
+    };
+    let first = commit("pay, version 1");
+    let mini = json!({
+        "id": "mini-app", "name": "Mini-app",
+        "roles": [{"id": "lead", "title": "Lead", "lead": true}],
+        "integration": {"review": false}
+    });
+    w.save_template(mini).await;
+    let show = "cat apps/pay/pay.txt";
+    let mut t = template("WIN-BOX");
+    t["id"] = json!("super-app");
+    t["teams"] = json!([
+        {"id": "pay", "title": "Pay", "template": "mini-app", "mount": "apps/pay/"},
+        {"id": "map", "title": "Map", "template": "mini-app", "mount": "apps/map"}
+    ]);
+    t["integration"]["gateRunner"] = json!("auto");
+    t["integration"]["checks"] = json!([
+        { "id": "here", "cmd": show, "whole": true, "paths": ["docs/**"] },
+        { "id": "windows", "cmd": show, "machine": "WIN-BOX", "whole": true }
+    ]);
+    let shop = w.confirmed(t).await;
+    let call = |method: &'static str, path: String, body: Value| {
+        let a = &w.a;
+        async move {
+            let (s, v) = a.call(method, &path, Some(body)).await;
+            assert!(s.is_success(), "{method} {path}: {v}");
+            v
+        }
+    };
+    let body = json!({ "project": pay.to_string_lossy(), "template": "mini-app",
+                       "ledBy": { "team": shop, "slot": "pay" } });
+    let v = call("POST", "/teams".into(), body).await;
+    assert_eq!(v["ledBy"]["mount"], "apps/pay", "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let seen = |repo: &Path| {
+        let of = |args: &[&str]| git(repo, args);
+        (
+            of(&["for-each-ref"]),
+            of(&["status", "--porcelain"]),
+            of(&["worktree", "list"]),
+        )
+    };
+
+    // A task somebody of `team` did, accepted.
+    let end = |team: &str, task: &Value| {
+        use mother_claude_lib::orchestration::board::{Actor, RoleRef, TaskPatch, TaskStatus};
+        let (id, now) = (
+            task.as_u64().unwrap(),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        let project = w.a.st.teams.get(team).unwrap().project;
+        let boards = &w.a.st.teams.boards;
+        let ended = boards.mutate_settled(&project, |b| {
+            let lead = RoleRef::new("lead", None);
+            b.assign(id, "s1", &lead, now)?;
+            let done = TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            };
+            b.update(id, done, &Actor::User("Mac".into()), &[lead], now)
+        });
+        ended.unwrap();
+    };
+    // A goal, checked as a whole once its work has ended: the review as it
+    // is once `pred` holds.
+    let checked = |goal: u64, what: &'static str, pred: fn(&Value) -> bool| {
+        let (w, shop) = (&w, shop.clone());
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                launcher::tick(&w.a.st).await;
+                let path = format!("/teams/{shop}/goals/{goal}");
+                let (_, v) = w.a.call("GET", &path, None).await;
+                if pred(&v["review"]) {
+                    return v;
+                }
+                assert!(Instant::now() < deadline, "{what}: {v:#}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    let ended = |r: &Value| r["gate"]["endedAt"].is_i64();
+    let last_line = |step: &Value| -> String {
+        let tail = step["tail"].as_str().unwrap().trim();
+        tail.lines().last().unwrap_or_default().trim().to_string()
+    };
+    let done = json!({ "status": "done", "report": "Done." });
+    let goal = json!({ "title": "The shell", "status": "active" });
+    let v = call("POST", format!("/teams/{shop}/goals"), goal).await;
+    let one = v["id"].as_u64().unwrap();
+    // ── before any of its work was accepted: the mini-app as it was ──
+    let own = json!({ "title": "A menu", "goal": "Do it.", "role": "lead", "goalId": one });
+    let v = call("POST", format!("/teams/{shop}/tasks"), own).await;
+    end(&shop, &v["id"]);
+    let tip = git(&w.r.a, &["rev-parse", "HEAD"]);
+    let before = (seen(&w.r.a), seen(&pay), seen(&w.r.b));
+    let v = checked(one, "the first whole", ended).await;
+    let run = &v["review"]["gate"];
+    assert_eq!(run["state"], "passed", "{run:#}");
+    for step in run["steps"].as_array().unwrap() {
+        assert_eq!(last_line(step), "pay, version 1", "{step:#}");
+    }
+    assert_eq!(
+        run["steps"].as_array().unwrap().len(),
+        2,
+        "whatever its paths: {run:#}"
+    );
+    assert_eq!(
+        run["together"],
+        json!([
+            { "team": "app", "commit": tip, "accepted": true },
+            { "mount": "apps/pay", "team": "pay", "commit": first },
+            { "mount": "apps/map", "team": "Map" }
+        ]),
+        "{run:#}"
+    );
+    assert_eq!(
+        v["review"]["head"],
+        json!(tip),
+        "what is read is the shell's"
+    );
+    assert_ne!(run["commit"], json!(tip));
+    let said = format!(
+        "put together from app at {}, apps/pay at {} (pay, as it was before its work), without \
+         apps/map (nobody started its team)",
+        &tip[..12],
+        &first[..12]
+    );
+    assert!(
+        v["history"].to_string().contains(&said),
+        "{:#}",
+        v["history"]
+    );
+
+    // ── its goal done there and accepted here: that version, not a later ──
+    let two = json!({ "title": "Pay by card", "status": "active" });
+    let v = call("POST", format!("/teams/{shop}/goals"), two).await;
+    let two = v["id"].as_u64().unwrap();
+    let ask = json!({ "title": "Pay", "goal": "By card.", "team": "pay", "goalId": two });
+    let v = call("POST", format!("/teams/{shop}/tasks"), ask).await;
+    let task = v["id"].as_u64().unwrap();
+    launcher::tick(&w.a.st).await;
+    call(
+        "PATCH",
+        format!("/teams/{team}/goals/1"),
+        json!({ "status": "active" }),
+    )
+    .await;
+    let second = commit("pay, version 2");
+    let work = json!({ "title": "Cards", "goal": "Do it.", "role": "lead", "goalId": 1 });
+    let v = call("POST", format!("/teams/{team}/tasks"), work).await;
+    end(&team, &v["id"]);
+    call("PATCH", format!("/teams/{team}/goals/1"), done.clone()).await;
+    launcher::tick(&w.a.st).await;
+    call("PATCH", format!("/teams/{shop}/tasks/{task}"), done).await;
+    let third = commit("pay, version 3");
+    let v = checked(two, "the second whole", ended).await;
+    let run = &v["review"]["gate"];
+    assert_eq!(run["state"], "passed", "{run:#}");
+    for step in run["steps"].as_array().unwrap() {
+        assert_eq!(last_line(step), "pay, version 2", "{step:#}");
+    }
+    let its = json!({ "mount": "apps/pay", "team": "pay", "commit": second, "accepted": true });
+    assert_eq!(run["together"][1], its, "never {third}");
+
+    // ── nobody's repository changed, here or there ──
+    let after = (seen(&w.r.a), seen(&pay), seen(&w.r.b));
+    assert_eq!(before.0, after.0, "the shell's");
+    assert_eq!(before.2 .1, after.2 .1, "its checkout there");
+    let (refs, status, folders) = &after.1;
+    let its_own = (refs.lines().count(), folders.lines().count());
+    assert_eq!((its_own, status.as_str()), ((1, 1), ""), "the mini-app's");
+    let gates = w.a._dir.path().join("data/gates").join(&shop);
+    assert!(gates.join("app/apps/pay/pay.txt").is_file());
+    assert!(
+        !gates.join("whole").exists(),
+        "the shell alone is not what is checked"
+    );
+}
+
 /// A computer that stays off is the person's to decide about: after ten
 /// minutes it is one of what needs them, and they may go on without it.
 /// That is no pass, and the goal keeps who decided it for good.
