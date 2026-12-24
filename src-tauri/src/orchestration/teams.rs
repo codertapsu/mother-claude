@@ -156,7 +156,8 @@ pub struct RoleOverride {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub autostart: Option<bool>,
     /// The computer it runs on (a paired computer's name or id, `os:…`);
-    /// empty: this computer, whatever the template says.
+    /// empty: this computer, whatever the template says and also when the
+    /// team spreads ([`RoleDef::stays`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     /// The account its sessions run under (an account's id); absent: the
@@ -175,6 +176,7 @@ impl RoleOverride {
         }
         if let Some(m) = &self.machine {
             r.machine = Some(m.trim().to_string()).filter(|m| !m.is_empty());
+            r.stays = r.machine.is_none();
         }
         if let Some(m) = &self.model {
             r.model = Some(m.clone());
@@ -627,8 +629,14 @@ impl Team {
         }
         let checks = self.template.checks();
         let roles = &self.template.roles;
+        // One that was given a computer stays there, also once its team does
+        // not spread any more.
+        let given = |r: &RoleDef| {
+            let there = self.slot(&r.id).remote;
+            !r.is_chatgpt() && r.names_computer().is_none() && there.is_some_and(|s| !s.in_place)
+        };
         let everywhere = checks.iter().any(|c| c.machine_spec().is_some())
-            || roles.iter().any(|r| self.open_to(r).is_some());
+            || roles.iter().any(|r| self.open_to(r).is_some() || given(r));
         let gated: Vec<&RoleDef> = roles
             .iter()
             .filter(|r| !r.lead && self.folder_of(r).is_some())
@@ -738,13 +746,13 @@ impl Team {
     /// Claude chooses it as the role first starts (`launcher::place`): what
     /// the role says (`any`, `has:docker`), or nothing in particular for a
     /// worker of a team that spreads. Never for the lead, a role that names
-    /// a computer or has its folder on one, nor one of ChatGPT's, which
-    /// goes where ChatGPT is.
+    /// a computer, stays on this one or has its folder on one, nor one of
+    /// ChatGPT's, which goes where ChatGPT is.
     pub fn open_to(&self, role: &RoleDef) -> Option<Needs> {
         if role.lead || role.is_chatgpt() || self.in_place_on(role).is_some() {
             return None;
         }
-        let free = self.spread && role.machine_spec().is_none();
+        let free = self.spread && role.machine_spec().is_none() && !role.stays;
         role.needs().or_else(|| free.then(Needs::default))
     }
 
@@ -894,9 +902,9 @@ pub enum StartClaim {
 pub struct RoleRuntime {
     pub waiting: Option<Waiting>,
     pub starting: bool,
-    /// The task its running session on another computer is about to be
-    /// handed, while that task's code is on its way there: no other role
-    /// takes it.
+    /// The task it is about to be handed: the one its session starts for,
+    /// or, on another computer, the next one while its code is on its way
+    /// there. No other role takes it.
     pub handing: Option<u64>,
     pub last_error: Option<String>,
     /// No new attempt before this (epoch ms) after a failed start.
@@ -919,6 +927,19 @@ pub struct RoleRuntime {
     /// Board notices for a lead that was not running: delivered with its
     /// next start.
     pub pending_notices: Vec<String>,
+    /// The computers that turned it down lately, when Mother Claude chooses
+    /// its computer (`launcher::place`).
+    pub turned_down: Vec<TurnedDown>,
+}
+
+/// A computer a role was to start on, which did not take it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnedDown {
+    /// Its id; empty for this one.
+    pub machine: String,
+    pub why: String,
+    /// It is not asked again before this (epoch ms).
+    pub until: i64,
 }
 
 /// An agent-team event an interactive session's hooks reported (observe
@@ -995,6 +1016,8 @@ pub struct Teams {
     /// Which folders are copies of which projects.
     pub copies: super::copies::Copies,
     inner: Mutex<TeamsInner>,
+    /// One start of a team at a time gets its folders ([`Teams::one_start`]).
+    starts: Mutex<()>,
     /// What still needs the user, and which of it was reminded of.
     reminders: Mutex<super::needs::Reminders>,
     /// Nudges the launcher's loop (a board change, a start request).
@@ -1029,10 +1052,17 @@ impl Teams {
             shared_looks: super::merged::Looks::default(),
             copies: super::copies::Copies::load(data_dir),
             inner: Mutex::new(inner),
+            starts: Mutex::default(),
             reminders: Mutex::default(),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             started: AtomicBool::new(false),
         }
+    }
+
+    /// Held from the last look whether a new team's folders are free until
+    /// the team is there ([`Self::insert`]), with nothing awaited between.
+    pub fn one_start(&self) -> MutexGuard<'_, ()> {
+        self.starts.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, TeamsInner> {
@@ -1059,6 +1089,15 @@ impl Teams {
     /// Wake the launcher's loop.
     pub fn nudge(&self) {
         self.wake.notify_one();
+    }
+
+    /// Whether something woke the loop since this was last asked (tests).
+    #[doc(hidden)]
+    pub async fn was_nudged_for_test(&self) -> bool {
+        let woken = self.wake.notified();
+        tokio::time::timeout(std::time::Duration::ZERO, woken)
+            .await
+            .is_ok()
     }
 
     /// Team `id`'s board changed: what its view says of the board (its
@@ -1216,8 +1255,9 @@ impl Teams {
     /// `seen` as the caller read it: refused while another start or take
     /// of it runs, and when the team was stopped or paused, or its roles or
     /// settings changed, since `seen` was read — the start would run the
-    /// role as it was. Under the lock [`Self::edit`] takes.
-    pub fn claim_start(&self, seen: &Team, role: &str) -> StartClaim {
+    /// role as it was. Under the lock [`Self::edit`] takes. `task`: the one
+    /// it starts for, which no other role is given meanwhile.
+    pub fn claim_start(&self, seen: &Team, role: &str, task: Option<u64>) -> StartClaim {
         let mut inner = self.lock();
         let same = inner.teams.get(&seen.id).is_some_and(|t| {
             (t.stopped, t.paused.is_some()) == (seen.stopped, seen.paused.is_some())
@@ -1235,6 +1275,7 @@ impl Teams {
             return StartClaim::Starting;
         }
         rt.starting = true;
+        rt.handing = task;
         StartClaim::Claimed
     }
 
@@ -2101,6 +2142,38 @@ mod tests {
             spread: false,
             extra: BTreeMap::new(),
         }
+    }
+
+    /// The gate runs on what comes back from another computer as long as the
+    /// worker is there, also once its team spreads no more.
+    #[test]
+    fn a_worker_given_a_computer_keeps_its_gate() {
+        use super::super::templates::GateRunner;
+        let mut t = team("/w/shop");
+        t.template.integration.gate = Some("npm test".into());
+        t.template.integration.gate_runner = Some(GateRunner::Auto);
+        let role = t
+            .template
+            .roles
+            .iter_mut()
+            .find(|r| !r.lead && r.worktree)
+            .unwrap();
+        // (Here it works in the team's own folder, where the lead checks.)
+        role.worktree = false;
+        let worker = role.id.clone();
+        let gated = |t: &Team| t.gate_rule().unwrap().roles.contains(&worker);
+        assert!(!gated(&t));
+        t.roles.entry(worker.clone()).or_default().remote = Some(RemoteSlot {
+            machine: "m1".into(),
+            ..Default::default()
+        });
+        t.spread = true;
+        assert!(gated(&t));
+        t.spread = false;
+        assert!(gated(&t), "it stays there, and so does its work");
+        let slot = t.roles.get_mut(&worker).unwrap();
+        slot.remote.as_mut().unwrap().in_place = true;
+        assert!(!gated(&t), "in a folder there nothing comes back");
     }
 
     #[test]

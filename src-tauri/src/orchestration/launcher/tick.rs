@@ -41,7 +41,7 @@ pub(super) async fn dispatch(
 /// it before its code is set up. What fails leaves the task on the board,
 /// tried again a minute later.
 fn hand_over(state: &AppState, team: &Team, role: &RoleDef, session: &str, task: &Task) {
-    if claim(state, team, role).is_err() {
+    if claim(state, team, role, Some(task.id)).is_err() {
         return;
     }
     let (state, team, role) = (state.clone(), team.clone(), role.clone());
@@ -207,10 +207,17 @@ pub fn idle_stop_due(since: i64, now: i64, minutes: u32) -> bool {
 /// A pass awaits much of the app, one thing inside the other: its parts are
 /// kept on the heap, or a debug build runs out of stack.
 pub async fn tick(state: &AppState) {
-    Box::pin(pass(state)).await;
+    Box::pin(pass(state, false)).await;
 }
 
-async fn pass(state: &AppState) {
+/// [`tick`], as the loop makes it: a role that starts on another computer
+/// starts there beside the pass, since a project's first way there may take
+/// minutes, in which no other team would be served.
+pub async fn tick_beside(state: &AppState) {
+    Box::pin(pass(state, true)).await;
+}
+
+async fn pass(state: &AppState, beside: bool) {
     let now = now_ms();
     // What the roles on other computers are doing (in the background: the
     // loop reads what was last heard).
@@ -242,7 +249,7 @@ async fn pass(state: &AppState) {
     // places are shared.
     let asks: Vec<StartRequest> = wants.iter().map(|w| w.ask.clone()).collect();
     capacity::only_wait(state, &ids, &asks);
-    Box::pin(start_wanted(state, wants, now, &mut running)).await;
+    Box::pin(start_wanted(state, wants, now, &mut running, beside)).await;
     // What still needs the user, once it has waited the time they chose.
     remind_needs(state, now).await;
     crate::machines::work::tasks::stop_idle(state, now).await;
@@ -329,6 +336,51 @@ impl Want {
     }
 }
 
+/// How long a task is left with a session that is no role's any more.
+const ORPHANED_MS: i64 = 60_000;
+
+/// Tasks held by a session that is no role's of `team` go back to the
+/// board: Mother Claude was closed while a role's code was on its way to
+/// another computer, say, and the task was claimed for the session that was
+/// to start there. Not while a role starts, whose session claims its task
+/// before it is the role's. Whether there were any.
+async fn release_orphans(state: &AppState, team: &Team, tasks: &[Task], now: i64) -> bool {
+    let left = |t: &&Task| t.status.held() && now - t.updated_at >= ORPHANED_MS;
+    let holders: BTreeSet<&str> = tasks
+        .iter()
+        .filter(left)
+        .filter_map(|t| t.claimed_by.as_deref())
+        .collect();
+    let mut roles = team.template.roles.iter();
+    if holders.is_empty() || roles.any(|r| state.teams.runtime(&team.id, &r.id).starting) {
+        return false;
+    }
+    // (Read after the starts: one that ended meanwhile has its session.)
+    let Some(now_as) = state.teams.get(&team.id) else {
+        return false;
+    };
+    let gone: Vec<String> = holders
+        .into_iter()
+        .filter(|s| now_as.role_of(s).is_none())
+        .map(str::to_string)
+        .collect();
+    if gone.is_empty() {
+        return false;
+    }
+    let released = state.teams.boards.mutate(&team.project, |b| {
+        let each = gone.iter();
+        let why = "the session that held it is gone";
+        Ok::<_, board::BoardError>(
+            each.flat_map(|s| b.release(s, why, now))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let released = released.unwrap_or_default();
+    let any = !released.is_empty();
+    super::super::delegation::on_changes(state, &team.id, released).await;
+    any
+}
+
 /// One team's part of a pass: its board's reviews opened, its sessions
 /// handed their next task, asked or stopped. What is to start is returned:
 /// the teams share this computer's places ([`start_wanted`]).
@@ -347,6 +399,9 @@ async fn tick_team(
         super::super::delegation::flush_waiting(state, team).await;
     }
     let mut tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    if release_orphans(state, team, &tasks, now).await {
+        tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    }
     // A task in review at a stage a role or a kind gives gets its review
     // task here, so one lost to a restart or a cancel comes back.
     let due: Vec<u64> = tasks
@@ -840,12 +895,14 @@ async fn give_place(
 /// other in the order this computer's places are shared
 /// ([`capacity::asks_first`]): each start asks for its own place, and one
 /// that gets none waits. Those on other computers come last: they take no
-/// place here, and may take a while to get there.
+/// place here, and may take a while to get there (`beside`: beside the
+/// pass, which goes on without them).
 async fn start_wanted(
     state: &AppState,
     wants: Vec<Want>,
     now: i64,
     running: &mut Vec<RunningWorker>,
+    beside: bool,
 ) {
     let mut changed: BTreeSet<String> = BTreeSet::new();
     let (there, here): (Vec<Want>, Vec<Want>) = wants.into_iter().partition(|w| w.elsewhere);
@@ -854,7 +911,7 @@ async fn start_wanted(
             let asks: Vec<StartRequest> = wants.iter().map(|w| w.ask.clone()).collect();
             let next = capacity::asks_first(state, &asks, running).unwrap_or_default();
             let want = wants.remove(next);
-            changed.extend(start_wanted_one(state, want, now, running).await);
+            changed.extend(start_wanted_one(state, want, now, running, beside).await);
         }
     }
     for id in changed {
@@ -948,9 +1005,10 @@ async fn start_wanted_one(
     want: Want,
     now: i64,
     running: &mut Vec<RunningWorker>,
+    beside: bool,
 ) -> Option<String> {
     let role = want.ask.role.as_str();
-    match start_role(state, &want.team, role, want.task, running).await {
+    match start_as(state, &want.team, role, want.task, running, beside).await {
         Ok(sid) => {
             // (One nobody named a computer for may have been given one now.)
             let away = |t: Team| t.slot(role).remote.is_some();
@@ -968,6 +1026,14 @@ async fn start_wanted_one(
             None
         }
         Err(StartError::Waiting(_)) => {
+            if let Some(team) = state.teams.get(&want.team) {
+                push_long_wait(state, &team, role, now).await;
+            }
+            Some(want.team)
+        }
+        // Its own end says how it went — how long it has waited there, this
+        // pass does.
+        Err(StartError::UnderWay) => {
             if let Some(team) = state.teams.get(&want.team) {
                 push_long_wait(state, &team, role, now).await;
             }
@@ -997,7 +1063,7 @@ pub fn start(state: &AppState) {
             let Some(state) = weak.upgrade() else {
                 break;
             };
-            tick(&state).await;
+            tick_beside(&state).await;
             drop(state);
             let _ = tokio::time::timeout(TICK, wake.notified()).await;
         }

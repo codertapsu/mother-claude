@@ -644,6 +644,12 @@ pub async fn start(
         launcher::give_back(state, team, &session, "its session did not start");
         return Err(e);
     }
+    // Its code may have been on the way for minutes: nothing starts for a
+    // team that was stopped meanwhile.
+    if state.teams.get(&team.id).is_none_or(|t| t.stopped) {
+        launcher::give_back(state, team, &session, "its team was stopped");
+        return Err(StartError::Refused("The team was stopped.".into()));
+    }
     let place = Place {
         machine_name: name.clone(),
         folder: there.folder.clone(),
@@ -1395,16 +1401,14 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
         return;
     };
     let path = format!("/peer/teams/roles/{}?landed={}", r.binding, r.landed);
-    let answer = moves::call(
-        state,
-        &r.machine,
-        "GET",
-        &path,
-        None,
-        &acting(state, &team),
-        CALL,
-    )
-    .await;
+    let acting = acting(state, &team);
+    // One that is not paired any more ran it for the last time: the role is
+    // gone with it, as when it was removed there.
+    let paired = state.machines.store_read(|f| f.peer(&r.machine).is_some());
+    let answer = match paired {
+        true => moves::call(state, &r.machine, "GET", &path, None, &acting, CALL).await,
+        false => Ok((404, Value::Null)),
+    };
     let at = now();
     let mut land_now = false;
     let before = state.teams.remote_status(&r.binding);

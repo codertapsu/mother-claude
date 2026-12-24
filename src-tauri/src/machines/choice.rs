@@ -13,8 +13,10 @@
 //! * **The choice** ([`choose`]): the one with the most room now — how many
 //!   more sessions fit by its memory, by an idle processor each and, for a
 //!   role of a team, by its limit on them — and this one when it has as
-//!   much. What was sent there in the last half minute counts already.
-//!   It comes with a sentence that says why.
+//!   much. What was sent there, or began here, in the last half minute
+//!   counts already. It comes with a sentence that says why. One that turned
+//!   it down just now (its own limits, a sign-in it lacks) is passed over
+//!   for the next.
 //! * Nothing that runs moves, and one that nothing can take waits and says
 //!   why: never a computer that is off or does not allow it.
 
@@ -163,16 +165,20 @@ pub enum What {
     Work,
 }
 
-/// How many more fit on a computer that has `what`.
-fn room(has: &Resources, what: What) -> usize {
-    let by_memory = has.room.fits.unwrap_or(0);
-    let by_limit = match what {
-        What::Role => has.room.places.unwrap_or(by_memory),
-        What::Work => by_memory,
-    };
+/// How many more fit on a computer that has `what`, with `lately` more on
+/// their way or just begun there, which its memory and processors do not
+/// show yet. `counted`: its user's limit on roles counts them already (this
+/// computer's does, as each begins).
+fn room(has: &Resources, what: What, lately: usize, counted: bool) -> usize {
+    let fits = has.room.fits.unwrap_or(0);
     let busy = has.room.busy.unwrap_or(50.0);
     let idle = has.hardware.cpus as f64 * (100.0 - busy) / 100.0;
-    by_memory.min(by_limit).min(idle.max(0.0) as usize)
+    let free = fits.min(idle.max(0.0) as usize).saturating_sub(lately);
+    match (what, has.room.places) {
+        (What::Role, Some(places)) if counted => free.min(places),
+        (What::Role, Some(places)) => free.min(places.saturating_sub(lately)),
+        _ => free,
+    }
 }
 
 /// The computer chosen, and why.
@@ -184,10 +190,48 @@ pub(crate) struct Choice {
     pub why: String,
 }
 
-/// What was sent to the paired computers lately.
+/// This computer, where a computer's id stands.
+pub const HERE: &str = "";
+
+/// What was sent to the paired computers lately, and what began here.
 #[derive(Debug, Default)]
 pub struct Sent {
     lately: Mutex<Vec<(String, Instant)>>,
+    /// What is on its way now, however long that takes ([`OnItsWay`]).
+    going: Mutex<Vec<String>>,
+}
+
+/// Something goes to a computer: it counts there from now on, so that what
+/// is chosen a computer meanwhile knows of it, until it is there ([`Self::
+/// arrived`]: its own numbers show it soon) or did not get there (dropped).
+pub struct OnItsWay {
+    state: AppState,
+    machine: String,
+}
+
+impl OnItsWay {
+    pub fn to(state: &AppState, machine: &str) -> Self {
+        let sent = &state.machines.sent;
+        sent.going().push(machine.to_string());
+        Self {
+            state: state.clone(),
+            machine: machine.to_string(),
+        }
+    }
+
+    /// It got there.
+    pub fn arrived(self) {
+        self.state.machines.sent.note(&self.machine);
+    }
+}
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        let mut going = self.state.machines.sent.going();
+        if let Some(i) = going.iter().position(|m| *m == self.machine) {
+            going.remove(i);
+        }
+    }
 }
 
 impl Sent {
@@ -197,13 +241,18 @@ impl Sent {
         all
     }
 
-    /// Something goes to `machine` now.
+    /// Something goes to `machine` now, or begins here ([`HERE`]).
     pub fn note(&self, machine: &str) {
         self.lately().push((machine.to_string(), Instant::now()));
     }
 
+    fn going(&self) -> MutexGuard<'_, Vec<String>> {
+        self.going.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn to(&self, machine: &str) -> usize {
-        self.lately().iter().filter(|(m, _)| m == machine).count()
+        let going = self.going().iter().filter(|m| *m == machine).count();
+        going + self.lately().iter().filter(|(m, _)| m == machine).count()
     }
 }
 
@@ -227,46 +276,91 @@ struct Weighed {
     room: usize,
 }
 
-/// The computer `needs` is found on with the most room now, for `what`.
-/// `travels`: whether it can leave this computer at all; `refuses`: what
-/// else keeps it from a paired one. Else why none, in words that name each.
-pub(crate) async fn choose(
+/// Why a paired computer that has what is needed is not for it, by what it
+/// said it has; `None`: it is.
+pub(crate) type Refuses<'a> = dyn Fn(&PeerRecord, Option<&Resources>) -> Option<String> + Sync + 'a;
+
+/// Why what runs under the account `id` here does not go to `peer`, which
+/// said it `has` this: it has none by that name, and nothing nobody sent
+/// there runs under another account than its own.
+pub(crate) fn lacks_account(
     state: &AppState,
-    needs: &Needs,
-    what: What,
-    travels: bool,
-    refuses: &(dyn Fn(&PeerRecord) -> Option<String> + Sync),
-) -> Result<Choice, String> {
+    id: &str,
+    peer: &PeerRecord,
+    has: Option<&Resources>,
+) -> Option<String> {
+    if id == crate::claude::accounts::DEFAULT_ID {
+        return None;
+    }
+    let name = state.accounts.get(id)?.name;
+    let there = |r: &Resources| {
+        let mut all = r.claude.iter();
+        all.any(|c| c.account.trim().eq_ignore_ascii_case(name.trim()))
+    };
+    (!has.is_some_and(there))
+        .then(|| format!("{} has no account called {name}", peer.display_name()))
+}
+
+/// What a computer is chosen for.
+pub(crate) struct Wanted<'a> {
+    pub needs: &'a Needs,
+    pub what: What,
+    /// Why it cannot leave this computer, as a sentence; `None`: it can.
+    pub stays: Option<String>,
+    pub refuses: &'a Refuses<'a>,
+    /// The computers that turned it down just now ([`HERE`] is this one),
+    /// and what each said.
+    pub turned_down: &'a [(String, String)],
+}
+
+/// The computer with the most room now for what is `wanted`. Else why none,
+/// in words that name each.
+pub(crate) async fn choose(state: &AppState, wanted: Wanted<'_>) -> Result<Choice, String> {
+    let Wanted { needs, what, .. } = wanted;
     if let Some(why) = needs.problem() {
         return Err(why);
     }
+    let said_no = |machine: &str, name: &str| {
+        let all = wanted.turned_down.iter();
+        let mut its = all.filter(|(m, _)| m == machine);
+        its.next().map(|(_, why)| match why.contains(name) {
+            true => why.trim_end_matches('.').to_string(),
+            false => format!("{name}: {}", why.trim_end_matches('.')),
+        })
+    };
     let sent = &state.machines.sent;
     let known = peers::all(state, peers::FRESH).await;
     let mut can: Vec<Weighed> = Vec::new();
     let mut no: Vec<String> = Vec::new();
     let here = known.here.has.as_deref();
-    match needs.lacks(this_os(), here) {
-        None => can.push(Weighed {
+    let this = known.here.name.clone();
+    if let Some(why) = said_no(HERE, &this) {
+        no.push(why);
+    } else if let Some(why) = needs.lacks(this_os(), here) {
+        no.push(format!("{this} {why}"));
+    } else {
+        can.push(Weighed {
             place: Place::Here,
-            name: known.here.name.clone(),
-            room: here.map_or(0, |h| room(h, what)),
-        }),
-        Some(why) => no.push(format!("{} {why}", known.here.name)),
+            name: this,
+            room: here.map_or(0, |h| room(h, what, sent.to(HERE), true)),
+        });
     }
-    if travels && state.machines.enabled() {
+    if wanted.stays.is_none() && state.machines.enabled() {
         for peer in state.machines.store_read(|f| f.peers.clone()) {
             let said = known.machines.iter().find(|c| c.machine == peer.id);
             let has = said.and_then(|c| c.has.as_deref().filter(|_| c.silent.is_none()));
             let name = peer.display_name().to_string();
-            if let Some(why) = why_not(state, &peer).or_else(|| refuses(&peer)) {
+            if let Some(why) = why_not(state, &peer) {
                 no.push(why.trim_end_matches('.').to_string());
             } else if let Some(why) = needs.lacks(&peer.os, has) {
                 no.push(format!("{name} {why}"));
+            } else if let Some(why) = (wanted.refuses)(&peer, has) {
+                no.push(why.trim_end_matches('.').to_string());
+            } else if let Some(why) = said_no(&peer.id, &name) {
+                no.push(why);
             } else {
                 can.push(Weighed {
-                    room: has
-                        .map_or(0, |h| room(h, what))
-                        .saturating_sub(sent.to(&peer.id)),
+                    room: has.map_or(0, |h| room(h, what, sent.to(&peer.id), false)),
                     place: Place::Peer {
                         id: peer.id.clone(),
                         name: name.clone(),
@@ -276,7 +370,7 @@ pub(crate) async fn choose(
             }
         }
     }
-    pick(can, needs).ok_or_else(|| none(needs, &no, travels))
+    pick(can, needs).ok_or_else(|| none(needs, &no, wanted.stays.as_deref()))
 }
 
 /// The one with the most room, this computer when it has as much (it comes
@@ -308,16 +402,13 @@ fn pick(can: Vec<Weighed>, needs: &Needs) -> Option<Choice> {
     })
 }
 
-/// Why no computer can take it.
-fn none(needs: &Needs, no: &[String], travels: bool) -> String {
+/// Why no computer can take it; `stays`: why it cannot leave this one.
+fn none(needs: &Needs, no: &[String], stays: Option<&str>) -> String {
     let each = match no.is_empty() {
         true => String::new(),
         false => format!(": {}", no.join("; ")),
     };
-    let only = match travels {
-        true => "",
-        false => " Its folder is in no git repository, so it stays on this computer.",
-    };
+    let only = stays.map(|why| format!(" {why}")).unwrap_or_default();
     format!(
         "No computer of yours can take it now{each}. It asks for {}.{only}",
         needs.words()
@@ -399,10 +490,18 @@ mod tests {
             serde_json::from_value::<Resources>(v).unwrap()
         };
         // Memory, idle processors, and for a role the limit on them.
-        assert_eq!(room(&has(10, 20.0, 12, 3), What::Role), 3);
-        assert_eq!(room(&has(10, 20.0, 12, 3), What::Work), 8);
-        assert_eq!(room(&has(32, 50.0, 5, 9), What::Work), 5);
-        assert_eq!(room(&Resources::default(), What::Role), 0);
+        let now = |has: &Resources, what| room(has, what, 0, false);
+        assert_eq!(now(&has(10, 20.0, 12, 3), What::Role), 3);
+        assert_eq!(now(&has(10, 20.0, 12, 3), What::Work), 8);
+        assert_eq!(now(&has(32, 50.0, 5, 9), What::Work), 5);
+        assert_eq!(now(&Resources::default(), What::Role), 0);
+        // What is on its way there counts for each of them; what began here
+        // the limit counts by itself.
+        let there = has(10, 20.0, 12, 3);
+        assert_eq!(room(&there, What::Role, 2, false), 1);
+        assert_eq!(room(&there, What::Role, 2, true), 3);
+        assert_eq!(room(&there, What::Role, 6, true), 2);
+        assert_eq!(room(&there, What::Work, 9, true), 0);
 
         let one = |id: &str, room: usize| Weighed {
             place: match id {
@@ -437,12 +536,17 @@ mod tests {
         let why = none(
             &needs("has:docker"),
             &["Mac has no Docker".into(), "PC is offline".into()],
-            true,
+            None,
         );
         assert_eq!(
             why,
             "No computer of yours can take it now: Mac has no Docker; PC is offline. It asks for \
              a computer with Docker."
+        );
+        let why = none(&needs("any"), &["Mac: full".into()], Some("It stays here."));
+        assert!(
+            why.ends_with("It asks for any computer. It stays here."),
+            "{why}"
         );
     }
 
@@ -452,6 +556,13 @@ mod tests {
         sent.note("pc");
         sent.note("pc");
         assert_eq!((sent.to("pc"), sent.to("mini")), (2, 0));
+        // What is on its way counts as long as it takes, and is one of them
+        // once it is there; what did not get there is none.
+        sent.going()
+            .extend(["mini".to_string(), "mini".to_string()]);
+        assert_eq!(sent.to("mini"), 2);
+        sent.going().pop();
+        assert_eq!(sent.to("mini"), 1);
     }
 
     #[test]

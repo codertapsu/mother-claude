@@ -28,6 +28,10 @@ pub struct CheckComputer {
     pub machine: Option<String>,
     /// Its name when it was settled.
     pub name: String,
+    /// What the check asked for then, when that was what a computer must
+    /// have (`has:docker`): it keeps this one only while it asks the same.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asked: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -89,6 +93,29 @@ fn pick(
             None => paired.iter().filter(|c| named(c, n)).collect(),
         },
     };
+    let settled = pick_one(spec, asked, before, this, here, &fits, paired);
+    let words = match spec {
+        MachineSpec::Open(needs) => needs.words(),
+        _ => String::new(),
+    };
+    settled.map(|c| CheckComputer { asked: words, ..c })
+}
+
+/// [`pick`], once it is known whether this computer is what the check names
+/// (`here`) and which paired ones are (`fits`).
+fn pick_one(
+    spec: &MachineSpec,
+    asked: Option<&str>,
+    before: Option<&CheckComputer>,
+    this: &This,
+    here: bool,
+    fits: &[&Candidate],
+    paired: &[Candidate],
+) -> Result<CheckComputer, Unsettled> {
+    let named = |c: &Candidate, n: &str| {
+        c.id == n || c.display.eq_ignore_ascii_case(n) || c.name.eq_ignore_ascii_case(n)
+    };
+    let is_this = |n: &str| this.id.as_deref() == Some(n) || this.name.eq_ignore_ascii_case(n);
     let this_one = || CheckComputer {
         name: this.name.clone(),
         ..Default::default()
@@ -107,8 +134,12 @@ fn pick(
     }
     if let Some(b) = before {
         // One that asked for what a computer has keeps the one that was
-        // confirmed with it, whatever that says of itself just now.
-        let open = matches!(spec, MachineSpec::Open(_));
+        // confirmed with it, whatever that says of itself just now — while
+        // it asks the same.
+        let open = match spec {
+            MachineSpec::Open(needs) => b.asked.is_empty() || b.asked == needs.words(),
+            _ => false,
+        };
         match &b.machine {
             None if here || open => return Ok(this_one()),
             Some(m) => {
@@ -123,7 +154,7 @@ fn pick(
     if here {
         return Ok(this_one());
     }
-    match fits.as_slice() {
+    match fits {
         [] => Err(Unsettled::None),
         [one] => Ok(that(one)),
         many => Err(Unsettled::Several(many.iter().copied().cloned().collect())),
@@ -478,6 +509,17 @@ mod tests {
         assert_eq!(settled("has:docker", Some("Laptop"), None), "m2 Laptop");
         assert_eq!(settled("has:docker has:xcode", None, None), "none");
         assert_eq!(settled("has:docker", None, Some(&mini)), "m3 Mac mini");
+        // The one it had is kept while it is what the check asks for now.
+        let docker = CheckComputer {
+            machine: Some("m2".into()),
+            name: "Laptop".into(),
+            asked: "a computer with Docker".into(),
+            ..Default::default()
+        };
+        assert_eq!(settled("has:docker", None, Some(&docker)), "m2 Laptop");
+        assert_eq!(settled("has:ffmpeg", None, Some(&docker)), "m4 Server");
+        assert_eq!(settled("has:xcode", None, Some(&docker)), "here MacBook");
+        assert_eq!(settled("any", None, Some(&docker)), "m2 Laptop");
         // One that is not what the check names is never taken for it.
         assert_eq!(settled("os:windows", Some("Server"), None), "not Server");
         assert_eq!(settled("os:windows", Some("MacBook"), None), "not MacBook");

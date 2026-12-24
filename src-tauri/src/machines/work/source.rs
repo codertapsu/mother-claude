@@ -218,7 +218,8 @@ pub fn find_machine(state: &AppState, wanted: &str) -> Result<PeerRecord, ToolEr
 pub(crate) async fn which(
     state: &AppState,
     wanted: &str,
-    refuses: &(dyn Fn(&PeerRecord) -> Option<String> + Sync),
+    refuses: &choice::Refuses<'_>,
+    stays: Option<String>,
 ) -> Result<(PeerRecord, Option<String>), ToolError> {
     let Some(needs) = Needs::read(wanted) else {
         return find_machine(state, wanted).map(|p| (p, None));
@@ -226,7 +227,14 @@ pub(crate) async fn which(
     if let Some(why) = needs.problem() {
         return Err(ToolError::invalid(why));
     }
-    let chosen = choice::choose(state, &needs, What::Work, true, refuses).await;
+    let wanted = choice::Wanted {
+        needs: &needs,
+        what: What::Work,
+        stays,
+        refuses,
+        turned_down: &[],
+    };
+    let chosen = choice::choose(state, wanted).await;
     let c = chosen.map_err(|why| ToolError::new("no_computer", why))?;
     match c.place.machine() {
         Some(id) => find_machine(state, id).map(|p| (p, Some(c.why))),
@@ -760,7 +768,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         })?),
         None => None,
     };
-    let (peer, chosen) = which(state, &ask.machine, &|_| None).await?;
+    let (peer, chosen) = which(state, &ask.machine, &|_, _| None, None).await?;
     if let Some(why) = why_not(state, &peer) {
         return Err(ToolError::new("not_allowed", why));
     }

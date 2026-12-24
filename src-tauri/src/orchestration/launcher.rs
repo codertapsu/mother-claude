@@ -51,12 +51,13 @@ use super::templates::RoleDef;
 use crate::claude::control::SpawnOptions;
 use crate::claude::model::NoticeLevel;
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS};
+use crate::machines::choice::OnItsWay;
 use crate::server::ws;
 use crate::state::AppState;
 
 pub(crate) mod chatgpt;
 mod packet;
-mod place;
+pub(crate) mod place;
 mod quiet;
 mod remind;
 mod tick;
@@ -93,10 +94,11 @@ fn now_ms() -> i64 {
 }
 
 /// The team's role definitions, as `--agents` takes them: each role usable
-/// as a subagent of any role session.
+/// as a subagent of any role session. Not ChatGPT's: a subagent is Claude,
+/// and one that took such a role's name would do its work in its place.
 pub fn agents_json(team: &Team) -> Value {
     let mut out = serde_json::Map::new();
-    for role in &team.template.roles {
+    for role in team.template.roles.iter().filter(|r| !r.is_chatgpt()) {
         let mut def = serde_json::Map::new();
         let description = if role.description.trim().is_empty() {
             role.title.clone()
@@ -386,6 +388,8 @@ pub enum StartError {
     Waiting(Vec<String>),
     /// The launch itself failed.
     Failed(String),
+    /// It is being started on another computer, beside the loop's pass.
+    UnderWay,
 }
 
 impl std::fmt::Display for StartError {
@@ -393,6 +397,7 @@ impl std::fmt::Display for StartError {
         match self {
             Self::Refused(m) | Self::Failed(m) => f.write_str(m),
             Self::Waiting(r) => write!(f, "waiting for capacity: {}", r.join("; ")),
+            Self::UnderWay => f.write_str("It is being started on another computer."),
         }
     }
 }
@@ -462,57 +467,186 @@ pub async fn start_role(
     task_id: Option<u64>,
     running: &[RunningWorker],
 ) -> Result<String, StartError> {
-    let team = state
+    start_as(state, team_id, role_id, task_id, running, false).await
+}
+
+/// [`start_role`]; `beside`: one that goes to another computer goes there
+/// beside the caller, as its code may take minutes to get there
+/// ([`StartError::UnderWay`]).
+async fn start_as(
+    state: &AppState,
+    team_id: &str,
+    role_id: &str,
+    task_id: Option<u64>,
+    running: &[RunningWorker],
+    beside: bool,
+) -> Result<String, StartError> {
+    // A role nobody named a computer for goes to the next one when one turns
+    // it down. Each is asked once: from then on it is passed over, and once
+    // all of them were a last look says what each of them said.
+    let mut looks = 2 + state.machines.store_read(|f| f.peers.len());
+    // (This one's own word holds for this start alone: the next pass looks
+    // whether it has room again.)
+    let mut full = None;
+    loop {
+        let tried = try_start(
+            state,
+            team_id,
+            role_id,
+            task_id,
+            running,
+            beside,
+            full.as_deref(),
+        );
+        match Box::pin(tried).await {
+            Ok(session) => return Ok(session),
+            Err(Tried::Not(e)) => return Err(e),
+            Err(Tried::TurnedDown(by, why)) => {
+                match by.as_str() {
+                    place::HERE => full = Some(why.clone()),
+                    there => place::note_turned_down(state, team_id, role_id, there, &why),
+                }
+                looks -= 1;
+                if looks == 0 {
+                    return Err(StartError::Waiting(vec![why]));
+                }
+            }
+        }
+    }
+}
+
+/// Why a try did not start a role.
+enum Tried {
+    /// No other computer would: it is refused, waits, failed or is under way.
+    Not(StartError),
+    /// The computer Mother Claude gave it turned it down (its id, and why).
+    TurnedDown(String, String),
+}
+
+impl From<StartError> for Tried {
+    fn from(e: StartError) -> Self {
+        Self::Not(e)
+    }
+}
+
+/// One try of [`start_as`], on the computer the role is given now. `full`:
+/// this one has no room for it, and why.
+async fn try_start(
+    state: &AppState,
+    team_id: &str,
+    role_id: &str,
+    task_id: Option<u64>,
+    running: &[RunningWorker],
+    beside: bool,
+    full: Option<&str>,
+) -> Result<String, Tried> {
+    let mut team = state
         .teams
         .get(team_id)
         .ok_or_else(|| StartError::Refused("No such team.".into()))?;
     if let Some(why) = halted(&team) {
-        return Err(StartError::Refused(why.into()));
+        return Err(StartError::Refused(why.into()).into());
     }
     let role = team
         .role(role_id)
         .cloned()
         .ok_or_else(|| StartError::Refused(format!("No role {role_id:?} in this team.")))?;
     if let Some(why) = team.no_folder(&role) {
-        return Err(StartError::Refused(why));
+        return Err(StartError::Refused(why).into());
     }
-    let slot = team.slot(role_id);
+    let mut slot = team.slot(role_id);
     if liveness(state, &slot).await.0 {
-        return Err(StartError::Refused(format!(
-            "The {} role's session runs already.",
-            role.title
-        )));
+        let why = format!("The {} role's session runs already.", role.title);
+        return Err(StartError::Refused(why).into());
     }
     let rt = state.teams.runtime(team_id, role_id);
     if rt.starting {
-        return Err(StartError::Refused(format!(
-            "The {} role is starting.",
-            role.title
-        )));
+        let why = format!("The {} role is starting.", role.title);
+        return Err(StartError::Refused(why).into());
     }
-    let task = task_id.and_then(|id| {
-        state
-            .teams
-            .boards
-            .read(&team.project, |b| b.get(id).cloned())
-    });
+    let on_board = |team: &Team| {
+        let read = |id| {
+            state
+                .teams
+                .boards
+                .read(&team.project, |b| b.get(id).cloned())
+        };
+        task_id.and_then(read)
+    };
+    let mut task = on_board(&team);
     let decision = choose(state, &team, &role, task.as_ref());
-    let placed = place::choose(state, &team, &role, &slot).await;
-    let at = placed.as_ref().ok().and_then(|c| c.as_ref());
-    let there = at.and_then(|c| c.place.machine()).map(str::to_string);
-    let why = at.map(|c| c.why.clone());
-    if team.runs_elsewhere(&role) || there.is_some() {
-        // That computer admits it itself (with every role session it runs).
-        let started = start_remote(state, team, role, slot, task, decision, there.clone()).await;
-        if let (Ok(_), Some(there)) = (&started, there) {
-            state.machines.sent.note(&there);
-            note_place(state, team_id, role_id, why);
-            super::delegation::publish_team(state, team_id).await;
-        }
-        return started;
+    let placed = place::choose(state, &team, &role, &slot, full).await;
+    let chosen = placed.as_ref().ok().and_then(|c| c.as_ref());
+    if let Some(chosen) = chosen {
+        slot = place::moved_to(state, &team, &role, &slot, chosen).await;
+        team.roles.insert(role.id.clone(), slot.clone());
+        // (What a session that is gone held is back on the board.)
+        task = on_board(&team);
     }
+    // (ChatGPT's here is where it always is: nothing to say.)
+    let told = chosen.filter(|c| !role.is_chatgpt() || !c.place.is_here());
+    let why = told.map(|c| c.why.clone()).filter(|why| !why.is_empty());
+    let there = chosen.and_then(|c| c.place.machine()).map(str::to_string);
+    let away = match chosen {
+        Some(_) => there.is_some(),
+        None => placed.is_ok() && team.runs_elsewhere(&role),
+    };
     let req = request(&team, &role, &decision, task.as_ref());
-    let now = now_ms();
+    let waits = |reasons: Vec<String>| {
+        state.teams.with_runtime(team_id, role_id, |r| {
+            let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now_ms());
+            let pushed = r.waiting.as_ref().is_some_and(|w| w.pushed);
+            r.waiting = Some(Waiting {
+                reasons: reasons.clone(),
+                since,
+                pushed,
+            });
+        });
+        Err(StartError::Waiting(reasons).into())
+    };
+    if away {
+        // That computer admits it itself (with every role session it runs),
+        // but knows nothing of what is set for the project here.
+        if chosen.is_some() {
+            let held = capacity::project_holds(state, &req, running);
+            if !held.is_empty() {
+                return waits(held);
+            }
+        }
+        // Claimed before it goes beside: the next pass knows of it.
+        claim(state, &team, &role, task_id)?;
+        let start = Away {
+            team,
+            role,
+            slot,
+            task,
+            decision,
+            on_its_way: there.as_deref().map(|to| OnItsWay::to(state, to)),
+            chosen: there.zip(why),
+        };
+        if !beside {
+            return start.start(state).await;
+        }
+        let (st, team_id, role_id) = (state.clone(), team_id.to_string(), role_id.to_string());
+        tokio::spawn(async move {
+            match start.start(&st).await {
+                Ok(_) => {}
+                Err(Tried::TurnedDown(by, why)) => {
+                    place::note_turned_down(&st, &team_id, &role_id, &by, &why);
+                }
+                // It waits, or failed, where it has to run: the loop tries
+                // again in its own time.
+                Err(Tried::Not(_)) => return,
+            }
+            // (The next pass gives it another one, or says why it waits.)
+            st.teams.nudge();
+        });
+        return Err(StartError::UnderWay.into());
+    }
+    // One of the team's workers any computer may run goes to the next one
+    // when this one has no room — not when a budget, a plan's or a project's
+    // limit holds it back: those are its user's wherever it runs.
+    let mut next = false;
     // Without Mother Claude's tools it could not reach the board: it waits
     // for them as for room.
     let wait = if !state.mcp.enabled() {
@@ -521,29 +655,28 @@ pub async fn start_role(
         Some(vec![why])
     } else if let Some(why) = no_chatgpt(state, &role).await {
         Some(vec![why])
-    } else if let Admission::Wait { reasons } = capacity::admit(state, &req, running) {
-        Some(reasons)
     } else {
-        None
+        let verdict = capacity::consider(state, &req, running);
+        next = verdict.slot_bound && why.is_some() && team.open_to(&role).is_some();
+        match verdict.admission {
+            Admission::Wait { reasons } => Some(reasons),
+            Admission::Admit => None,
+        }
     };
     if let Some(reasons) = wait {
-        state.teams.with_runtime(team_id, role_id, |r| {
-            let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now);
-            let pushed = r.waiting.as_ref().is_some_and(|w| w.pushed);
-            r.waiting = Some(Waiting {
-                reasons: reasons.clone(),
-                since,
-                pushed,
-            });
-        });
-        return Err(StartError::Waiting(reasons));
+        if next {
+            return Err(Tried::TurnedDown(place::HERE.into(), reasons.join("; ")));
+        }
+        return waits(reasons);
     }
     // Claimed under the lock: two callers never both launch it, and none
     // launches it as it was before an edit.
-    claim(state, &team, &role)?;
-    state
-        .teams
-        .with_runtime(team_id, role_id, |r| r.waiting = None);
+    claim(state, &team, &role, task_id)?;
+    state.teams.with_runtime(team_id, role_id, |r| {
+        r.waiting = None;
+        r.turned_down.clear();
+    });
+    state.machines.sent.note(place::HERE);
     if why.is_some() {
         note_place(state, team_id, role_id, why);
     }
@@ -557,6 +690,7 @@ pub async fn start_role(
         };
         let repeated = st.teams.with_runtime(&team_id, &role_id, |r| {
             r.starting = false;
+            r.handing = None;
             r.idle_since = None;
             match &out {
                 Ok(_) => {
@@ -594,6 +728,54 @@ pub async fn start_role(
     })
     .await
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
+    .map_err(Tried::Not)
+}
+
+/// A role that starts on another computer.
+struct Away {
+    team: Team,
+    role: RoleDef,
+    slot: RoleSlot,
+    task: Option<Task>,
+    decision: router::Decision,
+    /// The computer Mother Claude chose for it (its id), and why.
+    chosen: Option<(String, String)>,
+    /// It counts there from the moment that was chosen.
+    on_its_way: Option<OnItsWay>,
+}
+
+impl Away {
+    /// Start it there; its start is claimed ([`claim`]). A computer Mother
+    /// Claude chose turns it down by anything it says but yes: another one
+    /// may take it.
+    async fn start(mut self, state: &AppState) -> Result<String, Tried> {
+        let (team_id, role_id) = (self.team.id.clone(), self.role.id.clone());
+        let (chosen, on_its_way) = (self.chosen.clone(), self.on_its_way.take());
+        let out = start_remote(state, self).await;
+        let Some((there, why)) = chosen else {
+            return out.map_err(Tried::Not);
+        };
+        match out {
+            Ok(session) => {
+                if let Some(on_its_way) = on_its_way {
+                    on_its_way.arrived();
+                }
+                note_place(state, &team_id, &role_id, Some(why));
+                super::delegation::publish_team(state, &team_id).await;
+                Ok(session)
+            }
+            Err(e) => {
+                // Not that computer's word: the team stopped or paused.
+                let now = state.teams.get(&team_id);
+                let ours = now.is_none_or(|t| halted(&t).is_some());
+                Err(match e {
+                    e if ours => Tried::Not(e),
+                    StartError::Waiting(why) => Tried::TurnedDown(there, why.join("; ")),
+                    e => Tried::TurnedDown(there, e.to_string()),
+                })
+            }
+        }
+    }
 }
 
 /// Why a role runs on the computer Mother Claude chose for it
@@ -619,17 +801,20 @@ async fn no_chatgpt(state: &AppState, role: &RoleDef) -> Option<String> {
 /// decides, and a role it makes wait waits here with its reasons ("on
 /// DESKTOP-PC: …"); a refusal (offline, no Run permission, …) is the
 /// role's last error, tried again a minute later.
-async fn start_remote(
-    state: &AppState,
-    team: Team,
-    role: RoleDef,
-    slot: RoleSlot,
-    task: Option<Task>,
-    decision: router::Decision,
-    placed: Option<String>,
-) -> Result<String, StartError> {
+///
+/// Its start is claimed already ([`claim`]).
+async fn start_remote(state: &AppState, away: Away) -> Result<String, StartError> {
+    let Away {
+        team,
+        role,
+        slot,
+        task,
+        decision,
+        chosen,
+        ..
+    } = away;
+    let placed = chosen.map(|(machine, _)| machine);
     let (team_id, role_id) = (team.id.clone(), role.id.clone());
-    claim(state, &team, &role)?;
     let st = state.clone();
     to_the_end(async move {
         let out = crate::machines::work::roles::lead::start(
@@ -642,9 +827,16 @@ async fn start_remote(
             placed.as_deref(),
         )
         .await;
+        // Its team was stopped while its code was on the way there: the stop
+        // found no session of it, so it ends here.
+        let ended = st.teams.get(&team_id).is_none_or(|t| t.stopped);
+        if out.is_ok() && ended {
+            stop_role_now(&st, &team_id, &role_id, "its team was stopped").await;
+        }
         let now = now_ms();
         let repeated = st.teams.with_runtime(&team_id, &role_id, |r| {
             r.starting = false;
+            r.handing = None;
             r.idle_since = None;
             match &out {
                 Ok(_) => {
@@ -652,8 +844,11 @@ async fn start_remote(
                     r.retry_after = None;
                     r.waiting = None;
                     r.pending_notices.clear();
+                    r.turned_down.clear();
                     false
                 }
+                // Another computer is tried before anybody is told.
+                Err(_) if placed.is_some() => true,
                 Err(StartError::Waiting(reasons)) => {
                     let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now);
                     let pushed = r.waiting.as_ref().is_some_and(|w| w.pushed);
@@ -707,10 +902,15 @@ fn halted(team: &Team) -> Option<&'static str> {
 /// Claim a role's start for `team` as the caller read it
 /// ([`super::teams::Teams::claim_start`]): refused while it starts already,
 /// or when its roles or settings changed since (the next pass starts it as
-/// it is now).
-fn claim(state: &AppState, team: &Team, role: &RoleDef) -> Result<(), StartError> {
+/// it is now). `task`: the one it starts for.
+fn claim(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: Option<u64>,
+) -> Result<(), StartError> {
     use super::teams::StartClaim;
-    match state.teams.claim_start(team, &role.id) {
+    match state.teams.claim_start(team, &role.id, task) {
         StartClaim::Claimed => Ok(()),
         StartClaim::Starting => Err(StartError::Refused(format!(
             "The {} role is starting.",
@@ -920,8 +1120,10 @@ pub(super) async fn launch(
             Ok(new_id)
         }
         Err(e) => {
-            // Give the task back.
-            if assigned.is_some() {
+            // Give the task back: one claimed for it now, or taken over from
+            // the role's last session. (One its own conversation holds stays
+            // its own: the next start goes on with it.)
+            if assigned.is_some() || previous.as_deref() != Some(id.as_str()) {
                 give_back(state, team, &id, "its session did not start");
             }
             Err(StartError::Failed(owned::spawn_error(e).message))
@@ -1220,6 +1422,7 @@ fn task_started(state: &AppState, team: &Team, role: &RoleDef, session: &str, ta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::model::Assistant;
     use crate::orchestration::teams::{label_of, Starter};
     use std::collections::BTreeMap;
 
@@ -2619,6 +2822,13 @@ mod tests {
             "subagents inherit the mode"
         );
         assert_eq!(a.as_object().unwrap().len(), 5);
+        // A subagent is Claude: a role of ChatGPT's is none.
+        let mut t = t;
+        let scout = t.template.roles.iter_mut().find(|r| r.id == "scout");
+        scout.unwrap().give_to(Some(Assistant::ChatGpt));
+        let a = agents_json(&t);
+        assert!(a.get("scout").is_none());
+        assert_eq!(a.as_object().unwrap().len(), 4);
     }
 
     #[test]

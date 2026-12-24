@@ -953,6 +953,20 @@ async fn starting_a_team_checks_the_folder_the_template_and_the_rights() {
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(err["error"]["code"], "not_a_git_repository");
+    // Two starts there at once make one team.
+    let desk = f.desktop();
+    let research = || {
+        let body = json!({ "project": plain.to_string_lossy(), "template": "research" });
+        f.call("POST", "/teams", &desk, Some(body))
+    };
+    let (one, two) = tokio::join!(research(), research());
+    let mut said = [one.0, two.0];
+    said.sort();
+    assert_eq!(
+        said,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "{one:?} {two:?}"
+    );
     // Overrides are checked, then applied.
     let (s, err) = f
         .call(
@@ -13846,7 +13860,7 @@ async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
     let why = start.expect_err("nothing starts").to_string();
     assert!(why.starts_with("The team is paused"), "{why}");
     assert_eq!(
-        f.st.teams.claim_start(&before_it, "synthesiser"),
+        f.st.teams.claim_start(&before_it, "synthesiser", None),
         StartClaim::Changed,
         "nor what was about to"
     );

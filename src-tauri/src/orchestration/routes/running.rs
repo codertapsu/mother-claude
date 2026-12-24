@@ -160,7 +160,8 @@ pub struct SpreadBody {
     pub spread: bool,
 }
 
-/// `PUT /api/teams/{id}/spread {spread}`: whether the team's workers spread
+/// `PUT /api/teams/{id}/spread {spread}` (turning it on: the dangerous
+/// right, as any other computer for a role): whether the team's workers spread
 /// over the user's computers ([`Team::spread`]): for the ones that have not
 /// started yet, as a role stays where its conversation is. Answers the team.
 pub async fn spread_team(
@@ -170,6 +171,10 @@ pub async fn spread_team(
     Body(body): Body<SpreadBody>,
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
+    if body.spread && !team.spread {
+        // As an edit that gives one of its roles another computer.
+        require_dangerous(&ctx, "Running a team's roles on other computers")?;
+    }
     if team.spread != body.spread {
         state.teams.update(&team.id, |t| {
             t.spread = body.spread;

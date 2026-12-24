@@ -47,6 +47,10 @@ pub async fn start_role(
         Err(super::super::launcher::StartError::Refused(m)) => {
             return Err(ApiError::conflict("role_not_started", m))
         }
+        // (The loop's own starts alone are.)
+        Err(e @ super::super::launcher::StartError::UnderWay) => {
+            return Err(ApiError::conflict("role_not_started", e.to_string()))
+        }
         Err(super::super::launcher::StartError::Failed(m)) => {
             return Err(ApiError::unprocessable("role_not_started", m))
         }
@@ -178,7 +182,7 @@ pub async fn take_role(
     // while the role starts or is being given to another session, and
     // never over a session that got it since the look above.
     let bound = {
-        let claimed = match state.teams.claim_start(&team, &role) {
+        let claimed = match state.teams.claim_start(&team, &role, None) {
             teams::StartClaim::Claimed => true,
             teams::StartClaim::Starting => false,
             teams::StartClaim::Changed => return Err(super::super::roster::team_changed()),

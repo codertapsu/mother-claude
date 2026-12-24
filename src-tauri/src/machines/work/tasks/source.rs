@@ -26,9 +26,11 @@ use super::{
 };
 use crate::claude::model::{GrantOffer, PendingItem, PendingKind, PendingSource, RuleKind};
 use crate::claude::owned;
+use crate::machines::choice;
 use crate::machines::chunks::{self, PutError};
 use crate::machines::code::{self, TaskBranchError, TaskTip};
 use crate::machines::grants::Grant;
+use crate::machines::resources::Resources;
 use crate::machines::store::PeerRecord;
 use crate::machines::work::source::{
     acting, asker, chosen_for, code_travels, cut_words, duration_text, files_of, tool_err, which,
@@ -347,7 +349,16 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         };
         why_not(state, peer).or_else(free)
     };
-    let (peer, chosen) = which(state, &ask.machine, &refuses).await?;
+    // (A computer the session named runs it under its Default instead, and
+    // the card says so.)
+    let own = match caller.session_id.as_deref() {
+        Some(session) => crate::claude::summaries::acting_account(state, session),
+        None => crate::claude::accounts::DEFAULT_ID.to_string(),
+    };
+    let unasked = |peer: &PeerRecord, has: Option<&Resources>| {
+        refuses(peer).or_else(|| choice::lacks_account(state, &own, peer, has))
+    };
+    let (peer, chosen) = which(state, &ask.machine, &unasked, None).await?;
     if let Some(why) = refuses(&peer) {
         return Err(ToolError::new("not_allowed", why));
     }

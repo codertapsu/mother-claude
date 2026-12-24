@@ -196,6 +196,31 @@ pub(crate) async fn find(
     }
 }
 
+/// Where a role of a team that ChatGPT runs goes when nobody named its
+/// computer: here, else to a paired one. `stays`: why it cannot leave this
+/// one, looked for only when it would; `turned_down`: the computers that did
+/// not take it just now, and what each said.
+pub(crate) async fn find_for_role(
+    state: &AppState,
+    turned_down: &[(String, String)],
+    stays: impl std::future::Future<Output = Option<String>>,
+) -> Result<Place, ToolError> {
+    let why = match own(state, Use::Role).await {
+        Own::Yes | Own::Maybe(_) => return Ok(Place::Here),
+        Own::No(why) => why,
+    };
+    if state.machines.store_read(|f| f.peers.is_empty()) {
+        return Err(why);
+    }
+    match stays.await {
+        Some(stays) => {
+            let why_not = format!("{} {stays}", why.message);
+            Err(ToolError::new(why.code, why_not))
+        }
+        None => other(state, Use::Role, turned_down, why).await,
+    }
+}
+
 /// The paired computer ChatGPT is used on for `what`: of those that can and
 /// let this one, the one whose plan has the most left. Else `why` this
 /// computer's own is none, and what keeps the others.
@@ -253,27 +278,33 @@ async fn other(
     ))
 }
 
-/// Whether a role of a team started here could be ChatGPT's (`RoleDef::
-/// prefers`): one is ready here, or on a paired computer that runs roles for
-/// this one. One whose plan is used up for now counts too: its roles wait
-/// for it.
-pub(crate) async fn for_roles(state: &AppState) -> bool {
-    let has_it = |has: &Resources| match cannot("", has, Use::Role) {
+/// A ChatGPT for a role: also one whose plan is used up for now, which the
+/// role waits for.
+fn for_a_role(has: &Resources) -> bool {
+    match cannot("", has, Use::Role) {
         None => true,
         Some((code, _)) => code == "chatgpt_limit",
-    };
-    if state.chatgpt.is_on() && has_it(&m::resources::here(state).await) {
-        return true;
     }
+}
+
+/// Whether this computer's own could run a role of a team.
+pub(crate) async fn own_for_role(state: &AppState) -> bool {
+    state.chatgpt.is_on() && for_a_role(&m::resources::here(state).await)
+}
+
+/// Whether that of a paired computer could, which runs roles for this one:
+/// of `only` (its id), or of any.
+pub(crate) async fn other_for_role(state: &AppState, only: Option<&str>) -> bool {
     let known = peers::all(state, KNOWN_FOR).await;
     let all = state.machines.store_read(|f| f.peers.clone());
     let mut can = all
         .iter()
+        .filter(|p| only.is_none_or(|id| id == p.id))
         .filter(|p| not_allowed(state, p, Use::Role).is_none());
     can.any(|p| {
         let c = known.machines.iter().find(|c| c.machine == p.id);
         let has = c.and_then(|c| c.has.as_ref().filter(|_| c.silent.is_none()));
-        has.is_some_and(|h| has_it(h))
+        has.is_some_and(|h| for_a_role(h))
     })
 }
 

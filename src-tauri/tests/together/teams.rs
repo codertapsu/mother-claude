@@ -322,7 +322,30 @@ async fn a_role_that_prefers_chatgpt_gets_it_where_there_is_one() {
 
     // This one has it now.
     let _codex = chatgpt_on(&m, json!({})).await;
-    let team = start("two", json!({})).await;
+    // Unsaid, nobody's words go to OpenAI: whoever starts it is asked.
+    let project = m.folder("two");
+    m.trusts(&project);
+    let unsaid = json!({ "project": project, "template": "posts" });
+    let (s, v) = m.call("POST", "/teams", Some(unsaid.clone())).await;
+    let error = &v["error"];
+    assert_eq!(
+        (s, &error["code"]),
+        (StatusCode::CONFLICT, &json!("confirm_assistants")),
+        "{v}"
+    );
+    assert_eq!(error["roles"], json!(["writer"]));
+    assert!(
+        error["message"].as_str().unwrap().contains("run Writer"),
+        "{v}"
+    );
+    let (s, v) = m.call("POST", "/teams/assistants", Some(unsaid)).await;
+    assert_eq!(
+        (s, &v["assistants"]["writer"]),
+        (StatusCode::OK, &json!("chatgpt")),
+        "{v}"
+    );
+    let said = json!({ "writer": { "assistant": "chatgpt" } });
+    let team = start("two", said).await;
     assert_eq!(writer(&team), (true, None));
     let said = json!({ "writer": { "assistant": "claude" } });
     assert_eq!(writer(&start("three", said).await), claudes);

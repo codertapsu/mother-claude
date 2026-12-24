@@ -83,7 +83,7 @@ pub use review::{
     DEFAULT_BUDGET, DIRTY_LISTED, MAX_ASKED, MAX_BUDGET, MAX_FILES,
 };
 pub use share::{line_since, merge_base, share_commit, LineCommit, APPLICATION_REF};
-pub use snapshot::{drop_snapshot, haves, snapshot};
+pub use snapshot::{drop_snapshot, haves, shallow, snapshot};
 pub use start::{bring_up, came_in, may_run, merge_command, verb_of, Bring, BringUp, Steps};
 pub use sync::{
     changes, keep_and_put_back, kept_prefix, known_commits, limits_only, prune_snapshots,

@@ -150,6 +150,109 @@ pub(in crate::orchestration) fn confirm_gate(
     Ok(Some(sha))
 }
 
+/// No team has `project`: a folder is in one team at a time.
+fn is_free(state: &AppState, project: &str) -> ApiResult<()> {
+    if let Some(existing) = state.teams.for_project(project) {
+        return Err(ApiError::conflict(
+            "team_exists",
+            "This project has a team already: resume it, or remove it first.",
+        )
+        .with("team", existing.id));
+    }
+    if let Some(existing) = state.teams.using_folder(project) {
+        return Err(ApiError::conflict(
+            "folder_in_team",
+            format!(
+                "This folder is in the {} team already: a folder is in one team at a time.",
+                existing.label
+            ),
+        )
+        .with("team", existing.id));
+    }
+    if let Some((label, lead)) = hosted_team_in(state, project) {
+        return Err(ApiError::conflict(
+            "folder_in_team",
+            format!(
+                "This folder is in the {label} team of {lead} already: a folder is in one team \
+                 at a time. {HOSTED_TEAM_GONE}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether ChatGPT can run each role of `template` that prefers it, in a
+/// team on `project` with these folders and changes.
+async fn assistants(
+    state: &AppState,
+    template: &Template,
+    project: &str,
+    folders: &BTreeMap<String, FolderBody>,
+    overrides: &BTreeMap<String, RoleOverride>,
+) -> BTreeMap<String, bool> {
+    use super::super::launcher::place::{chatgpt_can, Whereabouts};
+    let mut out = BTreeMap::new();
+    for role in template.roles.iter().filter(|r| r.prefers_chatgpt()) {
+        let machine = overrides.get(&role.id).and_then(|o| o.machine.clone());
+        let asked = RoleOverride {
+            machine,
+            ..Default::default()
+        };
+        let own = role.folder_slot().and_then(|slot| folders.get(slot));
+        let on = own.and_then(|f| f.machine.as_deref()).map(str::trim);
+        let there = on.filter(|m| !m.is_empty()).map(|named| {
+            // (One that is not paired has none.)
+            computer_named(state, named).map_or_else(|| named.to_string(), |p| p.id)
+        });
+        let folder = own.filter(|_| there.is_none()).map_or(project, |f| &f.path);
+        let at = Whereabouts {
+            folder: folder.trim().into(),
+            there,
+        };
+        let can = chatgpt_can(state, &asked.apply(role), at).await;
+        out.insert(role.id.clone(), can);
+    }
+    out
+}
+
+/// What [`who_runs`] is asked: a start as it stands on the sheet.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WhoBody {
+    pub template: String,
+    pub project: String,
+    pub folders: BTreeMap<String, FolderBody>,
+    pub overrides: BTreeMap<String, RoleOverride>,
+}
+
+/// `POST /api/teams/assistants {template, project, folders?, overrides?}` →
+/// `{assistants: {<role>: "chatgpt" | "claude"}}`: who would run each role
+/// that is ChatGPT's where a computer has it, for a team started so. The
+/// start itself is told (`overrides.<role>.assistant`).
+pub async fn who_runs(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Body(body): Body<WhoBody>,
+) -> ApiResult<Json<Value>> {
+    let found = state.teams.templates.get(body.template.trim());
+    let (template, _) =
+        found.ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
+    let can = assistants(
+        &state,
+        &template,
+        &body.project,
+        &body.folders,
+        &body.overrides,
+    );
+    let named = |chatgpt: bool| if chatgpt { "chatgpt" } else { "claude" };
+    let who: BTreeMap<String, &str> = can
+        .await
+        .into_iter()
+        .map(|(id, chatgpt)| (id, named(chatgpt)))
+        .collect();
+    Ok(Json(json!({ "assistants": who })))
+}
+
 /// Where one of a team's folders is, as a start names it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -556,18 +659,42 @@ pub async fn start_team(
         .ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
     // Its examples are for whoever starts a team: the team never reads them.
     template.examples.clear();
-    // Who runs a role that only says whom it prefers, unless its starter
-    // says so; what they change holds for whoever that is.
-    let said = |r: &templates::RoleDef| {
-        let o = body.overrides.get(&r.id);
+    // Who runs a role that only says whom it prefers: whom its starter said
+    // ([`who_runs`] tells the sheet); what they change holds for whoever
+    // that is. Never ChatGPT unsaid: a page from before roles could be its
+    // shows Claude's, and what they read would go to OpenAI.
+    let open = assistants(
+        &state,
+        &template,
+        &body.project,
+        &body.folders,
+        &body.overrides,
+    );
+    let said = |id: &String| {
+        let o = body.overrides.get(id);
         o.is_some_and(|o| o.assistant.is_some())
     };
-    let open = |r: &templates::RoleDef| r.prefers_chatgpt() && !said(r);
-    let there =
-        template.roles.iter().any(open) && crate::chatgpt::elsewhere::for_roles(&state).await;
+    let unsaid: Vec<String> = open
+        .await
+        .into_iter()
+        .filter(|(id, chatgpt)| *chatgpt && !said(id))
+        .map(|(id, _)| id)
+        .collect();
+    if !unsaid.is_empty() {
+        let titles = unsaid.iter().filter_map(|id| template.role(id));
+        let titles = titles.map(|r| r.title.clone()).collect();
+        return Err(ApiError::conflict(
+            "confirm_assistants",
+            format!(
+                "ChatGPT would run {}, and what they read goes to OpenAI. Say who runs each: \
+                 reload this page and start the team again.",
+                super::super::charter::and_list(titles)
+            ),
+        )
+        .with("roles", json!(unsaid)));
+    }
     for r in &mut template.roles {
-        let there = there && !said(r);
-        r.settle(there);
+        r.settle(false);
     }
     for (role, o) in &body.overrides {
         let Some(def) = template.role(role) else {
@@ -627,32 +754,7 @@ pub async fn start_team(
         .unwrap_or_else(|| state.home.clone());
     let caller = Caller::of(&ctx);
     let project = owned::launch_cwd(&home, &body.project, caller)?;
-    if let Some(existing) = state.teams.for_project(&project) {
-        return Err(ApiError::conflict(
-            "team_exists",
-            "This project has a team already: resume it, or remove it first.",
-        )
-        .with("team", existing.id));
-    }
-    if let Some(existing) = state.teams.using_folder(&project) {
-        return Err(ApiError::conflict(
-            "folder_in_team",
-            format!(
-                "This folder is in the {} team already: a folder is in one team at a time.",
-                existing.label
-            ),
-        )
-        .with("team", existing.id));
-    }
-    if let Some((label, lead)) = hosted_team_in(&state, &project) {
-        return Err(ApiError::conflict(
-            "folder_in_team",
-            format!(
-                "This folder is in the {label} team of {lead} already: a folder is in one team \
-                 at a time. {HOSTED_TEAM_GONE}"
-            ),
-        ));
-    }
+    is_free(&state, &project)?;
     let led_by = match &body.led_by {
         Some(l) => Some(super::super::links::check(&state, &project, l)?),
         None => None,
@@ -711,6 +813,11 @@ pub async fn start_team(
     // none, so no later edit of the team is checked against routines its
     // starter did not choose.
     template.routines.clear();
+    // Somebody may have started one there while the sessions and computers
+    // it names were asked: looked at again, and nothing waits from here on.
+    let one = state.teams.one_start();
+    is_free(&state, &project)?;
+    check_folders(&state, &template, &home, caller, &project, &body.folders)?;
     // The brief is a goal of the board: the lead hears of it once, as of
     // every goal, and the board's work is for it.
     let brief_goal = match &brief {
@@ -765,6 +872,7 @@ pub async fn start_team(
     };
     let id = team.id.clone();
     state.teams.insert(team.clone());
+    drop(one);
     audit(
         &state,
         &ctx,

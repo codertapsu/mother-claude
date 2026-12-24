@@ -65,8 +65,8 @@ use running::{
     delete_team, get_team, list_teams, observed, pause_team, resume_team, spread_team,
     stop_sessions, stop_team, unpause_team,
 };
-use start::start_team;
 pub(super) use start::{check_role_place, confirm_gate};
+use start::{start_team, who_runs};
 use tasks::{
     cancel_gate, create_task, get_gate, get_task, list_tasks, patch_task, reveal_deliverable,
     review_task, run_gate, skip_gate, task_deliverable, task_diff,
@@ -118,6 +118,7 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/events", get(observed))
         .route("/teams/needs", get(super::needs::list))
+        .route("/teams/assistants", post(who_runs))
         .route("/teams/projects", post(super::projects::create))
         .route("/teams/copies", post(super::copies::create))
         .route("/teams/{id}", get(get_team).delete(delete_team))

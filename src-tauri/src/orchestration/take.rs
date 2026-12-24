@@ -97,7 +97,7 @@ async fn take(
     // launcher's loop, a Start), and whoever started it just before is seen
     // by the checks that follow. Never as it was before an edit of the
     // team.
-    match state.teams.claim_start(&team, role_id) {
+    match state.teams.claim_start(&team, role_id, None) {
         super::teams::StartClaim::Claimed => {}
         super::teams::StartClaim::Starting => {
             return Err(ApiError::conflict(

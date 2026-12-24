@@ -109,12 +109,24 @@ pub fn haves(git: &GitRunner, repo: &Path, session: Option<&str>) -> Result<Have
             list.push(c);
         }
     }
-    let shallow = op.git(&info.top, &["rev-parse", "--is-shallow-repository"])? == "true";
+    let shallow = is_shallow(&op, &info.top)?;
     Ok(Haves {
         haves: list,
         shallow,
         machine: safe_name(&crate::claude::backup::host_name()),
     })
+}
+
+/// The clone at `top` holds only a part of its history.
+fn is_shallow(op: &GitOp, top: &Path) -> Result<bool, CodeError> {
+    Ok(op.git(top, &["rev-parse", "--is-shallow-repository"])? == "true")
+}
+
+/// The clone `folder` is in holds only a part of its history, which another
+/// computer without the project could make nothing of.
+pub fn shallow(git: &GitRunner, folder: &Path) -> Result<bool, CodeError> {
+    let op = git.begin()?;
+    is_shallow(&op, folder)
 }
 
 /// The haves that are commits here (what a bundle may leave out).
@@ -247,7 +259,7 @@ fn warnings(
     if !links.is_empty() {
         w.push(Warning::UntrackedSymlink { paths: links });
     }
-    if op.git(top, &["rev-parse", "--is-shallow-repository"])? == "true" {
+    if is_shallow(op, top)? {
         w.push(Warning::ShallowSource);
     }
     if base.is_none() {

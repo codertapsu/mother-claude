@@ -681,6 +681,52 @@ pub fn warning_holds(note: &RateLimitNote, now: i64) -> bool {
         && matches!(note.limit.as_deref(), None | Some("five_hour"))
 }
 
+/// The project has as many workers as its user lets it have.
+fn project_cap_reason(
+    limits: &Limits,
+    req: &StartRequest,
+    running: &[RunningWorker],
+) -> Option<String> {
+    let cap = limits.project_cap_for(&req.project);
+    let its = |w: &&RunningWorker| !w.lead && paths::same_path(&w.project, &req.project);
+    let here = running.iter().filter(its).count();
+    (!req.lead && here >= cap).then(|| {
+        format!(
+            "{here} role session{} run in {} already (its limit is {cap})",
+            if here == 1 { "" } else { "s" },
+            project_name(&req.project)
+        )
+    })
+}
+
+/// The project has spent what its user lets it spend a day (`budget`: spent,
+/// and the limit).
+fn project_budget_reason(budget: Option<(f64, f64)>, req: &StartRequest) -> Option<String> {
+    let (spent, limit) = budget.filter(|(_, l)| *l > 0.0)?;
+    (!req.lead && spent >= limit).then(|| {
+        format!(
+            "{}'s daily budget is spent (${spent:.2} of ${limit:.2}, estimated)",
+            project_name(&req.project)
+        )
+    })
+}
+
+/// What its user set for the project of `req`, when that holds it back: its
+/// limit on workers, its daily budget. They hold wherever Mother Claude
+/// would have it run, and another computer knows nothing of them.
+pub(crate) fn project_holds(
+    state: &AppState,
+    req: &StartRequest,
+    running: &[RunningWorker],
+) -> Vec<String> {
+    let account = account_for(state, req.account.as_deref(), &req.project);
+    let budget = signals_for(state, req, &account, now_ms()).budget;
+    let cap = project_cap_reason(&state.scheduler.limits(), req, running);
+    cap.into_iter()
+        .chain(project_budget_reason(budget, req))
+        .collect()
+}
+
 /// The decision itself: pure, every signal given.
 pub fn decide(
     limits: &Limits,
@@ -755,20 +801,7 @@ pub fn decide(
     }
 
     // The project's cap (workers in the same project).
-    if !req.lead {
-        let cap = limits.project_cap_for(&req.project);
-        let here = running
-            .iter()
-            .filter(|w| !w.lead && paths::same_path(&w.project, &req.project))
-            .count();
-        if here >= cap {
-            reasons.push(format!(
-                "{here} role session{} run in {} already (its limit is {cap})",
-                if here == 1 { "" } else { "s" },
-                project_name(&req.project)
-            ));
-        }
-    }
+    reasons.extend(project_cap_reason(limits, req, running));
 
     // Memory headroom.
     let mut free_mem = usize::MAX;
@@ -791,16 +824,7 @@ pub fn decide(
     }
 
     // The project's daily budget: workers only.
-    if !req.lead {
-        if let Some((spent, limit)) = s.budget.filter(|(_, l)| *l > 0.0) {
-            if spent >= limit {
-                reasons.push(format!(
-                    "{}'s daily budget is spent (${spent:.2} of ${limit:.2}, estimated)",
-                    project_name(&req.project)
-                ));
-            }
-        }
-    }
+    reasons.extend(project_budget_reason(s.budget, req));
 
     // Between teams: a worker leaves a free slot to the ones that go first.
     if reasons.is_empty() && !req.lead {
@@ -914,6 +938,13 @@ pub fn signals_for(state: &AppState, req: &StartRequest, account: &str, now: i64
 
 /// Decide whether `req` may start while `running` run.
 pub fn admit(state: &AppState, req: &StartRequest, running: &[RunningWorker]) -> Admission {
+    consider(state, req, running).admission
+}
+
+/// [`admit`], and whether what it waits for is this computer's room alone:
+/// another one may have some. What its user set for a project, or a plan has
+/// left, holds wherever it runs.
+pub(crate) fn consider(state: &AppState, req: &StartRequest, running: &[RunningWorker]) -> Verdict {
     let now = now_ms();
     let account = account_for(state, req.account.as_deref(), &req.project);
     let signals = signals_for(state, req, &account, now);
@@ -929,7 +960,7 @@ pub fn admit(state: &AppState, req: &StartRequest, running: &[RunningWorker]) ->
     if let Admission::Wait { reasons } = &verdict.admission {
         tracing::debug!(project = %req.project, role = %req.role, ?reasons, "role session waits");
     }
-    verdict.admission
+    verdict
 }
 
 /// Whether a role session of team `team` that runs here (`place`) stops now

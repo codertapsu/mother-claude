@@ -247,7 +247,7 @@ fn field_words(key: &str) -> &str {
         "addDirs" => "the extra folders it may use",
         "tools" => "its tools as a subagent",
         "classes" => "the tasks it usually takes",
-        "machine" => "the computer it runs on",
+        "machine" | "stays" => "the computer it runs on",
         "folder" => "the folder it works in",
         "addFolders" => "the team's folders it may use",
         "kind" => "its kind",
@@ -277,10 +277,15 @@ fn words(keys: &[String]) -> String {
 /// folder, its worktree, the computer it runs on, its account and who runs
 /// it. A change to any of them ends its conversation.
 fn place_of(team: &Team, role: &RoleDef) -> [Option<String>; 5] {
+    // (One Mother Claude gave a computer is there until it is to stay here.)
+    let given = || {
+        let there = team.slot(&role.id).remote.filter(|_| !role.stays);
+        there.map(|r| r.machine)
+    };
     [
         role.folder_slot().map(str::to_string),
         role.worktree.then(String::new),
-        role.machine_spec().map(str::to_string),
+        role.machine_spec().map(str::to_string).or_else(given),
         Some(team.account_of(&role.id).to_string()),
         role.assistant.map(|_| "chatgpt".to_string()),
     ]
@@ -885,10 +890,23 @@ async fn add_asked(
     .await
 }
 
-/// Who runs a role that only says whom it prefers, settled as it joins a
-/// running team ([`RoleDef::settle`]).
-async fn settle(state: &AppState, role: &mut RoleDef) {
-    let there = role.prefers_chatgpt() && crate::chatgpt::elsewhere::for_roles(state).await;
+/// Who runs a role that only says whom it prefers, settled as it joins the
+/// running `team` ([`RoleDef::settle`]).
+async fn settle(state: &AppState, team: &Team, role: &mut RoleDef) {
+    use super::launcher::place::{chatgpt_can, Whereabouts};
+    let there = match role.prefers_chatgpt() {
+        true => {
+            let own = super::teams::folder_in(&team.project, &team.folders, role);
+            let (path, there) = match own {
+                Some(f) if f.machine.is_some() => (team.project.clone(), f.machine),
+                Some(f) => (f.path, None),
+                None => (team.project.clone(), None),
+            };
+            let folder = path.into();
+            chatgpt_can(state, role, Whereabouts { folder, there }).await
+        }
+        false => false,
+    };
     role.settle(there);
 }
 
@@ -903,7 +921,7 @@ pub async fn add_role(
 ) -> ApiResult<Response> {
     let before = team_of(&state, &id)?;
     let mut role = role_from(body.get("role"))?;
-    settle(&state, &mut role).await;
+    settle(&state, &before, &mut role).await;
     if before.role(&role.id).is_some() {
         return Err(ApiError::conflict(
             "role_exists",
@@ -959,7 +977,7 @@ pub async fn change_role(
     merge_patch(&mut v, &patch);
     let mut changed: RoleDef = serde_json::from_value(v)
         .map_err(|e| ApiError::unprocessable("invalid_role", format!("Not a role: {e}")))?;
-    settle(&state, &mut changed).await;
+    settle(&state, &before, &mut changed).await;
     if changed.id != current.id {
         return Err(ApiError::unprocessable(
             "role_id_fixed",

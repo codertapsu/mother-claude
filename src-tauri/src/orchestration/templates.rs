@@ -229,6 +229,11 @@ pub struct RoleDef {
     /// empty): the team's own computer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// It runs on the team's own computer, also in a team that spreads its
+    /// workers over the user's computers (`Team::spread`). A computer it
+    /// names comes before this.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
     /// The folder it works in (docs/TEAMS.md "Several folders"): one of the
     /// template's folder slots. Absent: the home folder. Its `paths` and
     /// `addDirs` are relative to that folder.
@@ -288,6 +293,10 @@ impl RoleDef {
             self.worktree = false;
             self.budget_usd = None;
             self.tools.clear();
+        } else if !self.read_only && self.permission_mode.is_none() {
+            // Its own files change without a card, as they did when ChatGPT
+            // ran it: its guard decides.
+            self.permission_mode = Some("acceptEdits".into());
         }
     }
 
