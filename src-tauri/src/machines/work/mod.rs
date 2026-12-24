@@ -72,6 +72,7 @@ pub mod files;
 pub mod grants;
 pub mod mcp;
 pub mod output;
+pub mod repos;
 pub mod roles;
 pub mod routes;
 pub mod shell;
@@ -890,10 +891,14 @@ pub fn session_run(state: &AppState, session: &str, id: &str) -> Option<Arc<Run>
 /// At app start: the runs this computer asked for that had not ended are
 /// followed again (the other computer may still run them); so are its
 /// tasks, and the tasks a stop cut off here have their work taken. The work
-/// folders of other computers' teams that nobody used for long go.
+/// folders of other computers' teams that nobody used for long go, and so
+/// does the code of projects that came with their work.
 pub fn start(state: &AppState) {
     let st = state.clone();
-    tokio::spawn(async move { target::drop_unused(&st, super::now()).await });
+    tokio::spawn(async move {
+        target::drop_unused(&st, super::now()).await;
+        repos::sweep(&st, super::now(), repos::CAP).await;
+    });
     for run in state.machines.work.all() {
         if run.peek(|r| r.direction == Direction::Out && !r.state.ended()) {
             source::follow(state, run);

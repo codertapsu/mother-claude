@@ -28,6 +28,7 @@ use crate::claude::control::SpawnOptions;
 use crate::claude::owned::{self, Caller};
 use crate::machines::chunks::{self, AppendError, Refusal};
 use crate::machines::code::{self, TaskResult, TaskResultRequest};
+use crate::machines::work::repos;
 use crate::machines::work::target::{check_dangerous, locate, FileSpec, CODE_IDLE_MS, CODE_LOOK};
 use crate::machines::work::Direction;
 use crate::machines::{self as m, moves};
@@ -137,8 +138,8 @@ pub struct PrepareBody {
 }
 
 /// `POST /peer/work/tasks/prepare`: where the project is here, the account
-/// its session would run as, and what the snapshot may leave out (nothing
-/// is written).
+/// its session would run as, what the snapshot may leave out, and whether
+/// its code comes with it (`travels`), as for a run.
 pub async fn prepare(state: &AppState, from: &str, body: PrepareBody) -> ApiResult<Value> {
     let checkout = locate(state, from, &body.project).await?;
     let (_, account_name) = task_account(state, &body.account)?;
@@ -154,6 +155,7 @@ pub async fn prepare(state: &AppState, from: &str, body: PrepareBody) -> ApiResu
         "account": account_name,
         "haves": haves.haves,
         "shallow": haves.shallow,
+        "travels": repos::is_ours(state, &checkout),
     }))
 }
 

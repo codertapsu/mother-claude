@@ -77,7 +77,8 @@ pub fn folder_there(
             candidates: Vec::new(),
         });
     }
-    if usable(folder) {
+    let own_disk = &state.machines.own_disk;
+    if usable(folder) && !own_disk.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(Found {
             path: Some(paths::trim_end_separators(folder).to_string()),
             how: "same",

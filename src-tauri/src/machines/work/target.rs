@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use super::output::{self, Output};
 use super::shell::{self, Ending, Shell};
 use super::{
-    audit, files, is_run_id, publish, tail_of, team_work_id, work_id, Direction, Run, RunRecord,
-    RunState, LIVE_TAIL, MAX_ARTIFACT, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL,
+    audit, files, is_run_id, publish, repos, tail_of, team_work_id, work_id, Direction, Run,
+    RunRecord, RunState, LIVE_TAIL, MAX_ARTIFACT, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL,
 };
 use crate::claude::paths;
 use crate::machines::chunks::{self, AppendError, Refusal};
@@ -154,22 +154,10 @@ fn flagged_here(command: &str, folder: &Path) -> bool {
 
 // ─── where the project is here ─────────────────────────────────────────────────
 
-fn no_checkout(state: &AppState, project: &str, why: String) -> ApiError {
-    let name = crate::machines::setup::folders::name_of(project);
-    ApiError::not_found(
-        "work_no_checkout",
-        format!(
-            "{name} isn't on {this}: {why} Clone it on {this} first (Computers › Options › \
-             Accounts and folders), then run it again.",
-            this = m::this_name(state)
-        ),
-    )
-    .with("project", name)
-}
-
 /// This computer's checkout of the project at `project` on `from`: the
 /// folder a root (or a folder pair) maps it to — else the same path — when
-/// it is a git repository here.
+/// it is a git repository here. Of a project this computer does not have, a
+/// repository of Mother Claude's own, which takes what comes ([`repos`]).
 pub async fn locate(state: &AppState, from: &str, project: &str) -> ApiResult<PathBuf> {
     if project.is_empty() || project.len() > 4096 || !paths::is_absolute_anywhere(project) {
         return Err(ApiError::unprocessable(
@@ -180,11 +168,7 @@ pub async fn locate(state: &AppState, from: &str, project: &str) -> ApiResult<Pa
     let found = moves::folder::folder_there(state, from, project, None, None)
         .map_err(|e| ApiError::unprocessable("run_bad_request", e.0))?;
     let Some(folder) = found.path else {
-        let why = match crate::machines::roots::map_here(state, from, project) {
-            Some(p) => format!("{p} is not a folder here."),
-            None => format!("no folder here maps {project}."),
-        };
-        return Err(no_checkout(state, project, why));
+        return repos::of(state, from, project).await;
     };
     let git = state.machines.moves.git();
     let f = PathBuf::from(&folder);
@@ -193,11 +177,7 @@ pub async fn locate(state: &AppState, from: &str, project: &str) -> ApiResult<Pa
         .map_err(|e| ApiError::internal(e.to_string()))?;
     match top {
         Ok(t) => Ok(t),
-        Err(code::CodeError::NotARepository(_)) => Err(no_checkout(
-            state,
-            project,
-            format!("{folder} is not a git repository."),
-        )),
+        Err(code::CodeError::NotARepository(_)) => repos::of(state, from, project).await,
         Err(e) => Err(ApiError::unprocessable("run_failed", e.to_string())),
     }
 }
@@ -226,8 +206,10 @@ fn work_of(from: &str, project: &str, team: Option<&str>) -> String {
 }
 
 /// `POST /peer/work/prepare`: where the project is here, its work folder,
-/// this computer's shell, what the snapshot may leave out, and why this
-/// computer would call the command dangerous (nothing is written).
+/// this computer's shell, what the snapshot may leave out, whether its code
+/// comes with it (`travels`: this computer does not have the project), and
+/// why this computer would call the command dangerous (nothing is written
+/// but the empty repository such a project gets).
 pub async fn prepare(state: &AppState, from: &str, body: PrepareBody) -> ApiResult<Value> {
     let checkout = locate(state, from, &body.project).await?;
     let dangerous = body
@@ -264,6 +246,7 @@ pub async fn prepare(state: &AppState, from: &str, body: PrepareBody) -> ApiResu
         "shellLabel": shell.kind.label(),
         "haves": haves.haves,
         "shallow": haves.shallow,
+        "travels": repos::is_ours(state, &checkout),
         "dangerous": dangerous,
     }))
 }

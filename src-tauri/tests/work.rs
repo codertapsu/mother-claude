@@ -643,6 +643,52 @@ async fn a_run_brings_back_its_output_and_exit_code_from_a_work_folder_at_the_se
     }
 }
 
+/// A project the other computer does not have comes with its run, into a
+/// repository of Mother Claude's own there: kept for the next run, and gone
+/// once nobody used it for long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_the_other_computer_does_not_have_comes_with_its_run() {
+    use machines::work::repos;
+    let w = world().await;
+    std::fs::remove_dir_all(&w.r.b).unwrap();
+    w.b.st.machines.use_own_disk();
+    let cat = || json!({ "machine": w.b_name(), "command": "cat a.txt" });
+    put(&w.r.a, "a.txt", "alpha, changed on A\n");
+    let r = w.run(cat(), "allow").await;
+    assert!(text(&r).contains("alpha, changed on A"), "{}", text(&r));
+    let there = w.b.run(&World::id_of(&r)).await;
+    let path = |k: &str| PathBuf::from(there[k].as_str().unwrap());
+    let (repository, folder) = (path("checkout"), path("folder"));
+    assert!(repos::is_ours(&w.b.st, &repository), "{there:#}");
+    assert_eq!(repository.file_name().unwrap(), "app");
+    assert!(
+        !w.r.b.exists(),
+        "nothing is made where the project would be"
+    );
+    let held = std::fs::read_dir(&repository).unwrap().flatten();
+    let held: Vec<_> = held.map(|e| e.file_name()).collect();
+    assert_eq!(held, [".git"], "its history alone, nothing checked out");
+    assert!(git(&repository, &["log", "--all", "--format=%s"]).contains("seed"));
+
+    // The next run goes on from there.
+    put(&w.r.a, "a.txt", "alpha, once more\n");
+    let r = w.run(cat(), "allow").await;
+    assert!(text(&r).contains("once more"), "{}", text(&r));
+    let again = w.b.run(&World::id_of(&r)).await;
+    assert_eq!(again["checkout"], there["checkout"]);
+
+    // It stays while it is used, and goes with its work folder: after a
+    // while, or to make room.
+    repos::sweep(&w.b.st, now(), repos::CAP).await;
+    assert!(repository.exists() && folder.exists());
+    repos::sweep(&w.b.st, now() + repos::KEPT_MS + 1_000, repos::CAP).await;
+    assert!(!repository.exists() && !folder.exists());
+    let r = w.run(cat(), "allow").await;
+    assert!(text(&r).contains("once more"), "{}", text(&r));
+    repos::sweep(&w.b.st, now(), 0).await;
+    assert!(!repository.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_run_is_approved_unless_a_permission_covers_it() {
     let w = world().await;
