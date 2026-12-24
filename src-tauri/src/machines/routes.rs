@@ -13,8 +13,9 @@
 //!   the setup's rest (`setup::routes`: accounts, origins, the code test);
 //!   the session stream (`/ws`), the allow-listed session routes (`/api/*`,
 //!   [`peer_route_grant`]), a move's target half (`move_routes`), code
-//!   sync's (`sync::routes`) and runs for another computer (`work::routes`,
-//!   the `run` grant). Nothing else is mounted there.
+//!   sync's (`sync::routes`), runs for another computer (`work::routes`,
+//!   the `run` grant) and what this computer has (`resources`, `view`).
+//!   Nothing else is mounted there.
 //!
 //! While Machines is off here, another computer gets only what pairing and
 //! the setup need: `/ws`, `/api/*` and `/peer/moves/*` answer `403
@@ -148,6 +149,8 @@ pub fn peer_router() -> Router<AppState> {
         .merge(super::work::routes::peer_router())
         // Copies of its sessions this computer keeps for it (Phase 3b).
         .merge(super::copies::routes::peer_router())
+        // What this computer has (docs/PLAN-TOGETHER.md).
+        .merge(super::resources::peer_router())
         // The paired machine's view of this one's sessions (plan §5.6).
         .route("/ws", get(peer_ws))
         // `/api/*` is served from the fallback, so no path parameter of this

@@ -190,19 +190,14 @@ impl Programs {
         *lock(&self.source) = Source::These(programs);
     }
 
-    /// As last looked for; none before the first look. Looks again in the
-    /// background when that is an hour ago.
-    pub async fn known(&self, state: &AppState) -> Option<Vec<Program>> {
-        match &*lock(&self.source) {
-            Source::None => return Some(Vec::new()),
-            Source::These(p) => return Some(p.clone()),
-            Source::Here => {}
-        }
-        let last = lock(&self.known).clone();
-        let old = last
+    /// Look for them in the background when that was never done, or is an
+    /// hour ago.
+    pub fn look_if_old(&self, state: &AppState) {
+        let old = lock(&self.known)
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= LOOK_EVERY);
-        if old && !self.looking.swap(true, Ordering::SeqCst) {
+        let here = matches!(&*lock(&self.source), Source::Here);
+        if here && old && !self.looking.swap(true, Ordering::SeqCst) {
             let state = state.clone();
             tokio::spawn(async move {
                 let path = std::env::var_os("PATH").unwrap_or_default();
@@ -213,7 +208,18 @@ impl Programs {
                 crate::machines::publish(&state, "resources");
             });
         }
-        let mut found = last?.1;
+    }
+
+    /// As last looked for ([`Self::look_if_old`]); none before the first
+    /// look.
+    pub async fn known(&self, state: &AppState) -> Option<Vec<Program>> {
+        match &*lock(&self.source) {
+            Source::None => return Some(Vec::new()),
+            Source::These(p) => return Some(p.clone()),
+            Source::Here => {}
+        }
+        self.look_if_old(state);
+        let (_, mut found) = lock(&self.known).clone()?;
         if let Some(docker) = found.iter_mut().find(|p| p.name == "docker") {
             docker.running = Some(engine_runs().await);
         }

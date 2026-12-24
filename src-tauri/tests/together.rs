@@ -1,0 +1,10 @@
+//! Claude, ChatGPT and the user's computers as one (docs/PLAN-TOGETHER.md):
+//! several Mother Claudes in one process, paired as people pair them
+//! (`support/two.rs`). No test starts the real Claude Code or Codex.
+
+#[path = "support/kept.rs"]
+mod kept;
+#[path = "together/resources.rs"]
+mod resources;
+#[path = "support/two.rs"]
+mod two;

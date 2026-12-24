@@ -21,24 +21,54 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use super::grants::Grant;
 use crate::chatgpt::routes::Standing;
 use crate::claude::model::{PlanUsage, PlanWindow, SessionStatus};
 use crate::orchestration::{capacity, host};
 use crate::server::auth::Authed;
+use crate::server::context::ClientContext;
+use crate::server::error::ApiResult;
 use crate::state::AppState;
 
+pub mod peers;
 pub mod programs;
 
 pub use programs::{Program, Programs};
 
-/// The dashboard's route (merged into `/api` by `machines::routes`).
+/// The capability of a computer that says what it has.
+pub const CAPABILITY: &str = "resources";
+/// Where a paired one asks it.
+pub const PEER_PATH: &str = "/peer/resources";
+
+/// The dashboard's routes (merged into `/api` by `machines::routes`).
 pub fn api_router() -> Router<AppState> {
-    Router::new().route("/host/resources", get(get_here))
+    Router::new()
+        .route("/host/resources", get(get_here))
+        .route("/machines/resources", get(get_all))
+}
+
+/// The paired computers' (merged into the peer router).
+pub fn peer_router() -> Router<AppState> {
+    Router::new().route(PEER_PATH, get(peer_get))
 }
 
 /// `GET /api/host/resources`: [`Resources`] of this computer.
 async fn get_here(Authed(_): Authed, State(state): State<AppState>) -> Json<Resources> {
     Json(here(&state).await)
+}
+
+/// `GET /api/machines/resources`: every computer's, as each said within the
+/// last twenty seconds or says now.
+async fn get_all(Authed(_): Authed, State(state): State<AppState>) -> Json<peers::Computers> {
+    Json(peers::all(&state, peers::FRESH).await)
+}
+
+/// `GET /peer/resources`: this computer's, for a paired one that may see its
+/// sessions, while Machines is on here.
+async fn peer_get(ctx: ClientContext, State(state): State<AppState>) -> ApiResult<Json<Resources>> {
+    super::serving(&state)?;
+    super::routes::granted(&state, &ctx, Grant::View)?;
+    Ok(Json(here(&state).await))
 }
 
 /// A computer as others see it. Read tolerantly: another version may say
@@ -127,6 +157,49 @@ pub struct ClaudeThere {
     /// Epoch ms of that reading.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_at: Option<i64>,
+}
+
+impl Resources {
+    /// As another computer sent it, kept to a sensible size and to what can
+    /// be shown.
+    fn tidy(mut self) -> Self {
+        let short = |s: &mut String, max: usize| {
+            *s = s.chars().filter(|c| !c.is_control()).take(max).collect();
+        };
+        let plain = |w: &mut Vec<PlanWindow>| {
+            w.truncate(12);
+            for w in w.iter_mut() {
+                short(&mut w.key, 60);
+                short(&mut w.label, 60);
+            }
+        };
+        short(&mut self.hardware.arch, 20);
+        self.room.busy = self.room.busy.map(|b| b.clamp(0.0, 100.0));
+        if let Some(programs) = &mut self.programs {
+            programs.truncate(100);
+            for p in programs {
+                short(&mut p.name, 40);
+                short(&mut p.label, 40);
+                p.version.iter_mut().for_each(|v| short(v, 40));
+            }
+        }
+        short(&mut self.chatgpt.state, 20);
+        self.chatgpt.plan.iter_mut().for_each(|p| short(p, 40));
+        plain(&mut self.chatgpt.windows);
+        self.claude.truncate(40);
+        for c in &mut self.claude {
+            short(&mut c.account, 80);
+            plain(&mut c.windows);
+        }
+        self
+    }
+
+    /// Whether the same can be done there as with `other`: what is on it and
+    /// answers, however busy it is.
+    fn can_do_the_same(&self, other: &Self) -> bool {
+        let chatgpt = |c: &ChatGptThere| (c.state.clone(), c.images, c.used_up);
+        self.programs == other.programs && chatgpt(&self.chatgpt) == chatgpt(&other.chatgpt)
+    }
 }
 
 /// The standing in the word the API uses for it.
@@ -232,6 +305,8 @@ fn arch() -> &'static str {
 #[derive(Debug, Default)]
 pub struct Inventory {
     programs: Programs,
+    /// The paired ones' last answers.
+    pub peers: peers::Peers,
 }
 
 impl Inventory {
@@ -246,8 +321,13 @@ impl Inventory {
         self.programs.use_these(programs);
     }
 
+    /// Look for the programs here in the background when that was never done,
+    /// or is an hour ago.
+    pub fn look_if_old(&self, state: &AppState) {
+        self.programs.look_if_old(state);
+    }
+
     /// The programs here, as last looked for; none before the first look.
-    /// Looks again in the background when that is an hour ago.
     pub async fn programs(&self, state: &AppState) -> Option<Vec<Program>> {
         self.programs.known(state).await
     }
@@ -274,6 +354,44 @@ mod tests {
             serde_json::from_value::<Resources>(json!({})).unwrap(),
             Resources::default()
         );
+    }
+
+    #[test]
+    fn what_another_computer_sent_is_kept_to_a_sensible_size() {
+        let window = json!({ "key": "k", "label": "five\nhours", "pct": 3.0 });
+        let r: Resources = serde_json::from_value(json!({
+            "room": { "busy": 700.0 },
+            "programs": vec![json!({ "name": "x".repeat(300), "version": "1\u{1b}[31m" }); 500],
+            "claude": [{ "account": "A".repeat(500), "windows": vec![window; 40] }],
+        }))
+        .unwrap();
+        let r = r.tidy();
+        assert_eq!(r.room.busy, Some(100.0));
+        let programs = r.programs.unwrap();
+        assert_eq!((programs.len(), programs[0].name.len()), (100, 40));
+        assert_eq!(programs[0].version.as_deref(), Some("1[31m"));
+        assert_eq!(
+            (r.claude[0].account.len(), r.claude[0].windows.len()),
+            (80, 12)
+        );
+        assert_eq!(r.claude[0].windows[0].label, "fivehours");
+    }
+
+    #[test]
+    fn a_computer_that_is_busier_can_still_do_the_same() {
+        let with = |state: &str, free| Resources {
+            chatgpt: ChatGptThere {
+                state: state.into(),
+                ..Default::default()
+            },
+            room: Room {
+                free_memory: free,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(with("ready", 1).can_do_the_same(&with("ready", 9)));
+        assert!(!with("ready", 1).can_do_the_same(&with("signedOut", 1)));
     }
 
     #[test]

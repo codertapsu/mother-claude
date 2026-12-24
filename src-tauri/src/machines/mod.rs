@@ -697,6 +697,7 @@ pub fn revoke_with(state: &AppState, machine: &str, how: Option<Value>) -> bool 
         .unwrap_or_else(|e| e.into_inner())
         .remove(machine);
     federation::forget(state, machine);
+    state.machines.resources.peers.forget(machine);
     sync::on::forget_machine(state, machine);
     work::stop_from(state, Some(machine), "This computer was unpaired.");
     // What it introduced here goes with it.
@@ -809,6 +810,10 @@ pub(crate) async fn presence_loop(state: Weak<Inner>) {
                 .map(|p| (p.id.clone(), p.key.clone()))
                 .collect()
         });
+        // The programs here, for whoever asks what this computer has.
+        if !peers.is_empty() {
+            state.machines.resources.look_if_old(&state);
+        }
         let greetings = peers
             .into_iter()
             .map(|(id, key)| greet(state.clone(), id, key));
@@ -898,6 +903,8 @@ pub async fn greet(state: AppState, machine: String, key: String) {
                 let changed = lease::accept(&state, &machine, lan, &hello.leases).await;
                 moves::on_leases_changed(&state, &changed).await;
                 moves::follow_up(&state, &machine).await;
+                // What it has, now and then.
+                resources::peers::keep(&state, &machine);
                 // A *Revoke everywhere* it has not taken yet (it was away).
                 if revocation::pending_for(&state, &machine) {
                     revocation::deliver_to(&state, &machine).await;
