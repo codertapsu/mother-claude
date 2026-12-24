@@ -4,6 +4,7 @@ import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angul
 
 import { ChatGptService } from '../../core/chatgpt.service';
 import { FolderChoiceService } from '../../core/folder-choice.service';
+import { MachinesService } from '../../core/machines.service';
 import {
   FakeBackend,
   asDesktop,
@@ -13,8 +14,9 @@ import {
 } from '../../core/mock/fake-server.testing';
 import { buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
-import { remoteSession } from '../../core/mock/remote.testing';
+import { PEER_ID, remoteSession } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
+import { machinesView, peer } from '../machines/machines.testing';
 import { ChatGptAppSheetComponent } from './chatgpt-app-sheet.component';
 import { NewSessionComponent } from './new-session.component';
 
@@ -204,6 +206,32 @@ describe('NewSessionComponent with ChatGPT', () => {
     expect((backend.bodyOf('POST /sessions') as { prompt: string }).prompt).toBe(
       'Write a post on what is new',
     );
+  });
+
+  it("asks a session's own computer for one that is in no list, by the name that computer has", async () => {
+    setUp({ assistant: 'chatgpt', about: 'old-1', on: PEER_ID });
+    TestBed.inject(MachinesService).apply(
+      machinesView({
+        enabled: true,
+        peers: [peer({ name: 'The PC upstairs', ownName: 'DESKTOP-PC' })],
+      }),
+    );
+    // Used last week: only its computer still knows it.
+    const old = remoteSession('old-1', { title: 'Shop', cwd: 'D:\\dev\\shop' });
+    backend.routes.set(`/machines/${PEER_ID}/proxy/sessions/old-1`, () => ({
+      status: 200,
+      body: old,
+    }));
+    const el = await render();
+    expect(text(el.querySelector('.about'))).toContain('About the session “Shop”');
+    write(el, 'What is new?');
+    fixture.detectChanges();
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    start(el).click();
+    await flush();
+    const { prompt } = backend.bodyOf('POST /sessions') as { prompt: string };
+    expect(prompt).toContain('“Shop” (id old-1) on the computer DESKTOP-PC');
+    expect(prompt).not.toContain('upstairs');
   });
 
   it('says what it needs while it is not ready, and starts nothing', async () => {

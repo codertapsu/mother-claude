@@ -16,6 +16,8 @@ describe('a computer by what it has', () => {
   it('reads what is asked for, and leaves names and systems alone', () => {
     expect(needsOf('any')).toEqual({ has: [] });
     expect(needsOf(' os:windows  has:Docker ')).toEqual({ os: 'windows', has: ['docker'] });
+    // By any of its names, as the server knows them.
+    expect(needsOf('has:Rust has:cargo has:nodejs')).toEqual({ has: ['cargo', 'node'] });
     for (const named of ['', undefined, 'DESKTOP-PC', 'any PC', 'os:windows']) {
       expect(needsOf(named), String(named)).toBeNull();
     }

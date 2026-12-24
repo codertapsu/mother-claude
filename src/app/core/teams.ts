@@ -158,6 +158,8 @@ export interface RoleDef {
   /** The computer it runs on: a paired computer's name or id, or
    * `os:windows` / `os:macos` / `os:linux`. Absent: the team's computer. */
   machine?: string;
+  /** It runs on the team's computer, also in a team that spreads. */
+  stays?: boolean;
   /** The folder of the template it works in (a `FolderSlot` id); absent:
    * the team's home folder. */
   folder?: string;
@@ -648,7 +650,9 @@ export interface GoalResult {
 export function resultsOf(goal: number, tasks: readonly TeamTask[]): GoalResult[] {
   const when = (t: TeamTask) => t.endedAt ?? t.updatedAt;
   const newest = new Map<string, GoalResult>();
-  const done = tasks.filter((t) => t.goalId === goal && !!t.result);
+  // (A rewrite that was given up leaves the one before it standing.)
+  const over = (t: TeamTask) => t.status === 'cancelled' || t.status === 'failed';
+  const done = tasks.filter((t) => t.goalId === goal && !!t.result && !over(t));
   for (const task of [...done].sort((a, b) => when(a) - when(b) || a.id - b.id)) {
     for (const item of deliverablesOf(task)) {
       // (Two roles may work in two folders.)
@@ -1741,6 +1745,17 @@ export interface TeamSource {
   name: string;
   projectName?: string;
   assistant?: 'chatgpt';
+}
+
+/** A question of one of these roles, or what comes back, goes from Claude to
+ * OpenAI: one of them is ChatGPT's (`chatgpt`: a role is), and not all. */
+export function sourcesCross(
+  sources: readonly TeamSource[],
+  chatgpt: boolean,
+): 'answers' | 'questions' | null {
+  if (!sources.length) return null;
+  if (chatgpt) return 'answers';
+  return sources.some((s) => s.assistant === 'chatgpt') ? 'questions' : null;
 }
 
 /** One as a person names it. */
@@ -2852,6 +2867,9 @@ export function giveTo(r: RoleDef, to: RoleRunner): RoleDef {
   if (to === 'chatgpt') {
     next.assistant = to;
     for (const k of ['permissionMode', 'worktree', 'budgetUsd', 'tools']) delete next[k];
+  } else if (!next.readOnly && !next.permissionMode) {
+    // Its own files change without a card, as when ChatGPT ran it.
+    next.permissionMode = 'acceptEdits';
   }
   return next;
 }
@@ -2871,7 +2889,9 @@ export function applyOverrides(
       ...(o.permissionMode ? { permissionMode: o.permissionMode } : {}),
       ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
       ...(o.autostart !== undefined ? { autostart: o.autostart } : {}),
-      ...(o.machine !== undefined ? { machine: o.machine.trim() || undefined } : {}),
+      ...(o.machine !== undefined
+        ? { machine: o.machine.trim() || undefined, stays: !o.machine.trim() || undefined }
+        : {}),
     };
   });
 }

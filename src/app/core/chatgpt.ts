@@ -36,6 +36,8 @@ export interface ChatGptView {
   place?: 'app' | 'command' | 'setting';
   account?: ChatGptAccount;
   usage?: PlanUsage;
+  /** The plan is used up for now (absent from an older server). */
+  usedUp?: boolean;
   /** The plan makes pictures. */
   images?: boolean;
   /** Where a conversation without a project works. */

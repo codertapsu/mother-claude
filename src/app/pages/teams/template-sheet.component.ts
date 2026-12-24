@@ -585,7 +585,7 @@ export class TemplateSheetComponent {
       this.ed.load(t, {
         readOnly: false,
         isNew: false,
-        running: { roles: new Set(t.roles.map((r) => r.id)) },
+        running: { roles: new Set(t.roles.map((r) => r.id)), spread: team.spread },
         accounts,
       });
       const role = this.role();
@@ -610,7 +610,7 @@ export class TemplateSheetComponent {
       ]);
       this.baseline = t;
       this.accountsBefore = ownAccounts(view);
-      this.ed.running.set({ roles: new Set(t.roles.map((r) => r.id)) });
+      this.ed.running.set({ roles: new Set(t.roles.map((r) => r.id)), spread: view.spread });
       this.teamChanged.emit(view);
     } catch {
       // The next save says what is wrong.
@@ -781,7 +781,10 @@ export class TemplateSheetComponent {
     this.ed.load(structuredClone(v.template), {
       readOnly: false,
       isNew: false,
-      running: { roles: new Set((this.baseline?.roles ?? []).map((r) => r.id)) },
+      running: {
+        roles: new Set((this.baseline?.roles ?? []).map((r) => r.id)),
+        spread: this.ed.running()?.spread,
+      },
       accounts: v.accounts ?? {},
     });
     this.checkedAt.set(-1);

@@ -54,6 +54,13 @@ export class ChatGptService {
     void this.load();
   }
 
+  /** Load it again, also when it was: no frame says when another computer's
+   * changed. */
+  look(): void {
+    this.started = true;
+    void this.load();
+  }
+
   /** Read the models once; a failure is asked again the next time. */
   ensureModels(): Promise<void> {
     if (this.models().length) return Promise.resolve();

@@ -163,6 +163,7 @@ import type {
   RoleDef,
   RoleRequest,
   RoleRequestAnswer,
+  RoleRunner,
   RoleStartResult,
   StartTeamBody,
   TaskDraft,
@@ -1695,6 +1696,18 @@ export class ApiService {
 
   getTeam(id: string): Promise<TeamView> {
     return this.req<TeamView>(`/teams/${enc(id)}`);
+  }
+
+  /** Who would run each role that is ChatGPT's where a computer has it, for
+   * a team started so. */
+  async teamAssistants(
+    body: Pick<StartTeamBody, 'template' | 'project' | 'folders' | 'overrides'>,
+  ): Promise<Record<string, RoleRunner>> {
+    const v = await this.post<{ assistants?: Record<string, RoleRunner> }>(
+      '/teams/assistants',
+      body,
+    );
+    return v?.assistants ?? {};
   }
 
   startTeam(body: StartTeamBody): Promise<TeamView> {

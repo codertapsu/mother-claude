@@ -22,7 +22,7 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineScopes } from '../../core/machine-scope';
 import { grantedByPeer } from '../../core/machines';
 import { MachinesService } from '../../core/machines.service';
-import { AccountView, ImageAttachment, ProjectInfo } from '../../core/models';
+import { AccountView, ImageAttachment, ProjectInfo, SessionSummary } from '../../core/models';
 import { HostOs, folderExample } from '../../core/paths';
 import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
@@ -705,17 +705,21 @@ export class NewSessionComponent {
   protected readonly prompt = signal(wordsBrought());
   /** The person took the session it is about out again. */
   protected readonly aboutNone = signal(false);
+  /** … as its computer has it: the list knows only sessions that run or did
+   * lately. */
+  private readonly aboutRead = signal<SessionSummary | null>(null);
   /** The session it is about: its id, name and folder, and its computer. */
   protected readonly about = computed(() => {
     const id = this.params.get('about') ?? '';
     const machine = this.params.get('on') ?? '';
     if (!id || this.aboutNone()) return null;
     const realtime = machine ? this.scopes.get(machine, RealtimeService) : this.realtime;
-    const s = realtime.session(id)();
+    const s = realtime.session(id)() ?? this.aboutRead();
     if (!s) return null;
     const v = this.machines.view();
     const peer = v?.peers.find((p) => p.id === machine);
-    const computer = machine ? (peer?.name ?? '') : (v?.self.name ?? '');
+    // By its own name: what it is called here, no other computer knows.
+    const computer = machine ? (peer?.ownName ?? peer?.name ?? '') : (v?.self.name ?? '');
     return { id, machine, computer, name: sessionName(s), cwd: s.cwd };
   });
   protected readonly images = signal<Attachment[]>([]);
@@ -817,11 +821,31 @@ export class NewSessionComponent {
         if (!this.projectSaid) this.cwd.set(same ? s.cwd : path);
       });
     });
-    // Whether ChatGPT is there, on whichever computer it starts.
+    // Whether ChatGPT is there, on whichever computer it starts: another
+    // one's is read again each time it is picked, and when that computer
+    // says something else of it.
+    let said = '';
     effect(() => {
       const chatGpt = this.chatGptService();
-      untracked(() => chatGpt.ensureLoaded());
+      const at = this.target()?.id ?? '';
+      const c = at ? this.chatGptPlaces.said(at) : undefined;
+      const now = `${at} ${c?.state} ${c?.usedUp}`;
+      if (at && now === said) return;
+      said = now;
+      untracked(() => (at ? chatGpt.look() : chatGpt.ensureLoaded()));
     });
+    void this.readAbout();
+  }
+
+  /** The session it is about, read from its computer. */
+  private async readAbout(): Promise<void> {
+    const id = this.params.get('about');
+    if (!id) return;
+    const machine = this.params.get('on') ?? '';
+    const api = machine ? this.scopes.api(machine) : this.api;
+    // (One that is gone, or a computer that is off: it is about nothing.)
+    const s = await api.getSession(id).catch(() => null);
+    this.aboutRead.set(s);
   }
 
   protected pickAssistant(who: 'claude' | 'chatgpt'): void {
@@ -829,9 +853,11 @@ export class NewSessionComponent {
     this.error.set('');
   }
 
-  /** The person says where it works. */
+  /** The person says where it works — and so on which computer: ChatGPT
+   * moves it no more. */
   protected pickProject(path: string): void {
     this.projectSaid = true;
+    if (this.chatGpt()) this.whereSaid = true;
     this.cwd.set(path);
   }
 

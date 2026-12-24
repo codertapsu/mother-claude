@@ -18,6 +18,16 @@ export interface Program {
   running?: boolean;
 }
 
+/** ChatGPT on a computer, as it says it stands there. */
+export interface ChatGptThere {
+  /** [`ChatGptState`]; '' from a computer that does not say. */
+  state: ChatGptState | '';
+  plan?: string;
+  images?: boolean;
+  windows?: PlanWindow[];
+  usedUp: boolean;
+}
+
 export interface Resources {
   hardware: { cpus: number; arch?: string; memory: number };
   room: {
@@ -35,14 +45,7 @@ export interface Resources {
   };
   /** Absent while they are looked for. */
   programs?: Program[];
-  chatgpt: {
-    /** [`ChatGptState`]; '' from a computer that does not say. */
-    state: ChatGptState | '';
-    plan?: string;
-    images?: boolean;
-    windows?: PlanWindow[];
-    usedUp: boolean;
-  };
+  chatgpt: ChatGptThere;
   /** Its Claude sign-ins, the Default first. */
   claude: { account: string; windows?: PlanWindow[]; readAt?: number }[];
 }

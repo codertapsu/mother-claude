@@ -15,6 +15,22 @@ export interface Needs {
 
 export const ANY_COMPUTER = 'any';
 
+/** Other names people ask for a program by, and its own in the list (the
+ * server's `programs::name_of`). */
+const ALSO: Record<string, string> = {
+  nodejs: 'node',
+  npm: 'node',
+  python3: 'python',
+  rust: 'cargo',
+  rustc: 'cargo',
+  golang: 'go',
+  jdk: 'java',
+  '.net': 'dotnet',
+  android: 'adb',
+  xcodebuild: 'xcode',
+  powershell: 'pwsh',
+};
+
 /** What a role's or a check's `machine` asks for; null when it names a
  * computer, only a system (a paired one of it), or nothing. */
 export function needsOf(spec: string | undefined): Needs | null {
@@ -23,8 +39,11 @@ export function needsOf(spec: string | undefined): Needs | null {
   const out: Needs = { has: [] };
   for (const w of words) {
     if (w.startsWith('os:')) out.os = w.slice(3).toLowerCase();
-    else if (w.startsWith('has:')) out.has.push(w.slice(4).toLowerCase());
-    else if (w !== ANY_COMPUTER) return null;
+    else if (w.startsWith('has:')) {
+      const asked = w.slice(4).toLowerCase();
+      const name = ALSO[asked] ?? asked;
+      if (!out.has.includes(name)) out.has.push(name);
+    } else if (w !== ANY_COMPUTER) return null;
   }
   return out;
 }

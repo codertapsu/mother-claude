@@ -12,7 +12,7 @@ import { RouterLink } from '@angular/router';
 import { ApiService, describeError } from '../../core/api.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { sessionLink } from '../../core/session-links';
-import { TeamSource, TeamView, byChatGpt, sourceWords } from '../../core/teams';
+import { TeamSource, TeamView, byChatGpt, sourceWords, sourcesCross } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { SessionChoiceComponent } from './session-choice.component';
 
@@ -48,11 +48,16 @@ import { SessionChoiceComponent } from './session-choice.component';
       <div class="card editor">
         <p class="small muted">
           {{
-            'Its roles ask these sessions when they need a fact, and you are not asked each time. The sessions stay as they are.'
+            'Its roles read what these sessions said and ask them when they need a fact, and you are not asked each time. The sessions stay as they are.'
               | t
           }}
-          @if (crosses()) {
-            {{ 'What they answer reaches ChatGPT too, so it goes to OpenAI.' | t }}
+          @switch (crosses()) {
+            @case ('answers') {
+              {{ 'What they answer reaches ChatGPT too, so it goes to OpenAI.' | t }}
+            }
+            @case ('questions') {
+              {{ 'What a role asks a ChatGPT conversation goes to OpenAI.' | t }}
+            }
           }
         </p>
         <mc-session-choice [(chosen)]="draft" [without]="roles()" />
@@ -92,6 +97,18 @@ import { SessionChoiceComponent } from './session-choice.component';
       .src {
         overflow-wrap: anywhere;
       }
+      .link {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--accent-text);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      .link:hover {
+        text-decoration: underline;
+      }
       .editor {
         display: flex;
         flex-direction: column;
@@ -119,7 +136,12 @@ export class TeamSourcesComponent {
   protected readonly roles = computed(() =>
     this.team().roles.flatMap((r) => (r.sessionId ? [r.sessionId] : [])),
   );
-  protected readonly crosses = computed(() => this.team().roles.some((r) => byChatGpt(r)));
+  protected readonly crosses = computed(() =>
+    sourcesCross(
+      this.draft(),
+      this.team().roles.some((r) => byChatGpt(r)),
+    ),
+  );
 
   protected link(s: TeamSource): string[] {
     return sessionLink(s.session, s.machine);

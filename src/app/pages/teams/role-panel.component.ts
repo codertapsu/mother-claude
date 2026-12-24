@@ -498,14 +498,19 @@ let nextId = 0;
             <select
               name="role-machine"
               [disabled]="!ed.editable()"
-              (change)="update({ machine: value($event) || undefined })"
+              (change)="setMachine(value($event))"
             >
-              <option value="" [selected]="!machine()">
-                {{
-                  chatgpt()
-                    ? ('The computer that has ChatGPT' | t)
-                    : ('This {computer}' | t: { computer: computer() })
-                }}
+              <option value="" [selected]="!machine() && !r.stays">
+                @if (chatgpt()) {
+                  {{ 'The computer that has ChatGPT' | t }}
+                } @else if (spreads()) {
+                  {{ 'Where there is room' | t }}
+                } @else {
+                  {{ 'This {computer}' | t: { computer: computer() } }}
+                }
+              </option>
+              <option [value]="HERE" [selected]="!machine() && !!r.stays">
+                {{ 'Always this {computer}' | t: { computer: computer() } }}
               </option>
               @for (p of ed.peers(); track p.id) {
                 <option [value]="p.name" [selected]="machine() === p.name">{{ p.name }}</option>
@@ -793,6 +798,10 @@ export class RolePanelComponent {
     return ids.map((id) => ({ id, title: this.folderTitle(id), on: on.includes(id) }));
   });
   protected readonly machine = computed(() => str(this.role()?.machine));
+  /** The choice that keeps it here, also in a team that spreads. */
+  protected readonly HERE = '\u0000here';
+  /** The running team whose role it is spreads its workers. */
+  protected readonly spreads = computed(() => !!this.ed.running()?.spread);
   protected readonly unknownMachine = computed(() => {
     const m = this.machine();
     const offered = OSES.includes(m) || this.open().some((o) => o.spec === m);
@@ -807,6 +816,11 @@ export class RolePanelComponent {
       untracked(() => this.own.ensureLoaded());
       if (this.own.view()?.enabled) untracked(() => void this.own.ensureModels());
     });
+  }
+
+  protected setMachine(to: string): void {
+    const here = to === this.HERE;
+    this.update({ machine: here ? undefined : to || undefined, stays: here || undefined });
   }
 
   protected give(to: string): void {

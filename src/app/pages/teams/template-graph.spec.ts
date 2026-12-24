@@ -292,12 +292,14 @@ describe('template graph', () => {
         paths: ['copy/**'],
         assistant: 'chatgpt',
       });
-      // Its model is ChatGPT's: Claude does not take it over.
+      // Its model is ChatGPT's: Claude does not take it over. Its own files
+      // change without a card, as they did when ChatGPT ran it.
       const gpt = updateRole(theirs, 'writer', { model: 'gpt-6.3-astra', effort: 'ultra' });
       expect(giveRole(gpt, 'writer', 'claude').roles[1]).toEqual({
         id: 'writer',
         title: 'Writer',
         paths: ['copy/**'],
+        permissionMode: 'acceptEdits',
       });
       expect(giveRole(gpt, 'writer', 'chatgpt').roles[1]).toBe(gpt.roles[1]);
       expect(giveRole(t, 'nobody', 'chatgpt')).toBe(t);
@@ -318,6 +320,7 @@ describe('template graph', () => {
         id: 'writer',
         title: 'Writer',
         prefers: 'chatgpt',
+        permissionMode: 'acceptEdits',
       });
     });
 

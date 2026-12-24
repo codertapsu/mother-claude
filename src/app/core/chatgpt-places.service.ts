@@ -6,6 +6,7 @@ import { computerNoun, tr } from './i18n/i18n';
 import { grantedByPeer } from './machines';
 import { MachinesService } from './machines.service';
 import { PlanWindow } from './models';
+import { ChatGptThere } from './resources';
 import { ResourcesService } from './resources.service';
 
 /** A computer whose ChatGPT can be used from here. */
@@ -18,7 +19,12 @@ export interface ChatGptPlace {
   windows: PlanWindow[];
   /** The plan is used up for now. */
   usedUp: boolean;
+  /** Roles of a team started here may run there. */
+  runsRoles: boolean;
 }
+
+/** What a computer lists that runs ChatGPT's roles for others. */
+const RUNS_ROLES = 'teamChatGpt';
 
 /**
  * Where ChatGPT can be used from this dashboard (docs/CHATGPT.md "From your
@@ -38,10 +44,12 @@ export class ChatGptPlacesService {
     const v = this.machines.view();
     if (!v?.enabled) return [];
     const places = v.peers.flatMap((p) => {
-      const c = this.resources.of(p.id)?.has?.chatgpt;
+      const c = this.said(p.id);
       if (!p.online || grantedByPeer(p, 'control') === false || c?.state !== 'ready') return [];
       const { plan, windows = [], usedUp } = c;
-      return [{ machine: p.id, name: p.name, plan: chatGptPlan(plan), windows, usedUp }];
+      const runsRoles = grantedByPeer(p, 'run') !== false && !!p.capabilities?.includes(RUNS_ROLES);
+      const its = { plan: chatGptPlan(plan), windows, usedUp, runsRoles };
+      return [{ machine: p.id, name: p.name, ...its }];
     });
     return places.sort((a, b) => +a.usedUp - +b.usedUp || fill(a) - fill(b));
   });
@@ -50,21 +58,25 @@ export class ChatGptPlacesService {
   readonly here = computed<ChatGptPlace | null>(() => {
     if (!this.own.ready()) return null;
     const v = this.own.view();
-    const usedUp = !!this.resources.of()?.has?.chatgpt.usedUp;
+    const usedUp = !!v?.usedUp;
     const windows = v?.usage?.windows ?? [];
     const plan = chatGptPlan(v?.account?.plan);
     const name = tr('this {computer}', { computer: computerNoun() });
-    return { machine: '', name, plan, windows, usedUp };
+    return { machine: '', name, plan, windows, usedUp, runsRoles: true };
   });
 
   /** Where a conversation starts unless another computer is chosen: here,
    * else — also when this one's plan is used up — where it can. */
-  readonly best = computed<ChatGptPlace | null>(() => {
-    const here = this.here();
-    if (here && !here.usedUp) return here;
-    const there = this.elsewhere()[0];
-    return there && !there.usedUp ? there : (here ?? there ?? null);
-  });
+  readonly best = computed<ChatGptPlace | null>(() => pick(this.here(), this.elsewhere()));
+
+  /** Where a role of a team goes that ChatGPT runs: on `machine`, when it
+   * works on that computer, else as {@link best} says of the ones that run
+   * roles. */
+  forRole(machine?: string): ChatGptPlace | null {
+    const there = this.elsewhere().filter((p) => p.runsRoles);
+    if (machine) return there.find((p) => p.machine === machine) ?? null;
+    return pick(this.here(), there);
+  }
 
   /** There is a ChatGPT to use or to finish setting up: turned on here, or
    * ready on another computer. */
@@ -82,11 +94,24 @@ export class ChatGptPlacesService {
     });
   }
 
+  /** What a paired computer says of its ChatGPT: nothing while it says
+   * nothing (what it said before may be long over). */
+  said(machine: string): ChatGptThere | undefined {
+    const r = this.resources.of(machine);
+    return r?.silent ? undefined : r?.has?.chatgpt;
+  }
+
   /** Ask once, and follow what changes from then on. */
   follow(): void {
     this.followed.set(true);
     this.own.ensureLoaded();
   }
+}
+
+function pick(here: ChatGptPlace | null, others: readonly ChatGptPlace[]): ChatGptPlace | null {
+  if (here && !here.usedUp) return here;
+  const there = others[0];
+  return there && !there.usedUp ? there : (here ?? there ?? null);
 }
 
 function fill(p: ChatGptPlace): number {

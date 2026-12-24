@@ -83,6 +83,18 @@ const OPEN_FIRST = 6;
       .name {
         overflow-wrap: anywhere;
       }
+      .link {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--accent-text);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      .link:hover {
+        text-decoration: underline;
+      }
     `,
   ],
 })

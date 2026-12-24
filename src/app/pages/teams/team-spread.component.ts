@@ -50,6 +50,18 @@ import { TeamView } from '../../core/teams';
         align-items: baseline;
         gap: 0.2rem 0.5rem;
       }
+      .link {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--accent-text);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      .link:hover {
+        text-decoration: underline;
+      }
     `,
   ],
 })

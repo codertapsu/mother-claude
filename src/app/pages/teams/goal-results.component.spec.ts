@@ -194,6 +194,15 @@ describe("a goal's results", () => {
     ]);
   });
 
+  it('leaves what was accepted standing when a rewrite of it was given up', () => {
+    const files = ['posts/one.txt'];
+    const accepted = task(7, 'writer', files, { status: 'done' });
+    for (const status of ['cancelled', 'failed'] as const) {
+      const all = resultsOf(1, [accepted, task(8, 'writer', files, { status })]);
+      expect(all.map((r) => r.task.id)).toEqual([7]);
+    }
+  });
+
   it("reads a picture's bytes from what the server sends", () => {
     const blob = pictureBlob(PNG, 'image/png');
     expect([blob.size, blob.type]).toEqual([8, 'image/png']);

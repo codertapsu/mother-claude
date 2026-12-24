@@ -2,10 +2,13 @@ import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { MachinesService } from '../../core/machines.service';
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { PEER2_ID, PEER_ID, pairedMachines } from '../../core/mock/remote.testing';
+import { ResourcesService } from '../../core/resources.service';
 import { machinesView, peer } from '../machines/machines.testing';
 import { NewSessionComponent } from './new-session.component';
 
@@ -188,6 +191,79 @@ describe('NewSessionComponent on another computer', () => {
     await settle();
     expect(text(el.querySelector('.where.on:not(.who)'))).toBe('This computer');
     expect(text(el.querySelector('.project.on .ppath'))).toContain('Mother Claude');
+  });
+
+  /** What DESKTOP-PC says of its ChatGPT from now on. */
+  const saysNow = async (state: string, more: object = {}) => {
+    backend.routes.set(`${PROXY}/chatgpt`, () => ({
+      status: 200,
+      body: { enabled: true, state, minVersion: '0.180.0', refreshing: false },
+    }));
+    const chatgpt = { state, plan: 'plus', usedUp: false };
+    backend.routes.set('/machines/resources', () => ({
+      status: 200,
+      body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt }, ...more }] },
+    }));
+    await TestBed.inject(ResourcesService).load();
+    await settle();
+    await settle();
+  };
+
+  it('asks the other computer again when it says something else of its ChatGPT', async () => {
+    chatGptThere('missing');
+    const el = await render();
+    who(el)[1].click();
+    await settle();
+    await settle();
+    write(el, 'Write a post');
+    expect(startButton(el).disabled).toBe(false);
+    await saysNow('signedOut');
+    // It was sent there: with none that is ready any more, it stays there
+    // and says so.
+    expect(startButton(el).disabled).toBe(true);
+    // Picked by hand, it is asked each time.
+    const asked = () => backend.calls.filter((c) => c === `GET ${PROXY}/chatgpt`).length;
+    const at = (name: string) => wheres(el).find((w) => text(w) === name)!;
+    at('This computer').click();
+    await settle();
+    const before = asked();
+    at('DESKTOP-PC').click();
+    await settle();
+    expect(asked()).toBe(before + 1);
+  });
+
+  it('stays where the person chose a project, whoever has more of the plan left', async () => {
+    chatGptThere('missing');
+    const el = await render();
+    who(el)[1].click();
+    await settle();
+    await settle();
+    [...el.querySelectorAll<HTMLButtonElement>('.project')]
+      .find((p) => text(p).includes('mother-claude'))!
+      .click();
+    await settle();
+    // Its own is ready now, and comes first otherwise.
+    const own = TestBed.inject(ChatGptService);
+    own.view.set({ enabled: true, state: 'ready', minVersion: '0.180.0', refreshing: false });
+    await settle();
+    expect(text(el.querySelector('.where.on:not(.who)'))).toBe('DESKTOP-PC');
+    expect(text(el.querySelector('.project.on .pname'))).toBe('mother-claude');
+  });
+
+  it('goes by the plan as it is now, and by nothing of a computer that is silent', async () => {
+    chatGptThere('ready');
+    const el = await render();
+    const places = TestBed.inject(ChatGptPlacesService);
+    who(el)[1].click();
+    await settle();
+    expect(places.best()?.machine).toBe('');
+    const own = TestBed.inject(ChatGptService);
+    own.view.update((v) => ({ ...v!, usedUp: true }));
+    await settle();
+    expect(places.best()?.machine).toBe(PEER_ID);
+    await saysNow('ready', { silent: 'offThere' });
+    expect(places.elsewhere()).toEqual([]);
+    expect(places.best()?.machine).toBe('');
   });
 
   it('says what the other computer refused', async () => {

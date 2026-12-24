@@ -61,6 +61,9 @@ export function normalizePin(p: string | null | undefined): string | null {
 export interface PeerMachine {
   id: string;
   name: string;
+  /** The name it gave itself, whatever it is called here (absent from an
+   * older server). */
+  ownName?: string;
   os: MachineOs | string;
   osVersion: string | null;
   versions: MachineVersions | null;

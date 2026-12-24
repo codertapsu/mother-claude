@@ -35,7 +35,7 @@ export function peer(over: Partial<PeerMachine> = {}): PeerMachine {
     rttMs: 6.1,
     grants: defaultGrants(),
     theirGrants: null,
-    capabilities: ['hello', 'setup', 'settings'],
+    capabilities: ['hello', 'setup', 'settings', 'chatgptShared', 'teamChatGpt', 'workRepo'],
     relay: { mode: 'public', url: null },
     problem: null,
     ...over,

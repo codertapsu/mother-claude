@@ -74,6 +74,18 @@ import { formatUsd } from '../../shared/util';
       .runs li.bad .what {
         color: var(--warn, inherit);
       }
+      .link {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--accent-text);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      .link:hover {
+        text-decoration: underline;
+      }
       .cost {
         font-variant-numeric: tabular-nums;
       }

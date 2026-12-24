@@ -12,11 +12,13 @@ import {
 } from '../../core/mock/fake-server.testing';
 import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
+import { MachinesService } from '../../core/machines.service';
 import { TeamView, TemplateEntry } from '../../core/teams';
 import { pairedMachines, remoteSession } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
 import { RemoteSessionsService } from '../../core/remote-sessions.service';
 import { ViewportService } from '../../core/viewport.service';
+import { PEER2_ID } from '../../core/mock/remote.testing';
 import { PEER_ID, machinesView, peer } from '../machines/machines.testing';
 import { StartTeamSheetComponent } from './start-team-sheet.component';
 
@@ -697,6 +699,25 @@ describe('StartTeamSheetComponent', () => {
       expect(field('spread').checked).toBe(false);
     });
 
+    it('says where a role goes then, and keeps one here that is told to stay', async () => {
+      asDesktop();
+      await render([crew]);
+      await choose('project', 'shop');
+      const first = () =>
+        text(
+          (el().querySelector('select[name="machine-builder"]') as HTMLSelectElement).options[0],
+        );
+      expect(first()).toBe('This computer');
+      field('spread').click();
+      await settle();
+      expect(first()).toBe('Where there is room');
+      await choose('machine-builder', 'This computer');
+      expect(says()).toBe('');
+      const sent = await start();
+      expect(sent.overrides).toEqual({ builder: { machine: '' } });
+      expect(sent.spread).toBe(true);
+    });
+
     it('follows what was set for new teams, and says it when a team stays here', async () => {
       asDesktop();
       spreadTeams = true;
@@ -744,6 +765,51 @@ describe('StartTeamSheetComponent', () => {
       expect(field('spread')).toBeNull();
       await choose('project', 'shop');
       expect('spread' in (await start())).toBe(false);
+    });
+  });
+
+  it('finds a session nobody used lately, and says what naming one allows', async () => {
+    asDesktop();
+    const used = (id: string, over: object) => remoteSession(id, { lastActivityAt: 5, ...over });
+    const list = [{ id: PEER_ID, name: 'DESKTOP-PC', online: true, sessions: [] }];
+    Object.defineProperty(TestBed.inject(RemoteSessionsService), 'list', { value: signal(list) });
+    const page = (sessions: object[]) => () => ({ status: 200, body: { sessions } });
+    backend.routes.set('/sessions', page([used('old-here', { title: 'Zebra launch' })]));
+    backend.routes.set(
+      `${PROXY}/sessions`,
+      page([
+        used('old-there', {
+          title: 'Zebra names',
+          assistant: 'chatgpt',
+          permissionMode: 'bypassPermissions',
+        }),
+      ]),
+    );
+    await render([plain]);
+    await choose('project', 'shop');
+    await type('input[name="find-session"]', 'zebra');
+    expect(text(el().querySelector('.found'))).toBe('Searching…');
+    await vi.waitFor(async () => {
+      await settle();
+      expect(text(el().querySelector('.found'))).not.toBe('Searching…');
+    }, 5000);
+    const all = backend.urls.filter((u) => u.includes('scope=all') && u.includes('q=zebra'));
+    expect(all.length).toBe(2);
+    const offered = () => [...el().querySelectorAll('.found .pick')].map((b) => text(b));
+    expect(offered().map((o) => o.split(' mc')[0])).toEqual(['Zebra launch', 'Zebra names']);
+    const asks = () => text(el().querySelector('details.asks'));
+    expect(asks()).not.toContain('OpenAI');
+    [...el().querySelectorAll<HTMLButtonElement>('.found .pick')][1].click();
+    await settle();
+    // An all-Claude team: what it asks there leaves for OpenAI all the same.
+    expect(asks()).toContain('What a role asks a ChatGPT conversation goes to OpenAI.');
+    expect(text(el().querySelector('[data-role="unprompted"]'))).toContain(
+      '“Zebra names” runs without permission prompts',
+    );
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toMatchObject({
+      sources: [{ session: 'old-there', machine: PEER_ID }],
     });
   });
 
@@ -891,6 +957,70 @@ describe('StartTeamSheetComponent', () => {
       expect(says()).toBe('');
       expect(field('model-writer').placeholder).toBe('sonnet');
       expect(await sent()).toEqual({ writer: { assistant: 'claude' } });
+    });
+
+    it('goes by the server where a project cannot go to the computer that has it', async () => {
+      asDesktop();
+      there('ready');
+      let who = 'claude';
+      backend.routes.set('/teams/assistants', () => ({
+        status: 200,
+        body: { assistants: { writer: who } },
+      }));
+      const writer = { ...posts.roles[1], prefers: 'chatgpt' };
+      await render([{ ...posts, roles: [posts.roles[0], writer] }]);
+      await choose('project', 'shop');
+      const asked = async () => {
+        await new Promise((r) => setTimeout(r, 330));
+        await settle();
+      };
+      await asked();
+      expect(backend.bodyOf('POST /teams/assistants')).toMatchObject({
+        template: 'posts',
+        project: '/Users/me/dev/shop',
+      });
+      expect(says()).toBe('');
+      // Another folder, another answer.
+      who = 'chatgpt';
+      await type('input[name="projectPath"]', '/Users/me/dev/other');
+      await asked();
+      expect(says()).toContain('ChatGPT runs Writer.');
+    });
+
+    it('says whose plan each role uses', async () => {
+      asDesktop();
+      there('ready');
+      backend.routes.set('/machines', () => ({
+        status: 200,
+        body: machinesView({
+          enabled: true,
+          peers: [peer(), peer({ id: PEER2_ID, name: 'BUILD-BOX', os: 'linux' })],
+        }),
+      }));
+      TestBed.inject(MachinesService).apply(
+        machinesView({
+          enabled: true,
+          peers: [peer(), peer({ id: PEER2_ID, name: 'BUILD-BOX', os: 'linux' })],
+        }),
+      );
+      const has = (plan: string) => ({ chatgpt: { state: 'ready', plan, usedUp: false } });
+      backend.routes.set('/machines/resources', () => ({
+        status: 200,
+        body: {
+          here: {},
+          machines: [
+            { machine: PEER_ID, has: has('plus') },
+            { machine: PEER2_ID, has: has('pro') },
+          ],
+        },
+      }));
+      const two = [...byChatGpt.roles, { id: 'editor', title: 'Editor', assistant: 'chatgpt' }];
+      await render([{ ...byChatGpt, roles: two }]);
+      await choose('project', 'shop');
+      expect(says()).toContain('They use the ChatGPT plan of DESKTOP-PC (Plus).');
+      await choose('machine-editor', 'BUILD-BOX');
+      expect(says()).toContain('Artist: They use the ChatGPT plan of DESKTOP-PC (Plus).');
+      expect(says()).toContain('Editor: They use the ChatGPT plan of BUILD-BOX (Pro).');
     });
 
     it('leaves a role that prefers it to Claude where no computer has it', async () => {

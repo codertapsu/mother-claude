@@ -50,6 +50,15 @@ import { ResourcesService } from '../../core/resources.service';
   `,
   styles: [
     `
+      ul.list {
+        margin: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        list-style: none;
+      }
+      .entry {
+        padding: 0.65rem 0;
+      }
       .row {
         display: flex;
         flex-wrap: wrap;

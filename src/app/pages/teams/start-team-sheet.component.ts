@@ -16,7 +16,7 @@ import { AccountsService } from '../../core/accounts.service';
 import { ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { effortsFor } from '../../core/chatgpt';
-import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
+import { ChatGptPlace, ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
 import { needsOf, openChoices } from '../../core/computers';
 import { FolderPickerService } from '../../core/folder-picker.service';
@@ -53,6 +53,7 @@ import {
   needsDangerous,
   projectNameProblem,
   runsGateUnasked,
+  sourcesCross,
   templateGroups,
 } from '../../core/teams';
 import {
@@ -82,6 +83,9 @@ export interface StartPreset {
 /** Whether each template's last team was to spread its workers, by the
  * template's id. */
 const SPREAD_KEY = 'mc.teams.spread';
+
+/** Typing pauses this long before the server is asked who runs the roles. */
+const ASK_AFTER_MS = 300;
 
 function spreadBefore(): Record<string, boolean> {
   try {
@@ -402,11 +406,16 @@ function spreadBefore(): Record<string, boolean> {
           <div class="stack">
             <span class="field-hint">
               {{
-                'One that knows the product or the project, for example. Its roles ask it when they need a fact, and you are not asked each time. The session stays as it is.'
+                'One that knows the product or the project, for example. Its roles read what it said and ask it when they need a fact, and you are not asked each time. The session stays as it is.'
                   | t
               }}
-              @if (theirs() && sources().length) {
-                {{ 'What they answer reaches ChatGPT too, so it goes to OpenAI.' | t }}
+              @switch (crosses()) {
+                @case ('answers') {
+                  {{ 'What they answer reaches ChatGPT too, so it goes to OpenAI.' | t }}
+                }
+                @case ('questions') {
+                  {{ 'What a role asks a ChatGPT conversation goes to OpenAI.' | t }}
+                }
               }
             </span>
             <mc-session-choice [(chosen)]="sources" />
@@ -593,7 +602,7 @@ function spreadBefore(): Record<string, boolean> {
                         (ngModelChange)="setMachine(r.id, $event)"
                       >
                         <option value="">{{ templateMachine(offered(r)) }}</option>
-                        @if (offered(r).machine) {
+                        @if (offered(r).machine || chatGpts(r) || goesAnywhere(r)) {
                           <option [value]="HERE">
                             {{ 'This {computer}' | t: { computer: computer() } }}
                           </option>
@@ -1049,10 +1058,13 @@ export class StartTeamSheetComponent {
    * ChatGPT is its as the person said, else where a computer has it. */
   private readonly settled = computed(() =>
     (this.template()?.roles ?? []).map((r) => {
-      const said = this.overrides()[r.id]?.assistant;
-      return settleRole(r, said ? said === 'chatgpt' : !!this.places.best());
+      const said = this.overrides()[r.id]?.assistant ?? this.who()[r.id];
+      return settleRole(r, said ? said === 'chatgpt' : !!this.places.forRole());
     }),
   );
+  /** Who the server says would run each role that prefers ChatGPT, where
+   * its team works; none until it said so. */
+  private readonly who = signal<Record<string, RoleRunner>>({});
   /** … as the choices made here have them. */
   protected readonly effective = computed(() => applyOverrides(this.settled(), this.overrides()));
   /** The ones Claude runs: they have an account. */
@@ -1064,18 +1076,23 @@ export class StartTeamSheetComponent {
       .map((r) => r.title)
       .join(', '),
   );
-  /** Whose ChatGPT plan that uses, or that there is none to use. */
+  /** What of the sessions it may ask goes to OpenAI. */
+  protected readonly crosses = computed(() => sourcesCross(this.sources(), !!this.theirs()));
+  /** Whose ChatGPT plan that uses, or that there is none to use: a sentence
+   * for each computer they go to. */
   protected readonly planWords = computed(() => {
-    const p = this.places.best();
-    if (!p) {
-      return tr(
-        'No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.',
-      );
+    const roles = this.effective().filter(byChatGpt);
+    const at = new Map<string, { place: ChatGptPlace | null; roles: string[] }>();
+    for (const r of roles) {
+      const place = this.places.forRole(this.computerOf(r));
+      const key = place ? place.machine : 'none';
+      const one = at.get(key) ?? { place, roles: [] };
+      one.roles.push(r.title);
+      at.set(key, one);
     }
-    if (p.usedUp) return tr('Its plan is used up for now: they wait until there is room again.');
-    return p.plan
-      ? tr('They use the ChatGPT plan of {computer} ({plan}).', { computer: p.name, plan: p.plan })
-      : tr('They use the ChatGPT plan of {computer}.', { computer: p.name });
+    const all = [...at.values()];
+    if (all.length === 1) return this.planOf(all[0].place);
+    return all.map((x) => `${x.roles.join(', ')}: ${this.planOf(x.place)}`).join(' ');
   });
   /** A role has an account of its own. */
   protected readonly ownAccounts = computed(() =>
@@ -1117,8 +1134,7 @@ export class StartTeamSheetComponent {
   /** Some role may go to a computer that is chosen as it starts. */
   protected readonly roomy = computed(() => {
     const workers = this.effective().filter((r) => !r.lead && !byChatGpt(r));
-    const free = this.spread() && this.others();
-    return workers.some((r) => !!needsOf(r.machine) || (free && !r.machine?.trim()));
+    return workers.some((r) => !!needsOf(r.machine) || this.goesAnywhere(r));
   });
   protected readonly dangerous = computed(() => needsDangerous(this.effective()));
   /** Mother Claude runs its gate unasked: the start confirms the command,
@@ -1145,6 +1161,7 @@ export class StartTeamSheetComponent {
         name: c.title?.trim() || c.id,
         cmd: c.cmd.trim(),
         spec: machineWords(c.machine),
+        open: !!needsOf(c.machine),
         choices,
         picked: this.checkMachines()[c.id] ?? only,
       };
@@ -1153,7 +1170,8 @@ export class StartTeamSheetComponent {
   protected readonly canStart = computed(
     () =>
       !this.busy() &&
-      this.checkRows().every((c) => !!c.picked) &&
+      // (What none is known to have now, the server looks for again.)
+      this.checkRows().every((c) => !!c.picked || (c.open && !c.choices.length)) &&
       (this.linked()?.ready() ?? true) &&
       (this.inCopy() || !!this.project().trim()) &&
       !!this.template() &&
@@ -1180,6 +1198,35 @@ export class StartTeamSheetComponent {
       this.templateKey();
       untracked(() => this.asks.clear());
     });
+    // Who runs the roles that prefer ChatGPT, asked again as what it hangs
+    // on changes: the project, the folders, their computers, a ChatGPT.
+    effect((done) => {
+      const t = this.template();
+      if (!this.open() || !t?.roles.some(prefersChatGpt)) return;
+      this.places.here();
+      this.places.elsewhere();
+      const machines = Object.entries(this.overrides())
+        .filter(([, o]) => o.machine !== undefined)
+        .map(([role, { machine }]) => [role, { machine }] as const);
+      const ask = {
+        template: t.id,
+        project: this.project().trim(),
+        folders: this.folders(),
+        overrides: Object.fromEntries(machines),
+      };
+      const timer = setTimeout(() => {
+        this.api.teamAssistants(ask).then(
+          (who) => this.who.set(who),
+          // An older server: what is known here says it.
+          () => this.who.set({}),
+        );
+      }, ASK_AFTER_MS);
+      done(() => clearTimeout(timer));
+    });
+    // What each computer has, kept up to date while the sheet shows it.
+    effect((done) => {
+      if (this.open()) done(this.resources.watch());
+    });
     effect(() => {
       if (!this.open()) return;
       this.error.set('');
@@ -1188,7 +1235,6 @@ export class StartTeamSheetComponent {
       void this.loadLeaders();
       untracked(() => {
         this.places.follow();
-        this.resources.follow();
         void this.loadSpread();
       });
       // The per-role accounts need the list: with only the Default nothing
@@ -1385,9 +1431,38 @@ export class StartTeamSheetComponent {
   protected templateMachine(r: RoleDef): string {
     const words = machineWords(r.machine);
     if (words) return tr('{computer} (template)', { computer: words });
-    return byChatGpt(r)
-      ? tr('The computer that has ChatGPT')
+    if (byChatGpt(r)) return tr('The computer that has ChatGPT');
+    return this.goesAnywhere(r)
+      ? tr('Where there is room')
       : tr('This {computer}', { computer: computerNoun() });
+  }
+
+  /** The team spreads, and this role goes where there is room. */
+  protected goesAnywhere(r: RoleDef): boolean {
+    const open = !r.lead && !r.stays && !r.machine?.trim() && !byChatGpt(r);
+    return open && this.spread() && this.others();
+  }
+
+  /** The paired computer a role works on, when its folder or the choice made
+   * for it says so (its id). */
+  private computerOf(r: RoleDef): string | undefined {
+    const folder = r.folder ? this.folders()[r.folder]?.machine : undefined;
+    const named = folder || r.machine?.trim();
+    if (!named) return undefined;
+    const is = (p: PeerMachine) => p.id === named || p.name === named || `os:${p.os}` === named;
+    return this.peers().find(is)?.id ?? (needsOf(named) ? undefined : named);
+  }
+
+  private planOf(p: ChatGptPlace | null): string {
+    if (!p) {
+      return tr(
+        'No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.',
+      );
+    }
+    if (p.usedUp) return tr('Its plan is used up for now: they wait until there is room again.');
+    return p.plan
+      ? tr('They use the ChatGPT plan of {computer} ({plan}).', { computer: p.name, plan: p.plan })
+      : tr('They use the ChatGPT plan of {computer}.', { computer: p.name });
   }
 
   protected effortsOf(r: RoleDef): readonly string[] {

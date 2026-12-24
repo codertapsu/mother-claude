@@ -1,8 +1,19 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, model } from '@angular/core';
-import { signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  signal,
+  untracked,
+} from '@angular/core';
 
+import { ApiService } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { MachineScopes } from '../../core/machine-scope';
 import { SessionSummary } from '../../core/models';
 import { RealtimeService } from '../../core/realtime.service';
 import { RemoteSessionsService } from '../../core/remote-sessions.service';
@@ -12,13 +23,18 @@ import { sessionName } from '../../shared/util';
 
 /** How many sessions are offered at once. */
 const OFFERED = 6;
+/** Typing pauses this long before every session is searched. */
+const SEARCH_AFTER_MS = 300;
+/** Of each computer's, at most. */
+const SEARCHED = 20;
 
 const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
 
 /**
  * The sessions a team may ask (docs/TEAMS.md "Sessions a team may ask"):
  * the ones chosen, each to take out again, and a search over the sessions
- * of this computer and the paired ones, the last used first.
+ * of this computer and the paired ones, the last used first. What was used
+ * lately is there at once; a name typed finds every other one too.
  */
 @Component({
   selector: 'mc-session-choice',
@@ -43,6 +59,14 @@ const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
           <mc-icon name="x" [size]="13" />
         </button>
       </div>
+      @if (unprompted(s)) {
+        <p class="small warn-line" data-role="unprompted">
+          {{
+            '“{name}” runs without permission prompts: it does what a role asks of it without asking you.'
+              | t: { name: s.name }
+          }}
+        </p>
+      }
     }
     @if (chosen().length < max) {
       <input
@@ -64,7 +88,9 @@ const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
             </button>
           </li>
         } @empty {
-          <li class="muted small">{{ 'No session matches.' | t }}</li>
+          <li class="muted small">
+            {{ (searching() ? 'Searching…' : 'No session matches.') | t }}
+          </li>
         }
       </ul>
     }
@@ -121,12 +147,17 @@ const words = (s: string) => s.toLowerCase().split(/\s+/).filter(Boolean);
       .name {
         overflow-wrap: anywhere;
       }
+      p {
+        margin: 0;
+      }
     `,
   ],
 })
 export class SessionChoiceComponent {
+  private readonly api = inject(ApiService);
   private readonly realtime = inject(RealtimeService);
   private readonly remote = inject(RemoteSessionsService);
+  private readonly scopes = inject(MachineScopes);
 
   /** The sessions chosen. */
   readonly chosen = model<TeamSource[]>([]);
@@ -137,9 +168,24 @@ export class SessionChoiceComponent {
   protected readonly query = signal('');
   protected readonly about = sourceWords;
 
+  /** Sessions the search found that nobody used lately. */
+  private readonly older = signal<readonly SessionSummary[]>([]);
+  /** The ones chosen from it, which stay known when the search is over. */
+  private readonly picked = signal<readonly SessionSummary[]>([]);
+  protected readonly searching = signal(false);
+
+  /** Every session known here, each once. */
+  private readonly known = computed(() => {
+    const all = new Map<string, SessionSummary>();
+    const found = [...this.picked(), ...this.older()];
+    for (const s of [...found, ...this.realtime.sessions(), ...this.remote.sessions()]) {
+      all.set(`${s.machine ?? ''}|${s.id}`, s);
+    }
+    return all;
+  });
   private readonly all = computed<TeamSource[]>(() => {
     const last = (s: SessionSummary) => s.lastActivityAt ?? s.startedAt ?? 0;
-    return [...this.realtime.sessions(), ...this.remote.sessions()]
+    return [...this.known().values()]
       .sort((a, b) => last(b) - last(a))
       .map((s) => this.sourceOf(s));
   });
@@ -155,6 +201,44 @@ export class SessionChoiceComponent {
       .filter((s) => !has.has(this.key(s)) && !never.has(s.session) && matches(s))
       .slice(0, OFFERED);
   });
+
+  constructor() {
+    effect((done) => {
+      const q = this.query().trim();
+      untracked(() => {
+        this.searching.set(!!q);
+        if (!q) this.older.set([]);
+      });
+      if (!q) return;
+      const timer = setTimeout(() => void this.search(q), SEARCH_AFTER_MS);
+      done(() => clearTimeout(timer));
+    });
+  }
+
+  /** Every session `q` names, here and on the computers that are on. */
+  private async search(q: string): Promise<void> {
+    const from = async (api: ApiService, machine?: string) => {
+      const page = await api
+        .listSessions({ scope: 'all', q, limit: SEARCHED })
+        .catch(() => undefined);
+      const found = page?.sessions ?? [];
+      return machine ? found.map((s) => ({ ...s, machine })) : found;
+    };
+    const there = this.remote.list().filter((m) => m.online);
+    const found = await Promise.all([
+      from(this.api),
+      ...there.map((m) => from(this.scopes.api(m.id), m.id)),
+    ]);
+    // (Something else was typed meanwhile.)
+    if (this.query().trim() !== q) return;
+    this.older.set(found.flat());
+    this.searching.set(false);
+  }
+
+  /** It asks nobody before it acts, as far as is known here. */
+  protected unprompted(s: TeamSource): boolean {
+    return this.known().get(this.key(s))?.permissionMode === 'bypassPermissions';
+  }
 
   private sourceOf(s: SessionSummary): TeamSource {
     const on = this.remote.tagOf(s);
@@ -172,6 +256,8 @@ export class SessionChoiceComponent {
   }
 
   protected add(s: TeamSource): void {
+    const known = this.known().get(this.key(s));
+    if (known) this.picked.update((l) => [...l, known]);
     this.chosen.update((l) => [...l, s]);
     this.query.set('');
   }

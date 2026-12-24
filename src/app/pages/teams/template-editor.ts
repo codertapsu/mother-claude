@@ -58,6 +58,8 @@ const EMPTY: TeamTemplate = { id: '', name: '', roles: [] };
 export interface RunningTeam {
   /** The roles the team has now. */
   roles: ReadonlySet<string>;
+  /** Its workers go where there is room. */
+  spread?: boolean;
 }
 
 /**
