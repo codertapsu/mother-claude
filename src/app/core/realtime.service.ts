@@ -279,6 +279,7 @@ export class RealtimeService {
   private api = inject(ApiService);
   private zone = inject(NgZone);
   private clock = inject(NowService);
+  private destroyRef = inject(DestroyRef);
 
   private readonly connectionS = signal<ConnectionState>('idle');
   readonly connection = this.connectionS.asReadonly();
@@ -1377,22 +1378,38 @@ export class RealtimeService {
   private bindGlobalListeners(): void {
     if (this.listenersBound) return;
     this.listenersBound = true;
-    document.addEventListener('visibilitychange', () => this.onVisibility());
-    window.addEventListener('online', () => {
-      this.attempt = 0;
-      if (!this.socket) this.connect();
-      else this.probe();
-      this.refetchS.next('online');
+    // (The app's one lives as long as the page; a test's ends with it.)
+    const gone = new AbortController();
+    const until = { signal: gone.signal };
+    this.destroyRef.onDestroy(() => {
+      gone.abort();
+      clearInterval(this.watchdog);
+      this.stop();
     });
-    window.addEventListener('offline', () => {
-      if (this.started && this.connectionS() !== 'unpaired') {
-        this.stopPolling();
-        this.connectionS.set('offline');
-        // The socket may survive (a localhost socket always does): the probe
-        // either brings a frame back (⇒ open again) or reconnects.
-        this.probe();
-      }
-    });
+    document.addEventListener('visibilitychange', () => this.onVisibility(), until);
+    window.addEventListener(
+      'online',
+      () => {
+        this.attempt = 0;
+        if (!this.socket) this.connect();
+        else this.probe();
+        this.refetchS.next('online');
+      },
+      until,
+    );
+    window.addEventListener(
+      'offline',
+      () => {
+        if (this.started && this.connectionS() !== 'unpaired') {
+          this.stopPolling();
+          this.connectionS.set('offline');
+          // The socket may survive (a localhost socket always does): the probe
+          // either brings a frame back (⇒ open again) or reconnects.
+          this.probe();
+        }
+      },
+      until,
+    );
     this.zone.runOutsideAngular(() => {
       this.watchdog = setInterval(() => {
         if (!this.socket || !this.authed) return;

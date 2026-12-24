@@ -59,6 +59,21 @@ describe('RealtimeService', () => {
     expect(rt.canAct()).toBe(true);
   });
 
+  it('listens to nothing any more once its app is gone', () => {
+    goLive();
+    const sockets = backend.sockets.length;
+    let read = 0;
+    rt.refetch$.subscribe(() => (read += 1));
+    window.dispatchEvent(new Event('online'));
+    expect(read).toBe(1);
+    TestBed.resetTestingModule();
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('offline'));
+    expect(read).toBe(1);
+    expect(rt.connection()).toBe('idle');
+    expect(backend.sockets.length).toBe(sockets);
+  });
+
   it('keeps the device token when REST still accepts it after a 4401 close', async () => {
     backend.routes.set('/me', () => ({ status: 200, body: me() }));
     const s = goLive();

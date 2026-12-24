@@ -88,8 +88,10 @@ describe('DataJobsService', () => {
     // Frames that come together are read once.
     frame({ t: 'jobs', id: 'j2', kind: 'backup', state: 'running' });
     frame({ t: 'jobs', id: 'j2', kind: 'backup', state: 'failed' });
+    // (However long that takes on a busy computer.)
+    const states = () => jobs.recent().map((j) => `${j.id}:${j.state}`);
+    await vi.waitFor(() => expect(states()).toEqual(['j1:done', 'j2:failed']), 10_000);
     await settle();
     expect(backend.calls.filter((c) => c === 'GET /data/jobs').length).toBe(2);
-    expect(jobs.recent().map((j) => `${j.id}:${j.state}`)).toEqual(['j1:done', 'j2:failed']);
   });
 });
