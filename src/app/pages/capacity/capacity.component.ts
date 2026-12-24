@@ -24,6 +24,7 @@ import { formatUsd, sessionName } from '../../shared/util';
 import { TeamsHeadComponent } from '../teams/teams-head.component';
 import { CapacityBudgetsComponent } from './capacity-budgets.component';
 import { CapacitySettingsComponent } from './capacity-settings.component';
+import { ComputersRoomComponent } from './computers-room.component';
 import { RoutingPolicyComponent } from './routing-policy.component';
 import { RoutingReportComponent } from './routing-report.component';
 
@@ -70,6 +71,7 @@ function savedTab(): Tab {
     TimeAgoComponent,
     CapacityBudgetsComponent,
     CapacitySettingsComponent,
+    ComputersRoomComponent,
     RoutingPolicyComponent,
     RoutingReportComponent,
     TeamsHeadComponent,

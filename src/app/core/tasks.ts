@@ -163,6 +163,11 @@ export interface MachineTaskInput {
   account: string;
   project: string;
   projectName: string;
+  /** That computer does not have the project: its code goes there with the
+   * task. */
+  travels: boolean;
+  /** Why it was chosen, when nobody named it (the server's words). */
+  chosen: string;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -187,6 +192,8 @@ export function machineTaskInput(input: unknown): MachineTaskInput | null {
     account: str(o['account']),
     project: str(o['project']),
     projectName: str(o['projectName']),
+    travels: o['travels'] === true,
+    chosen: str(o['chosen']),
   };
 }
 

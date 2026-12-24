@@ -18,6 +18,7 @@ import {
   TeamFolder,
   TeamTask,
   TeamView,
+  machineWords,
   roleComputer,
   roleStateWords,
   roleStatusLine,
@@ -118,6 +119,9 @@ export interface RoleTaken {
                 <span class="badge warn">{{ 'can’t be reached' | t }}</span>
               }
             </div>
+            @if (r.placed) {
+              <div class="small faint wrap">{{ r.placed }}</div>
+            }
             @if (r.machine.inPlace && r.machine.folder) {
               <div class="mono small faint wrap">
                 {{ 'works in {folder} there' | t: { folder: r.machine.folder } }}
@@ -134,6 +138,11 @@ export interface RoleTaken {
             @if (r.machine.keptNote) {
               <div class="small faint wrap">{{ r.machine.keptNote }}</div>
             }
+          }
+          @if (r.wants && !r.machine && !r.sessionId) {
+            <div class="small faint wrap">
+              {{ 'Runs on {computer}, chosen as it starts' | t: { computer: wants(r) } }}
+            </div>
           }
           @if (r.noFolder) {
             <div class="small faint wrap">
@@ -454,6 +463,11 @@ export class TeamRosterComponent {
   /** Where a role on another computer runs, in words. */
   protected computerOf(r: RoleView): string {
     return roleComputer(r);
+  }
+
+  /** What the computer it is to run on must be. */
+  protected wants(r: RoleView): string {
+    return machineWords(r.wants);
   }
 
   protected stateLabel(r: RoleView): string {

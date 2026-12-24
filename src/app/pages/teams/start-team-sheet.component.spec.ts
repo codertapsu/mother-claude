@@ -51,6 +51,8 @@ const PROXY = `/machines/${PEER_ID}/proxy`;
 
 describe('StartTeamSheetComponent', () => {
   let backend: FakeBackend;
+  /** What is set for new teams. */
+  let spreadTeams = false;
   let fixture: ComponentFixture<StartTeamSheetComponent>;
   let picked: (string | undefined)[];
 
@@ -91,6 +93,9 @@ describe('StartTeamSheetComponent', () => {
       status: 201,
       body: { id: 'tm_aaaaaaaaaaaa' } as TeamView,
     }));
+    backend.routes.set('/capacity', () => ({ status: 200, body: { settings: { spreadTeams } } }));
+    spreadTeams = false;
+    localStorage.removeItem('mc.teams.spread');
   });
 
   afterEach(() => {
@@ -656,6 +661,89 @@ describe('StartTeamSheetComponent', () => {
       template: 'app-and-api',
       overrides: { backend: { account: MOCK_ACCOUNT_WORK } },
       folders: { api: { path: '/Users/me/dev/api' } },
+    });
+  });
+
+  describe('over the computers', () => {
+    const crew: TemplateEntry = {
+      ...plain,
+      id: 'crew',
+      name: 'Crew',
+      roles: [plain.roles[0], { id: 'builder', title: 'Builder' }],
+    };
+    const field = (name: string) => el().querySelector(`[name="${name}"]`) as HTMLInputElement;
+    const says = () => text(el().querySelector('[data-role="spread-says"]'));
+    const start = async () => {
+      submit().click();
+      await settle();
+      return backend.bodyOf('POST /teams') as { spread?: boolean; overrides?: object };
+    };
+
+    it('spreads its workers when asked, and remembers that for the template', async () => {
+      asDesktop();
+      await render([crew, appAndApi]);
+      await choose('project', 'shop');
+      expect(field('spread').checked).toBe(false);
+      expect(says()).toBe('');
+      field('spread').click();
+      await settle();
+      expect(says()).toContain('its work comes back here as a branch');
+      expect((await start()).spread).toBe(true);
+      // Another template starts over; this one is as it was left.
+      fixture.destroy();
+      await render([crew, appAndApi]);
+      expect(field('spread').checked).toBe(true);
+      await choose('template', 'App and API');
+      expect(field('spread').checked).toBe(false);
+    });
+
+    it('follows what was set for new teams, and says it when a team stays here', async () => {
+      asDesktop();
+      spreadTeams = true;
+      await render([crew]);
+      await choose('project', 'shop');
+      expect(field('spread').checked).toBe(true);
+      field('spread').click();
+      await settle();
+      expect((await start()).spread).toBe(false);
+    });
+
+    it('sends one role to a computer by what it has', async () => {
+      asDesktop();
+      backend.routes.set('/machines/resources', () => ({
+        status: 200,
+        body: {
+          here: { machine: '', name: 'Mac', os: 'macos', online: true },
+          machines: [
+            {
+              machine: PEER_ID,
+              name: 'DESKTOP-PC',
+              os: 'windows',
+              online: true,
+              has: { programs: [{ name: 'docker', label: 'Docker' }], chatgpt: {}, claude: [] },
+            },
+          ],
+        },
+      }));
+      await render([crew]);
+      await choose('project', 'shop');
+      await choose('machine-builder', 'One with Docker');
+      expect(says()).not.toBe('');
+      const sent = await start();
+      expect(sent.overrides).toEqual({ builder: { machine: 'has:docker' } });
+      expect(sent.spread).toBeUndefined();
+    });
+
+    it('asks nothing of it while Computers is off here', async () => {
+      asDesktop();
+      backend.routes.set('/machines', () => ({
+        status: 200,
+        body: machinesView({ enabled: false, peers: [peer()] }),
+      }));
+      await render([crew]);
+      expect(field('spread')).toBeNull();
+      await choose('project', 'shop');
+      expect('spread' in (await start())).toBe(false);
     });
   });
 

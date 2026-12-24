@@ -18,6 +18,7 @@ import { AuthService } from '../../core/auth.service';
 import { effortsFor } from '../../core/chatgpt';
 import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
+import { needsOf, openChoices } from '../../core/computers';
 import { FolderPickerService } from '../../core/folder-picker.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -25,6 +26,8 @@ import { MachineScopes } from '../../core/machine-scope';
 import { PeerMachine } from '../../core/machines';
 import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
+import { storageGet, storageSet } from '../../core/platform';
+import { ResourcesService } from '../../core/resources.service';
 import {
   Approver,
   FolderBinding,
@@ -74,6 +77,19 @@ export interface StartPreset {
   brief?: string;
   /** The team it is to work for. */
   link?: LinkPreset;
+}
+
+/** Whether each template's last team was to spread its workers, by the
+ * template's id. */
+const SPREAD_KEY = 'mc.teams.spread';
+
+function spreadBefore(): Record<string, boolean> {
+  try {
+    const kept: unknown = JSON.parse(storageGet(SPREAD_KEY) ?? '{}');
+    return kept && typeof kept === 'object' ? (kept as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
 }
 
 /** Start a team: a template on a project — a known one, any folder of the
@@ -588,6 +604,13 @@ export interface StartPreset {
                         @for (os of oses(); track os.spec) {
                           <option [value]="os.spec">{{ os.label }}</option>
                         }
+                        @if (!chatGpts(r)) {
+                          <optgroup [label]="'Where there is room' | t">
+                            @for (o of anywhere(); track o.spec) {
+                              <option [value]="o.spec">{{ o.label }}</option>
+                            }
+                          </optgroup>
+                        }
                       </select>
                     </label>
                   }
@@ -603,6 +626,21 @@ export interface StartPreset {
                   <span>{{ 'Start with the team' | t }}</span>
                 </label>
               </div>
+            }
+            @if (others()) {
+              <label class="check">
+                <input
+                  type="checkbox"
+                  name="spread"
+                  [checked]="spread()"
+                  (change)="setSpread($any($event.target).checked)"
+                />
+                <span>{{ 'Spread its workers over your computers' | t }}</span>
+              </label>
+              <span class="field-hint">{{
+                'Each one that names no computer runs where there is most room as it first starts, and stays there. The lead stays on this {computer}.'
+                  | t: { computer: computer() }
+              }}</span>
             }
             @if (accounts.multi()) {
               <details class="advanced" [open]="ownAccounts()">
@@ -692,7 +730,14 @@ export interface StartPreset {
           </p>
         }
 
-        @if (remote().length) {
+        @if (roomy()) {
+          <p class="notice small" data-role="spread-says">
+            {{
+              'A role on another computer works on a copy of the project, once that computer gave this one its Run permission: its work comes back here as a branch. A computer without the project gets its code, with its history, into a folder of Mother Claude’s own.'
+                | t
+            }}
+          </p>
+        } @else if (remote().length) {
           <p class="notice small">
             {{
               'A role on another computer runs there, in a worktree of its own at this project’s code, once that computer gave this one its Run permission. Its work comes back here as a branch.'
@@ -879,6 +924,7 @@ export class StartTeamSheetComponent {
   protected readonly picker = inject(FolderPickerService);
   protected readonly places = inject(ChatGptPlacesService);
   private readonly own = inject(ChatGptService);
+  private readonly resources = inject(ResourcesService);
   protected readonly samePath = samePath;
   protected readonly nameMax = PROJECT_NAME_MAX;
 
@@ -958,6 +1004,8 @@ export class StartTeamSheetComponent {
   protected readonly copying = signal(false);
   /** The paired computers a role may run on. */
   protected readonly peers = signal<PeerMachine[]>([]);
+  /** Computers is on here, and another one is paired. */
+  protected readonly others = signal(false);
   /** This computer, once the list was read. */
   protected readonly self = signal<KnownComputers['self'] | null>(null);
   /** The choice that runs a role here whatever its template names. */
@@ -1057,6 +1105,21 @@ export class StartTeamSheetComponent {
       (r) => !r.lead && (!!r.machine?.trim() || (byChatGpt(r) && away)),
     );
   });
+  /** Any of the person's computers, and one with each program some has. */
+  protected readonly anywhere = computed(() => openChoices(this.resources.view()));
+  /** What new teams do unless the person says otherwise; null: not known. */
+  private readonly spreads = signal<boolean | null>(null);
+  /** Its workers go where there is room: as said, else as this template's
+   * last team here, else as set for new teams. */
+  protected readonly spread = linkedSignal<boolean>(
+    () => spreadBefore()[this.template()?.id ?? ''] ?? this.spreads() ?? false,
+  );
+  /** Some role may go to a computer that is chosen as it starts. */
+  protected readonly roomy = computed(() => {
+    const workers = this.effective().filter((r) => !r.lead && !byChatGpt(r));
+    const free = this.spread() && this.others();
+    return workers.some((r) => !!needsOf(r.machine) || (free && !r.machine?.trim()));
+  });
   protected readonly dangerous = computed(() => needsDangerous(this.effective()));
   /** Mother Claude runs its gate unasked: the start confirms the command,
    * and needs the dangerous right. */
@@ -1072,7 +1135,8 @@ export class StartTeamSheetComponent {
     const t = this.template();
     const self = this.self();
     if (!t || !self || !this.gateUnasked()) return [];
-    const all = { self, peers: this.peers() };
+    const has = (id?: string) => this.resources.of(id)?.has;
+    const all = { self, peers: this.peers(), has };
     return checksElsewhere(t.integration).map((c) => {
       const choices = computersFor(c.machine ?? '', all);
       const only = choices[0]?.here || choices.length === 1 ? choices[0].id : '';
@@ -1122,7 +1186,11 @@ export class StartTeamSheetComponent {
       void this.loadProjects();
       void this.loadPeers();
       void this.loadLeaders();
-      untracked(() => this.places.follow());
+      untracked(() => {
+        this.places.follow();
+        this.resources.follow();
+        void this.loadSpread();
+      });
       // The per-role accounts need the list: with only the Default nothing
       // sent it.
       untracked(() => void this.accounts.ensureLoaded());
@@ -1135,6 +1203,22 @@ export class StartTeamSheetComponent {
     this.templateId.set(id);
     this.overrides.set({});
     this.folders.set({});
+  }
+
+  private async loadSpread(): Promise<void> {
+    try {
+      this.spreads.set(!!(await this.api.getCapacity()).settings.spreadTeams);
+    } catch {
+      // They stay here unless the person says so, and the start says it.
+      this.spreads.set(null);
+    }
+  }
+
+  /** Said for this team, and remembered for the template's next one. */
+  protected setSpread(on: boolean): void {
+    this.spread.set(on);
+    const id = this.template()?.id;
+    if (id) storageSet(SPREAD_KEY, JSON.stringify({ ...spreadBefore(), [id]: on }));
   }
 
   private async loadLeaders(): Promise<void> {
@@ -1268,11 +1352,13 @@ export class StartTeamSheetComponent {
     try {
       const v = await this.api.getMachines();
       this.peers.set(v.peers ?? []);
+      this.others.set(!!v.enabled && !!v.peers?.length);
       this.self.set(v.self ?? null);
     } catch {
       // Machines unavailable (an older server, a phone without it): no
       // computer choice.
       this.peers.set([]);
+      this.others.set(false);
       this.self.set(null);
     }
   }
@@ -1458,6 +1544,10 @@ export class StartTeamSheetComponent {
         ...(Object.keys(checkMachines).length ? { checkMachines } : {}),
         ...(this.picked().length ? { routines: this.picked() } : {}),
         ...(this.sources().length ? { sources: asSources(this.sources()) } : {}),
+        // As shown, unless the workers stay here as they do anyway.
+        ...(this.others() && (this.spread() || this.spreads() !== false)
+          ? { spread: this.spread() }
+          : {}),
       });
       this.brief.set('');
       this.sources.set([]);

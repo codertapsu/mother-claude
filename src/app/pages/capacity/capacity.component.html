@@ -257,6 +257,8 @@
           <p class="muted">{{ 'No role sessions run now.' | t }}</p>
         }
 
+        <mc-computers-room [view]="v" />
+
         @if (v.remoteRoles?.length) {
           <h2>{{ 'On your other computers' | t }}</h2>
           <p class="muted small">
@@ -292,6 +294,9 @@
                     <span class="muted small">{{ 'heard' | t }} <mc-time [ms]="r.heardAt" /></span>
                   }
                 </div>
+                @if (r.placed) {
+                  <p class="muted small">{{ r.placed }}</p>
+                }
                 @if (r.reasons.length) {
                   <ul class="reasons">
                     @for (x of r.reasons; track x) {

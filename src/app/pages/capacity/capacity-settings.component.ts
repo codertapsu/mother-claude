@@ -14,6 +14,7 @@ import {
 } from '../../core/capacity';
 import { fill, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { MachinesService } from '../../core/machines.service';
 import { IconComponent } from '../../shared/icon.component';
 import { formatTokens, formatUsd, shortPath } from '../../shared/util';
 import { Problem, isProblem } from './capacity-budgets.component';
@@ -270,6 +271,28 @@ export function readPct(v: string | number, field: string, message: string): num
       }
     </div>
 
+    @if (others()) {
+      <h2>{{ 'Your other computers' | t }}</h2>
+      <div class="card">
+        <label class="check">
+          <input
+            type="checkbox"
+            name="spreadTeams"
+            [checked]="!!s().spreadTeams"
+            [disabled]="saving() || !view().canManage"
+            (change)="setSpread($any($event.target).checked)"
+          />
+          <span>{{ 'New teams spread their workers over your computers' | t }}</span>
+        </label>
+        <p class="muted small">
+          {{
+            'Each worker then runs on the computer with the most room as it first starts. You can still choose for each team when you start it.'
+              | t
+          }}
+        </p>
+      </div>
+    }
+
     <h2>{{ 'How accounts pay' | t }}</h2>
     <p class="muted small">
       {{
@@ -434,6 +457,7 @@ export function readPct(v: string | number, field: string, message: string): num
 })
 export class CapacitySettingsComponent {
   private api = inject(ApiService);
+  private machines = inject(MachinesService);
   protected readonly isDesktop = inject(AuthService).isDesktop;
 
   readonly view = input.required<CapacityView>();
@@ -490,6 +514,13 @@ export class CapacitySettingsComponent {
     if (minutes === 1440) return tr('After a day');
     if (minutes % 60 === 0) return tr('After {n} hours', { n: minutes / 60 });
     return tr('After {n} minutes', { n: minutes });
+  }
+
+  /** Another computer is paired: a team's workers may run there. */
+  protected readonly others = computed(() => !!this.machines.view()?.peers.length);
+
+  protected setSpread(on: boolean): void {
+    void this.send({ spreadTeams: on });
   }
 
   protected setReminder(minutes: number): void {

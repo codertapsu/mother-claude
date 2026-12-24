@@ -1709,6 +1709,15 @@ export class ApiService {
     });
   }
 
+  /** Whether a team's workers that have not started yet spread over the
+   * user's computers. */
+  setTeamSpread(id: string, spread: boolean): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/spread`, {
+      method: 'PUT',
+      body: JSON.stringify({ spread }),
+    });
+  }
+
   /** A new project folder for a team (the desktop only): a git repository
    * with one empty commit, `name` inside `parent`. */
   createTeamProject(body: NewProjectBody): Promise<NewProject> {

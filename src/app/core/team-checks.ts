@@ -6,7 +6,9 @@
 import { signal } from '@angular/core';
 
 import { ApiError } from './api.service';
+import { hasWhat, needsOf } from './computers';
 import { tr } from './i18n/i18n';
+import { Resources } from './resources';
 import {
   Check,
   CommandToConfirm,
@@ -148,6 +150,8 @@ export interface CheckComputer {
 export interface KnownComputers {
   self: { id: string; name: string; os: string };
   peers: readonly { id: string; name: string; os: string; online: boolean }[];
+  /** What a computer (its id; none: this one) said it has. */
+  has?: (id?: string) => Resources | undefined;
 }
 
 /** The checks of `i` that name a computer and have a command, in order. */
@@ -175,6 +179,14 @@ export function computersFor(spec: string, all: KnownComputers): CheckComputer[]
     online: p.online,
     here: false,
   });
+  const needs = needsOf(s);
+  if (needs) {
+    const fits = (os: string, id?: string) => hasWhat(needs, os, all.has?.(id));
+    return [
+      ...(fits(all.self.os) ? [here] : []),
+      ...all.peers.filter((p) => fits(p.os, p.id)).map(peer),
+    ];
+  }
   if (s.startsWith('os:')) {
     const os = s.slice(3).trim();
     return [

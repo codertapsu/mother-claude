@@ -1,3 +1,4 @@
+import { needsOf } from './computers';
 import { tr } from './i18n/i18n';
 import { RoleDef, TeamTemplate, TemplateEntry, TemplateProposal, templateJson } from './teams';
 
@@ -189,8 +190,11 @@ export function planImport(
     const id = named(role.id);
     const title = named(role.title) || id;
     const machine = named(role.machine);
-    if (machine) leftOut.push({ role: id, title, what: 'computer', value: machine });
-    delete role.machine;
+    // (What any computer must have names none of them.)
+    if (!needsOf(machine)) {
+      if (machine) leftOut.push({ role: id, title, what: 'computer', value: machine });
+      delete role.machine;
+    }
     const roleAccount = named(role['account']);
     if (roleAccount) leftOut.push({ role: id, title, what: 'account', value: roleAccount });
     delete role['account'];
@@ -200,8 +204,10 @@ export function planImport(
     if (!isObject(c)) continue;
     const machine = named(c['machine']);
     const check = named(c['title']) || named(c['id']);
-    if (machine) leftOut.push({ role: '', title: '', check, what: 'computer', value: machine });
-    delete c['machine'];
+    if (!needsOf(machine)) {
+      if (machine) leftOut.push({ role: '', title: '', check, what: 'computer', value: machine });
+      delete c['machine'];
+    }
   }
   const out: TemplateImport = { template: copy as TeamTemplate, leftOut };
   const ids = new Set(existing.map((x) => x.id));

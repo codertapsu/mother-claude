@@ -141,6 +141,14 @@ describe('a template as a file', () => {
     const kept = plan.template.integration?.checks as object[];
     expect(kept.some((c) => 'machine' in c)).toBe(false);
     expect(kept.length).toBe(3);
+    // What any computer must have names none of theirs: it stays.
+    const open = [{ id: 'image', cmd: 'docker build .', machine: 'has:docker' }];
+    const roles = [shared.roles[0], { ...shared.roles[1], machine: 'any' }];
+    const other = { ...shared, roles, integration: { ...shared.integration, checks: open } };
+    const stays = planImport(other, []);
+    expect(stays.leftOut.filter((l) => l.what === 'computer')).toEqual([]);
+    expect(stays.template.roles[1].machine).toBe('any');
+    expect(stays.template.integration?.checks).toEqual(open);
     // A proposal's, as the server lists it.
     const p = planProposal(
       {

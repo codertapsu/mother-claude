@@ -663,5 +663,7 @@
   "Programs": "Chương trình",
   "share its ChatGPT": "chia sẻ ChatGPT của máy đó",
   "run a team’s roles with its ChatGPT": "chạy vai trò của một nhóm bằng ChatGPT của máy đó",
-  "take work on a project it does not have": "nhận việc của một dự án mà máy đó chưa có"
+  "take work on a project it does not have": "nhận việc của một dự án mà máy đó chưa có",
+  "That computer does not have this project: its code, with its history, goes there into a folder of Mother Claude’s own.": "Máy đó chưa có dự án này: mã nguồn kèm lịch sử sẽ được gửi đến đó, vào một thư mục riêng của Mother Claude.",
+  "That computer does not have this project: its code, with its history, goes there into a folder of Mother Claude’s own. Its work comes back here as a branch.": "Máy đó chưa có dự án này: mã nguồn kèm lịch sử sẽ được gửi đến đó, vào một thư mục riêng của Mother Claude. Kết quả quay về đây thành một nhánh."
 }

@@ -122,6 +122,8 @@ export interface RemoteRoleView {
   /** When it was last heard (ms). */
   heardAt?: number | null;
   lastError?: string | null;
+  /** Why it runs there, when Mother Claude chose the computer. */
+  placed?: string;
 }
 
 /** The last admission decision for a (project, role). */
@@ -192,6 +194,8 @@ export interface CapacitySettings {
   /** After how many minutes a team's need still waiting is pushed once
    * more (0: never; at most a day). An older server sends none: an hour. */
   needsReminderMinutes?: number;
+  /** New teams spread their workers over the user's computers. */
+  spreadTeams?: boolean;
 }
 
 /** The reminder of what still needs you, when the server says none. */
@@ -253,6 +257,7 @@ export interface SettingsPatch {
   haikuClassifier?: boolean;
   billing?: Record<string, Billing>;
   needsReminderMinutes?: number;
+  spreadTeams?: boolean;
 }
 
 export interface RoutingPolicy {

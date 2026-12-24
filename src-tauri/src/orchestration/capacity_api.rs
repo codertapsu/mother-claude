@@ -198,6 +198,9 @@ pub struct RemoteRoleView {
     pub heard_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Why it runs there, when Mother Claude chose the computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placed: Option<String>,
 }
 
 /// This computer's teams' roles that run on other computers, by project,
@@ -259,6 +262,7 @@ pub fn remote_roles(state: &AppState) -> Vec<RemoteRoleView> {
                 waiting_since: waiting.as_ref().map(|w| w.since),
                 heard_at: heard.as_ref().map(|s| s.at).filter(|at| *at > 0),
                 last_error: rt.last_error.clone().filter(|_| !alive),
+                placed: slot.placed.clone(),
             });
         }
     }

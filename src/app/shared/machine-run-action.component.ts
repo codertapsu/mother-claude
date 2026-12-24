@@ -24,16 +24,22 @@ import { machineRunInput, shellName, timeLimitText } from '../core/runs';
           @if (v.os) {
             <span class="muted small">{{ os(v.os) }}</span>
           }
+          @if (v.chosen) {
+            <span class="muted small block" data-role="chosen">{{ v.chosen }}</span>
+          }
         </dd>
         <dt>{{ 'Folder' | t }}</dt>
         <dd>
-          <span class="mono">{{ v.checkout }}</span>
+          <span class="mono">{{ v.travels ? v.projectName : v.checkout }}</span>
           @if (v.cwd) {
             <span class="mono"> › {{ v.cwd }}</span>
           }
           <span class="muted small block">{{
-            'In a work folder there, at this session’s code: that computer’s own copy is not touched.'
-              | t
+            v.travels
+              ? ('That computer does not have this project: its code, with its history, goes there into a folder of Mother Claude’s own.'
+                | t)
+              : ('In a work folder there, at this session’s code: that computer’s own copy is not touched.'
+                | t)
           }}</span>
         </dd>
         <dt>{{ 'Command' | t }}</dt>

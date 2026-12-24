@@ -27,8 +27,11 @@ export interface Resources {
     freeDisk?: number;
     sessions: number;
     working: number;
-    /** How many more sessions of teams fit there now. */
+    /** How many more sessions fit there now, by its memory. */
     fits?: number;
+    /** How many more roles of teams start there now: by its memory, and its
+     * user's limit on them. */
+    places?: number;
   };
   /** Absent while they are looked for. */
   programs?: Program[];

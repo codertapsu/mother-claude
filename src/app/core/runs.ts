@@ -132,6 +132,11 @@ export interface MachineRunInput {
   artifacts: string | null;
   project: string;
   projectName: string;
+  /** That computer does not have the project: its code goes there with the
+   * run. */
+  travels: boolean;
+  /** Why it was chosen, when nobody named it (the server's words). */
+  chosen: string;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -157,6 +162,8 @@ export function machineRunInput(input: unknown): MachineRunInput | null {
     artifacts: str(o['artifacts']) || null,
     project: str(o['project']),
     projectName: str(o['projectName']),
+    travels: o['travels'] === true,
+    chosen: str(o['chosen']),
   };
 }
 

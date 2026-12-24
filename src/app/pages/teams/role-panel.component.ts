@@ -12,8 +12,10 @@ import { AccountsService } from '../../core/accounts.service';
 import { MODELS, taskClassLabel, validModel } from '../../core/capacity';
 import { effortsFor } from '../../core/chatgpt';
 import { ChatGptService } from '../../core/chatgpt.service';
+import { needsOf, openChoices } from '../../core/computers';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { ResourcesService } from '../../core/resources.service';
 import {
   DANGEROUS_MODES,
   HANDOFF_NOTE_MAX,
@@ -511,13 +513,25 @@ let nextId = 0;
               @for (os of oses; track os) {
                 <option [value]="os" [selected]="machine() === os">{{ where(os) }}</option>
               }
+              @if (!chatgpt()) {
+                <optgroup [label]="'Where there is room' | t">
+                  @for (o of open(); track o.spec) {
+                    <option [value]="o.spec" [selected]="machine() === o.spec">
+                      {{ o.label }}
+                    </option>
+                  }
+                </optgroup>
+              }
               @if (unknownMachine()) {
-                <option [value]="machine()" selected>{{ machine() }}</option>
+                <option [value]="machine()" selected>{{ where(machine()) }}</option>
               }
             </select>
             <span class="field-hint">{{
-              'Another computer runs it once it gave this one its Run permission; its work comes back as a branch.'
-                | t
+              openTo()
+                ? ('Mother Claude chooses the computer as the role first starts: the one with the most room that has what it needs, this one too. It stays there.'
+                  | t)
+                : ('Another computer runs it once it gave this one its Run permission; its work comes back as a branch.'
+                  | t)
             }}</span>
           </label>
         } @else {
@@ -648,6 +662,7 @@ export class RolePanelComponent {
   protected readonly ed = inject(TemplateEditor);
   protected readonly accounts = inject(AccountsService);
   private readonly own = inject(ChatGptService);
+  private readonly resources = inject(ResourcesService);
 
   protected readonly listId = `mc-role-models-${nextId++}`;
   protected readonly idMax = ROLE_ID_MAX;
@@ -655,6 +670,9 @@ export class RolePanelComponent {
   protected readonly modes: readonly string[] = ROLE_MODES;
   protected readonly classes = TASK_CLASSES;
   protected readonly oses = OSES;
+  /** Any computer, and one with each program some of them has. */
+  protected readonly open = computed(() => openChoices(this.resources.view()));
+  protected readonly openTo = computed(() => !!needsOf(this.machine()));
   protected readonly str = str;
   protected readonly value = value;
   protected readonly checked = checked;
@@ -777,10 +795,12 @@ export class RolePanelComponent {
   protected readonly machine = computed(() => str(this.role()?.machine));
   protected readonly unknownMachine = computed(() => {
     const m = this.machine();
-    return !!m && !OSES.includes(m) && !this.ed.peers().some((p) => p.name === m);
+    const offered = OSES.includes(m) || this.open().some((o) => o.spec === m);
+    return !!m && !offered && !this.ed.peers().some((p) => p.name === m);
   });
 
   constructor() {
+    this.resources.follow();
     // This computer's ChatGPT, when it has one, names its models.
     effect(() => {
       if (!this.chatgpt()) return;

@@ -133,6 +133,32 @@ describe('PendingCardComponent: a command to run on another computer', () => {
     expect(text(el)).toContain('on another computer');
   });
 
+  it('says why a computer nobody named was chosen, and that the project goes there', () => {
+    const chosen = 'DESKTOP-PC has the most room now (12 more fit there, 2 here)';
+    const about = { travels: true, chosen, checkout: 'C:\\repos\\wr_0123456789abcdef\\app' };
+    const detail =
+      "In app › src-tauri on DESKTOP-PC (PowerShell 7), in a work folder at this session's code. " +
+      `DESKTOP-PC does not have this project. Chosen as ${chosen}.`;
+    const input = { ...(run().input as object), ...about };
+    let { el } = render(run({ input, detail }));
+    expect(runDetail(detail)).toBe(
+      'In app › src-tauri on DESKTOP-PC (PowerShell 7), in a work folder at this session’s code.',
+    );
+    const body = () => text(el.querySelector('dl.kv'));
+    expect(body()).toContain('DESKTOP-PC Windows');
+    expect(text(el.querySelector('[data-role=chosen]'))).toBe(chosen);
+    expect(body()).toContain('app › src-tauri');
+    expect(body()).toContain('That computer does not have this project: its code');
+    expect(body()).not.toContain('wr_0123456789abcdef');
+    ({ el } = render(task({ input: { ...(task().input as object), ...about } })));
+    expect(text(el.querySelector('[data-role=chosen]'))).toBe(chosen);
+    expect(body()).toContain('Its work comes back here as a branch.');
+    // One that was named, with the project there: as ever.
+    ({ el } = render(run()));
+    expect(el.querySelector('[data-role=chosen]')).toBeNull();
+    expect(body()).toContain('that computer’s own copy is not touched');
+  });
+
   it('remembers commands from this session for anyone, the project and every command with the dangerous right', async () => {
     // A phone without the dangerous right.
     await goLive();

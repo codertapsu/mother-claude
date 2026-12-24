@@ -874,7 +874,9 @@ function chatGptTitle(t: string): string {
 /** A task approval's detail (`machines::work::tasks::source::approve`) in
  * the language shown; any other text as it came. */
 export function taskDetail(detail: string): string {
-  const m = /^In its own worktree of (.+) on (.+), at this session's code\.$/s.exec(detail);
+  const m = /^In its own worktree of (.+?) on (.+?), at this session's code\.(?: .*)?$/s.exec(
+    detail,
+  );
   if (!m) return detail;
   return tr('In its own worktree of {folder} on {name}, at this session’s code.', {
     folder: m[1],
@@ -883,9 +885,13 @@ export function taskDetail(detail: string): string {
 }
 
 /** A run approval's detail (`machines::work::source::approve`) in the
- * language shown; any other text as it came. */
+ * language shown; any other text as it came. (What follows it, why that
+ * computer and that the project's code goes along, is in the card's body.) */
 export function runDetail(detail: string): string {
-  const m = /^In (.+) on (.+) \((.+)\), in a work folder at this session's code\.$/s.exec(detail);
+  const m =
+    /^In (.+?) on (.+?) \((.+?)\), in a work folder at this session's code\.(?: .*)?$/s.exec(
+      detail,
+    );
   if (!m) return detail;
   return tr('In {folder} on {name} ({shell}), in a work folder at this session’s code.', {
     folder: m[1],

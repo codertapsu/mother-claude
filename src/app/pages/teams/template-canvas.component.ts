@@ -11,6 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 
+import { needsOf, osWords } from '../../core/computers';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { storageGet, storageSet } from '../../core/platform';
@@ -140,12 +141,12 @@ function problemsText(n: number): string {
   return n === 1 ? tr('1 problem') : tr('{n} problems', { n });
 }
 
-/** A computer for a node's chip: its name, or the OS of `os:windows`. */
+/** A computer for a node's chip: its name, the OS of `os:windows`, or that
+ * any may run it. */
 function machineShort(spec: string): string {
   const s = spec.trim();
-  if (!s.startsWith('os:')) return s;
-  const os = s.slice(3).trim();
-  return os === 'windows' ? 'Windows' : os === 'macos' ? 'Mac' : os === 'linux' ? 'Linux' : os;
+  if (needsOf(s)) return tr('any computer');
+  return s.startsWith('os:') ? osWords(s.slice(3).trim()) : s;
 }
 
 function modeHint(mode: string): string {

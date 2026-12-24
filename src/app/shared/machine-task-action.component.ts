@@ -24,13 +24,19 @@ import { machineTaskInput } from '../core/tasks';
           @if (v.os) {
             <span class="muted small">{{ os(v.os) }}</span>
           }
+          @if (v.chosen) {
+            <span class="muted small block" data-role="chosen">{{ v.chosen }}</span>
+          }
         </dd>
         <dt>{{ 'Folder' | t }}</dt>
         <dd>
-          <span class="mono">{{ v.checkout }}</span>
+          <span class="mono">{{ v.travels ? v.projectName : v.checkout }}</span>
           <span class="muted small block">{{
-            'In its own worktree there, at this session’s code: that computer’s own copy is not touched. Its work comes back here as a branch.'
-              | t
+            v.travels
+              ? ('That computer does not have this project: its code, with its history, goes there into a folder of Mother Claude’s own. Its work comes back here as a branch.'
+                | t)
+              : ('In its own worktree there, at this session’s code: that computer’s own copy is not touched. Its work comes back here as a branch.'
+                | t)
           }}</span>
         </dd>
         <dt>{{ 'Task' | t }}</dt>

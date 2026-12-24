@@ -227,6 +227,42 @@ describe('TeamComponent', () => {
     expect(line().textContent).toContain('no session of yours without asking you');
   });
 
+  it('says where each role runs and why, and spreads the ones that have not started', async () => {
+    const why = 'DESKTOP-PC has the most room now (12 more fit there, 2 here)';
+    const spread = {
+      ...team,
+      spread: true,
+      roles: [
+        team.roles[0],
+        role({
+          id: 'frontend',
+          title: 'Frontend',
+          machine: { spec: '', id: 'm-desktop', name: 'DESKTOP-PC', unreachable: false },
+          wants: 'any',
+          placed: why,
+        }),
+        role({ id: 'tester', title: 'Tester', sessionId: undefined, wants: 'has:docker' }),
+      ],
+    };
+    backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: spread }));
+    backend.routes.set(`/teams/${team.id}/spread`, () => ({ status: 200, body: team }));
+    const el = await render();
+    const cards = () =>
+      [...el.querySelectorAll('.role')].map((r) => (r.textContent ?? '').replace(/\s+/g, ' '));
+    expect(cards()[1]).toContain('on DESKTOP-PC');
+    expect(cards()[1]).toContain(why);
+    expect(cards()[1]).not.toContain('chosen as it starts');
+    expect(cards()[2]).toContain('Runs on any computer with Docker, chosen as it starts');
+    const line = () => el.querySelector('mc-team-spread') as HTMLElement;
+    expect(line().textContent).toContain('where there is room as each first starts');
+    (line().querySelector('button[name="spread"]') as HTMLButtonElement).click();
+    await flush();
+    fixture.detectChanges();
+    expect(backend.bodyOf(`PUT /teams/${team.id}/spread`)).toEqual({ spread: false });
+    // No other computer is paired here: there is nothing to say any more.
+    expect(line().querySelector('button')).toBeNull();
+  });
+
   it('says which roles ChatGPT runs, which have no permission mode', async () => {
     const both = {
       ...team,

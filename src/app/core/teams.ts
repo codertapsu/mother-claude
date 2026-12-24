@@ -4,6 +4,7 @@
 // are translated where they are read (docs/I18N.md).
 
 import { isChatGpt } from './chatgpt';
+import { needsOf, needsWords, osWords } from './computers';
 import { tr } from './i18n/i18n';
 import type { ReportRow } from './capacity';
 import type { SessionSummary } from './models';
@@ -1496,6 +1497,11 @@ export interface RoleView {
   rests?: boolean;
   /** It runs on another computer. */
   machine?: RoleMachine;
+  /** What its computer must be and have (`any`, `has:docker`), when Mother
+   * Claude chooses it as the role first starts. */
+  wants?: string;
+  /** Why it runs on the computer that was chosen, in the server's words. */
+  placed?: string;
   /** The folder of the team it works in (one of `TeamView.folders`, by its
    * id); absent: the home folder. */
   folder?: string;
@@ -1580,6 +1586,8 @@ export interface TeamView {
   teamRequests?: TeamRequest[];
   /** The sessions its roles may ask without a card. */
   sources?: TeamSource[];
+  /** Its workers run where there is room, each chosen as it first starts. */
+  spread?: boolean;
   label: string;
   templateId: string;
   templateName: string;
@@ -1788,6 +1796,8 @@ export interface StartTeamBody {
   checkMachines?: Record<string, string>;
   /** The sessions its roles may ask without a card. */
   sources?: SourceAsk[];
+  /** Its workers run where there is room; absent: as set for new teams. */
+  spread?: boolean;
 }
 
 /** `409 confirm_command`'s details: the command Mother Claude would run
@@ -2866,16 +2876,16 @@ export function applyOverrides(
   });
 }
 
-/** Where a role's `machine` runs it, in words: the computer's name, or "a
- * Windows computer" for `os:windows`. Empty for this computer. */
+/** Where a role's `machine` runs it, in words: the computer's name, "any
+ * Windows computer" for `os:windows`, "any computer with Docker" for
+ * `has:docker`. Empty for this computer. */
 export function machineWords(spec: string | undefined): string {
   const s = (spec ?? '').trim();
   if (!s) return '';
+  const needs = needsOf(s);
+  if (needs) return needsWords(needs);
   if (!s.startsWith('os:')) return s;
-  const os = s.slice(3).trim();
-  const label =
-    os === 'windows' ? 'Windows' : os === 'macos' ? 'Mac' : os === 'linux' ? 'Linux' : os;
-  return tr('any {os} computer', { os: label });
+  return tr('any {os} computer', { os: osWords(s.slice(3).trim()) });
 }
 
 /** Where a role runs, for its card: the computer it runs on now, else what

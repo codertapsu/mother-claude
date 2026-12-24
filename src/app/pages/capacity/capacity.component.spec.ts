@@ -100,6 +100,57 @@ describe('CapacityComponent', () => {
     fixture.destroy();
   });
 
+  it('shows how much room each computer has, once there are several', async () => {
+    const pc = 'f'.repeat(32);
+    const has = (places: number, busy: number) => ({
+      hardware: { cpus: 16, memory: 64 * 1024 ** 3 },
+      room: { freeMemory: 40 * 1024 ** 3, busy, sessions: 1, working: 0, fits: 9, places },
+      chatgpt: { state: 'missing', usedUp: false },
+      claude: [],
+    });
+    const here = { machine: '', name: 'MacBook', os: 'macos', online: true, has: has(0, 90) };
+    const there = {
+      machine: pc,
+      name: 'DESKTOP-PC',
+      os: 'windows',
+      online: true,
+      has: has(3, 5),
+    };
+    const role = { machine: pc, machineName: 'DESKTOP-PC', alive: true, state: 'running' };
+    const remoteRoles = [
+      { team: 't', role: 'a', roleTitle: 'A', project: '/p', reasons: [], ...role },
+    ];
+    backend.routes.set('/capacity', () => ({ status: 200, body: { ...view(), remoteRoles } }));
+    let machines: object[] = [there];
+    backend.routes.set('/machines/resources', () => ({ status: 200, body: { here, machines } }));
+    const render = async () => {
+      const fixture = TestBed.createComponent(CapacityComponent);
+      for (let i = 0; i < 3; i++) {
+        await flush();
+        fixture.detectChanges();
+      }
+      return fixture;
+    };
+    let fixture = await render();
+    const rows = () =>
+      [...(fixture.nativeElement as HTMLElement).querySelectorAll('mc-computers-room .entry')].map(
+        (r) =>
+          [...r.querySelectorAll('strong, .badge, .muted')]
+            .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
+            .join(' '),
+      );
+    expect(rows()[0]).toContain('MacBook no room for another role now');
+    expect(rows()[1]).toContain('DESKTOP-PC room for 3 more roles');
+    expect(rows()[1]).toContain('1 role of your teams');
+    expect(rows()[1]).toContain('40 GB of 64 GB memory free');
+    fixture.destroy();
+    // This computer alone: the page says that above.
+    machines = [];
+    fixture = await render();
+    expect(rows()).toEqual([]);
+    fixture.destroy();
+  });
+
   it('is a tab of Teams, its sections Now · Budgets · Models · Costs · Settings', async () => {
     // A section kept under its name before opens under its new one.
     localStorage.setItem('mc_capacity_tab', 'reports');

@@ -1,8 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 
 import { taskClassLabel } from '../../core/capacity';
+import { ANY_COMPUTER, openChoices } from '../../core/computers';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { ResourcesService } from '../../core/resources.service';
 import {
   Approvals,
   Approver,
@@ -302,8 +304,15 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                       {{ where(os) }}
                     </option>
                   }
+                  <optgroup [label]="'By what it has' | t">
+                    @for (o of open(); track o.spec) {
+                      <option [value]="o.spec" [selected]="str(c.machine) === o.spec">
+                        {{ o.label }}
+                      </option>
+                    }
+                  </optgroup>
                   @if (unknownMachine(c)) {
-                    <option [value]="str(c.machine)" selected>{{ str(c.machine) }}</option>
+                    <option [value]="str(c.machine)" selected>{{ where(str(c.machine)) }}</option>
                   }
                 </select>
                 <span class="field-hint">{{
@@ -939,6 +948,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
 })
 export class TemplatePanelComponent {
   protected readonly ed = inject(TemplateEditor);
+  private readonly resources = inject(ResourcesService);
   protected readonly noteMax = HANDOFF_NOTE_MAX;
   protected readonly maxFolders = MAX_FOLDERS;
   protected readonly idMax = FOLDER_ID_MAX;
@@ -956,6 +966,10 @@ export class TemplatePanelComponent {
   protected readonly checkClasses = CHECK_CLASSES;
   protected readonly computer = computerNoun;
   protected readonly oses = OSES;
+  /** One with each program some computer has. */
+  protected readonly open = computed(() =>
+    openChoices(this.resources.view()).filter((o) => o.spec !== ANY_COMPUTER),
+  );
   protected readonly maxFiles = MAX_PACKAGE_FILES;
   protected readonly thereMax = MACHINE_CHECK_MINUTES_MAX;
 
@@ -1190,7 +1204,8 @@ export class TemplatePanelComponent {
   /** It names a computer that is neither paired nor a system. */
   protected unknownMachine(c: Check): boolean {
     const m = str(c.machine);
-    return !!m && !this.oses.includes(m) && !this.ed.peers().some((p) => p.name === m);
+    const offered = this.oses.includes(m) || this.open().some((o) => o.spec === m);
+    return !!m && !offered && !this.ed.peers().some((p) => p.name === m);
   }
 
   /** "any Windows computer". */
