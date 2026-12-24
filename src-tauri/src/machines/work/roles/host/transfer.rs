@@ -222,7 +222,8 @@ pub async fn begin(
         .ok_or_else(|| ApiError::internal("This build has no data folder."))?;
     let in_dir = dir.join(IN_DIR);
     check_files(&b.files, &in_dir)?;
-    let checkout = locate(state, from, &b.project).await?;
+    let known = roles.get(&b.binding);
+    let checkout = checkout_for(state, from, &b.project, known.as_deref()).await?;
     let via_lan = matches!(ctx.principal, Principal::Peer { lan: true, .. });
     match roles.get(&b.binding) {
         Some(h) => {

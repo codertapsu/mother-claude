@@ -12,8 +12,11 @@
 //!   for a project this computer has.
 //! * **How long.** It goes with its work: once nothing used it for
 //!   [`KEPT_MS`], or sooner, the one used longest ago first, while all of
-//!   them take more than [`CAP`]. Never while a run, a task or a role still
-//!   has its folder made of it ([`sweep`]).
+//!   them take more than [`CAP`]. Never within [`RECENT_MS`] of its last use,
+//!   nor while a run, a task or a role still has its folder made of it
+//!   ([`sweep`], at the start and each day).
+//! * **One at a time.** Making one and removing it wait for each other: two
+//!   first runs of a project never meet in a half-made one.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +40,9 @@ const RECORD: &str = "repo.json";
 pub const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// What all of them may take together before the oldest go, in bytes.
 pub const CAP: u64 = 10 << 30;
+/// One used this lately stays: its work may be on the way, told what is
+/// there but with no folder of its own yet.
+pub const RECENT_MS: i64 = 60 * 60 * 1000;
 
 /// Whose a repository is, and when it was used.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -59,9 +65,12 @@ fn key(from: &str, project: &str) -> String {
 /// it is not there.
 pub(super) async fn of(state: &AppState, from: &str, project: &str) -> ApiResult<PathBuf> {
     let no_place = || ApiError::internal("This build has no data folder.");
+    let key = key(from, project);
+    let one = state.machines.work.lock_of(&key);
+    let _one = one.lock().await;
     let dir = folder(&state.machines.work).ok_or_else(no_place)?;
-    let dir = dir.join(key(from, project));
-    let top = dir.join(code::safe_name(&name_of(project)));
+    let dir = dir.join(key);
+    let top = dir.join(super::folder_name(&name_of(project)));
     if !top.join(".git").exists() {
         if let Some(why) = super::files::no_room(state, 0) {
             let why = format!("{why}: make room there.");
@@ -134,6 +143,11 @@ fn bytes_of(dir: &Path) -> u64 {
         .sum()
 }
 
+fn used_at(dir: &Path) -> i64 {
+    let kept: Record = crate::persist::read_json(&dir.join(RECORD)).unwrap_or_default();
+    kept.used_at
+}
+
 /// Removes the ones nobody used for long, and the oldest while all of them
 /// take more than `cap`: with the work folders of runs made of them, which
 /// only hold what was built there. None that is in use.
@@ -145,16 +159,21 @@ pub async fn sweep(state: &AppState, now: i64, cap: u64) {
     let mut kept: Vec<(i64, u64, PathBuf)> = dirs
         .map(|e| e.path())
         .filter(|p| p.is_dir())
-        .map(|dir| {
-            let r: Record = crate::persist::read_json(&dir.join(RECORD)).unwrap_or_default();
-            (r.used_at, bytes_of(&dir), dir)
-        })
+        .map(|dir| (used_at(&dir), bytes_of(&dir), dir))
         .collect();
     kept.sort();
     let mut all: u64 = kept.iter().map(|(_, size, _)| size).sum();
     for (used, size, dir) in kept {
-        if (now - used > KEPT_MS || all > cap) && !in_use(state, &dir) && remove(state, &dir).await
-        {
+        if now - used <= KEPT_MS && (all <= cap || now - used <= RECENT_MS) {
+            continue;
+        }
+        let key = dir.file_name().unwrap_or_default().to_string_lossy();
+        let Ok(_one) = state.machines.work.lock_of(&key).try_lock_owned() else {
+            continue;
+        };
+        // Used while the others were looked through.
+        let unused = used_at(&dir) == used && !in_use(state, &dir);
+        if unused && remove(state, &dir).await {
             tracing::info!(
                 size,
                 "removed the code of a project that came with its work"

@@ -679,14 +679,30 @@ async fn a_project_the_other_computer_does_not_have_comes_with_its_run() {
 
     // It stays while it is used, and goes with its work folder: after a
     // while, or to make room.
-    repos::sweep(&w.b.st, now(), repos::CAP).await;
-    assert!(repository.exists() && folder.exists());
+    repos::sweep(&w.b.st, now(), 0).await;
+    assert!(repository.exists() && folder.exists(), "used just now");
     repos::sweep(&w.b.st, now() + repos::KEPT_MS + 1_000, repos::CAP).await;
     assert!(!repository.exists() && !folder.exists());
     let r = w.run(cat(), "allow").await;
     assert!(text(&r).contains("once more"), "{}", text(&r));
-    repos::sweep(&w.b.st, now(), 0).await;
+    repos::sweep(&w.b.st, now() + repos::RECENT_MS + 1_000, 0).await;
     assert!(!repository.exists());
+
+    // Two first runs of a project at once make one repository.
+    let there = &w.b.st;
+    let prepare = |cmd: &str| {
+        let from = w.a.id();
+        let project = w.r.a.to_string_lossy().into_owned();
+        let body = json!({ "project": project, "command": cmd });
+        async move {
+            let body = serde_json::from_value(body).unwrap();
+            machines::work::target::prepare(there, &from, body).await
+        }
+    };
+    let (one, two) = tokio::join!(prepare("echo one"), prepare("echo two"));
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_eq!(one["travels"], true, "{one:#}");
+    assert_eq!(one["checkout"], two["checkout"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

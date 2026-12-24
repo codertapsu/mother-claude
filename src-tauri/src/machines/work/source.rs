@@ -885,6 +885,7 @@ async fn send(
     let mut req =
         code::SnapshotRequest::new(&there.work, epoch, &m::this_name(state), dir.join("code"));
     req.haves = there.haves.clone();
+    req.all_lfs = there.travels;
     req.at = at.map(str::to_string);
     // Every 32nd goes unchained, so old snapshots' commits can go.
     req.chain = !epoch.is_multiple_of(32);

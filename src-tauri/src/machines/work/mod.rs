@@ -186,6 +186,12 @@ pub fn project_folder(data: &Path, at: &Path) -> Option<PathBuf> {
     ours.then(|| work.join(kind).join(id).join(name))
 }
 
+/// The folder a project's code gets here, named after it: a name any
+/// system can keep.
+pub(super) fn folder_name(project: &str) -> String {
+    crate::claude::paths::portable_name(&super::code::safe_name(project)).into_owned()
+}
+
 /// The program a command line starts (its first word, without a folder or
 /// `.exe`), for records that never hold the line itself.
 pub fn program_of(command: &str) -> String {

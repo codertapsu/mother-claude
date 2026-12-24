@@ -148,7 +148,7 @@ fn tree_name(project_name: &str, project: &str) -> String {
     } else {
         project_name.to_string()
     };
-    code::safe_name(&name)
+    super::super::folder_name(&name)
 }
 
 // ─── may it start, and where ───────────────────────────────────────────────────
@@ -227,6 +227,33 @@ async fn room(
     }
 }
 
+/// The repository here a role's worktree is made of: the one it has one of
+/// already, wherever the project is found here by now (its user may have
+/// cloned it since) — what its last work is on, and git's own record of the
+/// worktree, are there. Else [`locate`].
+async fn checkout_for(
+    state: &AppState,
+    from: &str,
+    project: &str,
+    known: Option<&Hosted>,
+) -> ApiResult<PathBuf> {
+    let had = known
+        .map(Hosted::record)
+        .filter(|r| !r.folder.is_empty() && !r.checkout.is_empty());
+    if let Some(r) = had {
+        let git = state.machines.moves.git();
+        let (folder, checkout) = (PathBuf::from(r.folder), PathBuf::from(r.checkout));
+        let kept = tokio::task::spawn_blocking(move || {
+            let (_, main) = code::checkouts(&git, &folder).ok()?;
+            crate::claude::paths::same_dir(&main, &checkout).then_some(checkout)
+        });
+        if let Some(checkout) = kept.await.ok().flatten() {
+            return Ok(checkout);
+        }
+    }
+    locate(state, from, project).await
+}
+
 /// `POST /peer/teams/roles/prepare`: may the role start here now (this
 /// computer's admission, with every role session it runs), where its
 /// worktree is, under which account, whether the lead's newer code would
@@ -254,9 +281,9 @@ pub async fn prepare(
     if b.assistant.is_some() {
         check_control(state, ctx)?;
     }
-    let checkout = locate(state, from, &b.project).await?;
-    let (account, account_name) = chatgpt::account(state, b.assistant, &b.account)?;
     let known = state.machines.work.roles.get(&b.binding);
+    let checkout = checkout_for(state, from, &b.project, known.as_deref()).await?;
+    let (account, account_name) = chatgpt::account(state, b.assistant, &b.account)?;
     if let Some(h) = &known {
         let r = h.record();
         if r.lead != from || r.team != b.team || r.role != b.role || r.in_place.is_some() {

@@ -220,6 +220,13 @@ pub(super) fn is_ancestor(op: &GitOp, top: &Path, a: &str, b: &str) -> Result<bo
     match out.code {
         0 => Ok(true),
         1 => Ok(false),
+        // A commit this repository never had holds nothing of it, nor is it
+        // held by anything here.
+        _ if op.rev(top, &format!("{a}^{{commit}}"))?.is_none()
+            || op.rev(top, &format!("{b}^{{commit}}"))?.is_none() =>
+        {
+            Ok(false)
+        }
         code => Err(CodeError::Git {
             command: "merge-base --is-ancestor".into(),
             code,

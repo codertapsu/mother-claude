@@ -33,6 +33,11 @@ pub enum CodeError {
     },
     #[error("{} is not in a git working tree.", .0.display())]
     NotARepository(PathBuf),
+    #[error(
+        "This clone holds only a part of the project's history (a shallow clone), and the other \
+         computer has none of it: run git fetch --unshallow in it first."
+    )]
+    Shallow,
     #[error("A git operation is in progress here ({0}): finish or abort it first.")]
     InProgress(String),
     #[error("The index has unmerged files: finish the merge first.")]
@@ -120,6 +125,9 @@ pub struct SnapshotRequest {
     pub out_dir: PathBuf,
     /// Copy the Git LFS objects the snapshot names into the move folder.
     pub carry_lfs: bool,
+    /// All of them that no commit of the target's names, and not only those
+    /// changed here: it has nothing of the project but what came this way.
+    pub all_lfs: bool,
     /// Chain this session's earlier snapshots the target has (F6).
     pub chain: bool,
     /// The branch the snapshot names (`refs/heads/…`) when it is not the
@@ -155,6 +163,7 @@ impl SnapshotRequest {
             haves: Vec::new(),
             out_dir: out_dir.into(),
             carry_lfs: true,
+            all_lfs: false,
             chain: true,
             branch: None,
             sync: false,

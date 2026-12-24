@@ -118,6 +118,53 @@ fn a_commits_git_lfs_objects_travel_when_the_target_lacks_them() {
     assert_eq!(send(3, Vec::new()), (2, 0));
 }
 
+/// A computer without the project gets every large file of it, not only the
+/// ones changed here; one that has their commits gets none again.
+#[test]
+fn every_git_lfs_object_travels_with_a_whole_project() {
+    let Some(w) = lfs_world() else {
+        return;
+    };
+    let git = runner();
+    put(&w.src, "new.bin", noise(31, 50_000));
+    let head = w.fx.git(&w.src, &["rev-parse", "HEAD"]);
+    let sent = |epoch: u64, all: bool, haves: Vec<String>| {
+        let dir = w.dir.join(format!("all-{epoch}"));
+        let mut req = SnapshotRequest::new("ses_all", epoch, "machine-a", &dir);
+        req.all_lfs = all;
+        req.haves = haves;
+        let meta = snapshot(&git, &w.src, &req).expect("snapshot");
+        meta.lfs.expect("lfs").carried.len()
+    };
+    assert_eq!(sent(1, false, Vec::new()), 1, "what changed here");
+    assert_eq!(sent(2, true, Vec::new()), 2);
+    assert_eq!(sent(3, true, vec![head]), 1, "it has the commit's own");
+}
+
+/// What a clone lacks, a computer without the project would never get.
+#[test]
+fn a_shallow_clone_travels_only_to_one_that_has_the_project() {
+    let w = World::new();
+    w.seed_with(&[&[("a.txt", "a\n")], &[("a.txt", "b\n")]]);
+    let git = runner();
+    let from = format!("file://{}", w.origin.display());
+    let to = w.src.to_string_lossy().into_owned();
+    w.fx.git(&w.dir, &["clone", "-q", "--depth", "1", &from, &to]);
+    w.clone_to(&w.dst, &[]);
+    assert!(super::super::shallow(&git, &w.src).expect("asked"));
+    assert!(!super::super::shallow(&git, &w.dst).expect("asked"));
+    let send = |epoch: u64, haves: Vec<String>| {
+        let dir = w.dir.join(format!("part-{epoch}"));
+        let mut req = SnapshotRequest::new("ses_part", epoch, "machine-a", &dir);
+        req.haves = haves;
+        snapshot(&git, &w.src, &req)
+    };
+    let refused = send(1, Vec::new());
+    assert!(matches!(refused, Err(CodeError::Shallow)), "{refused:?}");
+    let has = haves(&git, &w.dst, None).expect("haves").haves;
+    send(2, has).expect("it has the rest");
+}
+
 #[test]
 fn git_lfs_objects_travel_in_the_move_folder() {
     let Some(w) = lfs_world() else {

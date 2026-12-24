@@ -520,6 +520,7 @@ async fn send(
     let mut req =
         code::SnapshotRequest::new(&r.id, m::now().max(1) as u64, &this, dir.join("code"));
     req.haves = there.haves.clone();
+    req.all_lfs = there.travels;
     req.chain = false;
     req.label = Some(format!(
         "{} handed over from {}",

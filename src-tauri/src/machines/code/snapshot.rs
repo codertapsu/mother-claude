@@ -462,6 +462,10 @@ pub fn snapshot(
     } else {
         Vec::new()
     };
+    // What this clone lacks a target that has nothing would never get.
+    if bundle_move && req.haves.is_empty() && is_shallow(&op, &top)? {
+        return Err(CodeError::Shallow);
+    }
     // F6: this session's earlier snapshots the target has become extra
     // parents (after base): otherwise `--not <earlier snapshot>` excludes
     // nothing (it is no ancestor) and every move re-sends the last one's.
@@ -638,6 +642,11 @@ pub fn snapshot(
         // target lacks is what none of its own commits holds.
         let blobs = match &at {
             Some(commit) => blobs_not_in(&op, &top, commit, &used)?,
+            None if req.all_lfs => {
+                let mut blobs = blobs_not_in(&op, &top, &snap, &used)?;
+                blobs.extend(blobs_not_in(&op, &top, &index_commit, &used)?);
+                blobs
+            }
             None => changed_blobs(&op, &top, base.as_deref(), &[&snap, &index_commit])?,
         };
         let pointers = lfs_pointers(&op, &top, blobs)?;

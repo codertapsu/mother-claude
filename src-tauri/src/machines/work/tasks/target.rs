@@ -271,7 +271,7 @@ fn tree_name(project_name: &str, project: &str) -> String {
     } else {
         project_name.to_string()
     };
-    code::safe_name(&name)
+    super::super::folder_name(&name)
 }
 
 /// `POST /peer/work/tasks`: a task is coming, with the snapshot's files. A
