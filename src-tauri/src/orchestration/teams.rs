@@ -1277,6 +1277,17 @@ impl Teams {
         Some((team.clone(), team.role_of(session)?.to_string()))
     }
 
+    /// The sessions the roles of running teams have here.
+    pub fn running_sessions(&self) -> std::collections::HashSet<String> {
+        let inner = self.lock();
+        let teams = inner.teams.values().filter(|t| !t.stopped);
+        teams
+            .flat_map(|t| t.roles.values())
+            .filter(|s| s.remote.is_none() && s.stopped_at.is_none())
+            .filter_map(|s| s.session_id.clone())
+            .collect()
+    }
+
     /// What the guard holds a session to (a role session of a running
     /// team whose role limits anything). A stopped team's sessions are not
     /// held: one continued by hand is the user's again.

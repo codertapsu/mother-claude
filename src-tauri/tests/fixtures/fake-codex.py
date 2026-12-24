@@ -463,8 +463,20 @@ class Turn:
             )
             if answer.get("result", {}).get("decision") != "accept":
                 status = "declined"
+        if status == "completed" and not to:
+            self.write(changes)
         item["startedAtMs"] = now_ms()
         self.end({**item, "status": status})
+
+    def write(self, changes):
+        """The files it changes, in its own folder only."""
+        own = os.path.realpath(self.t.data["cwd"])
+        for change in changes:
+            path = os.path.realpath(os.path.join(own, change["path"]))
+            if os.path.isdir(own) and path.startswith(own + os.sep):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("hello\n")
 
     def picture(self, words):
         item = {

@@ -54,6 +54,7 @@ use crate::claude::owned::{self, Caller, EFFORT_LEVELS};
 use crate::server::ws;
 use crate::state::AppState;
 
+mod chatgpt;
 mod packet;
 mod quiet;
 mod remind;
@@ -490,12 +491,6 @@ pub async fn start_role(
             .boards
             .read(&team.project, |b| b.get(id).cloned())
     });
-    if role.is_chatgpt() {
-        return Err(StartError::Refused(format!(
-            "The {} role is ChatGPT's, which this version does not start yet.",
-            role.title
-        )));
-    }
     let decision = choose(state, &team, &role, task.as_ref());
     if team.runs_elsewhere(&role) {
         // That computer admits it itself (with every role session it runs).
@@ -507,6 +502,8 @@ pub async fn start_role(
     // for them as for room.
     let wait = if !state.mcp.enabled() {
         Some(vec![TOOLS_OFF.to_string()])
+    } else if let Some(why) = no_chatgpt(state, &role).await {
+        Some(vec![why])
     } else if let Admission::Wait { reasons } = capacity::admit(state, &req, running) {
         Some(reasons)
     } else {
@@ -533,7 +530,11 @@ pub async fn start_role(
     let st = state.clone();
     let (team_id, role_id) = (team_id.to_string(), role_id.to_string());
     to_the_end(async move {
-        let out = launch(&st, &team, &role, &slot, task.as_ref(), &decision, false).await;
+        let task = task.as_ref();
+        let out = match role.is_chatgpt() {
+            true => chatgpt::launch(&st, &team, &role, &slot, task, &decision).await,
+            false => launch(&st, &team, &role, &slot, task, &decision, false).await,
+        };
         let repeated = st.teams.with_runtime(&team_id, &role_id, |r| {
             r.starting = false;
             r.idle_since = None;
@@ -573,6 +574,15 @@ pub async fn start_role(
     })
     .await
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
+}
+
+/// Why a role ChatGPT runs waits: ChatGPT cannot be used here now. It never
+/// falls back to Claude.
+async fn no_chatgpt(state: &AppState, role: &RoleDef) -> Option<String> {
+    match role.is_chatgpt() {
+        true => crate::chatgpt::elsewhere::why_not_here(state).await,
+        false => None,
+    }
 }
 
 /// Start (or resume) a role that runs on another computer — its template

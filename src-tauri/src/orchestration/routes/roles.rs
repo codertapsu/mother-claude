@@ -117,6 +117,15 @@ pub async fn take_role(
             "Name a session.",
         ));
     }
+    // Who runs a role is its team's setting, and ChatGPT's conversations take
+    // none by hand.
+    crate::chatgpt::claude_only(&state, &sid, "it cannot take a role that runs already.")?;
+    if team.role(&role).is_some_and(|r| r.is_chatgpt()) {
+        return Err(ApiError::conflict(
+            "role_chatgpts",
+            "ChatGPT runs that role: give it to Claude in the team's settings first.",
+        ));
+    }
     let s = state.find_session(&sid).await;
     // One Mother Claude runs (the list may not show it yet): restarted as
     // the role's session.

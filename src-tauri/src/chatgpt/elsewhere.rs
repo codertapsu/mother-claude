@@ -44,6 +44,9 @@ const PICTURE_PATH: &str = "/peer/chatgpt/picture";
 const PICTURE_IN: Duration = Duration::from_secs(6 * 60);
 /// The largest request: four references of 5 MB, as text.
 const PICTURE_BODY_MAX: usize = 30 * 1024 * 1024;
+/// While somebody waits for this computer's own, its account is read again
+/// this often.
+const ASK_AGAIN_MS: i64 = 5 * 60_000;
 /// A choice goes by what a computer said within this long.
 const KNOWN_FOR: Duration = Duration::from_secs(60);
 
@@ -216,6 +219,20 @@ async fn here(state: &AppState, what: Use) -> Result<(), ToolError> {
         Some(("chatgpt_unavailable" | "chatgpt_off", _)) | None => Ok(()),
         Some((code, why)) => Err(ToolError::new(code, why)),
     }
+}
+
+/// Why this computer's own cannot be used now, by what is known of it: for
+/// one who asks again every few seconds.
+pub async fn why_not_here(state: &AppState) -> Option<String> {
+    let name = m::this_name(state);
+    if !state.chatgpt.is_on() {
+        return Some(off(&name).message);
+    }
+    let why = cannot(&name, &m::resources::here(state).await, Use::Talk);
+    if why.is_some() {
+        super::account::refresh_if_older(state, ASK_AGAIN_MS);
+    }
+    why.map(|(_, why)| why)
 }
 
 /// Before a session's first list of tools: what the paired computers have,

@@ -48,6 +48,18 @@ fn isolate() {
     });
 }
 
+/// Claude Code's stand-in for tests whose sessions run (`fake-claude.py`):
+/// before the first [`machine`] of the program.
+#[cfg(unix)]
+pub fn sessions_run() {
+    use std::os::unix::fs::PermissionsExt;
+    isolate();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.py");
+    let _ = std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755));
+    std::env::set_var("MOTHER_CLAUDE_CLI", &fake);
+    std::env::remove_var("MOTHER_CLAUDE_SIDECAR");
+}
+
 /// A call of a tool, under way.
 pub type Called = tokio::task::JoinHandle<Result<Value, String>>;
 

@@ -1,5 +1,7 @@
 //! Whatever runs a role's session on this computer (docs/TEAMS.md "Who runs
-//! a role"): Claude Code, as an owned session with a process of its own.
+//! a role"): Claude Code, as an owned session with a process of its own, or
+//! ChatGPT, as a conversation open in Codex (`chatgpt::threads`). A
+//! session's id says which.
 //!
 //! The rest of the teams asks about a role's session by its id, and never
 //! what runs it: whether it is up and in a turn, whether it sits quiet or
@@ -9,18 +11,27 @@
 //! where that is done. A role on another computer is asked about there, with
 //! these on that computer.
 
+use crate::chatgpt::threads;
 use crate::claude::model::PausedSummary;
 use crate::claude::{control, owned, usage_guard};
 use crate::state::AppState;
 
+/// Session `id` is a ChatGPT conversation.
+fn chatgpts(state: &AppState, id: &str) -> bool {
+    state.chatgpt.threads.has(id)
+}
+
 /// Whether session `id` is up: it can be told something.
 pub(crate) fn is_up(state: &AppState, id: &str) -> bool {
-    state.control.controls(id)
+    state.control.controls(id) || state.chatgpt.threads.busy(id).is_some()
 }
 
 /// Whether session `id` is in a turn; `None` while it is not up.
 pub(crate) fn busy(state: &AppState, id: &str) -> Option<bool> {
-    state.control.is_idle(id).map(|idle| !idle)
+    match chatgpts(state, id) {
+        true => state.chatgpt.threads.busy(id),
+        false => state.control.is_idle(id).map(|idle| !idle),
+    }
 }
 
 /// How a pause of the user's (or a plan limit's) holds session `id`.
@@ -40,10 +51,13 @@ fn asks(state: &AppState, id: &str) -> bool {
 /// pending store what waits for an answer; the session list only what its
 /// files show (background work, a wakeup or a cron job that resumes it:
 /// `background`), as its status may still say working a moment after a card
-/// was answered.
+/// was answered. Codex tells all there is of a ChatGPT conversation.
 pub async fn quiet(state: &AppState, id: &str) -> bool {
     if busy(state, id) != Some(false) {
         return false;
+    }
+    if chatgpts(state, id) {
+        return state.chatgpt.threads.is_quiet(id) && !asks(state, id);
     }
     let stream = owned::live_state(state, id).is_some_and(|l| control::stream_work(&l).any());
     if stream || asks(state, id) || paused(state, id).is_some() {
@@ -61,25 +75,38 @@ pub async fn quiet(state: &AppState, id: &str) -> bool {
 /// `None` between turns, and while something in it waits for an answer or a
 /// pause holds it: those are told on their own.
 pub async fn silent_since(state: &AppState, id: &str) -> Option<i64> {
-    let heard = state.control.turn_heard_at(id)?;
+    let heard = match chatgpts(state, id) {
+        true => state.chatgpt.threads.heard_at(id)?,
+        false => state.control.turn_heard_at(id)?,
+    };
     let told = asks(state, id) || paused(state, id).is_some();
     (!told).then_some(heard)
 }
 
 /// The model session `id` runs with now, while it is up.
 pub(crate) fn model(state: &AppState, id: &str) -> Option<String> {
-    state.control.state(id).and_then(|l| l.model)
+    match busy(state, id).is_some() && chatgpts(state, id) {
+        true => state.chatgpt.threads.model_of(id),
+        false => state.control.state(id).and_then(|l| l.model),
+    }
 }
 
 /// Whether session `id` runs without permission prompts now.
 pub(crate) async fn unprompted(state: &AppState, id: &str) -> bool {
-    owned::runs_unapproved(state, id).await
+    match chatgpts(state, id) {
+        true => state.chatgpt.threads.is_unprompted(id),
+        false => owned::runs_unapproved(state, id).await,
+    }
 }
 
 /// Tell session `id` something: it takes it now, or behind the turn that
 /// runs. `sender`: the right of whoever wrote it to what nobody approves
 /// (`None`: Mother Claude's own words). Whether it took it.
 pub(crate) async fn tell(state: &AppState, id: &str, text: &str, sender: Option<bool>) -> bool {
+    if chatgpts(state, id) {
+        let may = sender.unwrap_or(true);
+        return threads::send(state, may, id, text, &[]).await.is_ok();
+    }
     match sender {
         None => owned::send(state, id, text, &[]).await.is_ok(),
         Some(may) => owned::send_as(state, may, id, text, &[]).await.is_ok(),
@@ -89,7 +116,14 @@ pub(crate) async fn tell(state: &AppState, id: &str, text: &str, sender: Option<
 /// Stop session `id`, in a turn or not; `why` for whoever is asked
 /// something by it.
 pub(crate) async fn stop(state: &AppState, id: &str, why: &str) {
-    if is_up(state, id) {
+    if chatgpts(state, id) {
+        // (What it asked is withdrawn with it.)
+        if let Err(e) = threads::stop(state, id).await {
+            tracing::warn!(session = %id, code = %e.code, "a role's ChatGPT conversation did not stop");
+        }
+        return;
+    }
+    if state.control.controls(id) {
         let _ = owned::kill(state, id).await;
         crate::pending::withdraw_session(state, id, why).await;
     }

@@ -274,14 +274,15 @@ fn words(keys: &[String]) -> String {
 }
 
 /// Where a role works, as far as its conversation is tied to it: its
-/// folder, its worktree, the computer it runs on and its account. A change
-/// to any of them ends its conversation.
-fn place_of(team: &Team, role: &RoleDef) -> [Option<String>; 4] {
+/// folder, its worktree, the computer it runs on, its account and who runs
+/// it. A change to any of them ends its conversation.
+fn place_of(team: &Team, role: &RoleDef) -> [Option<String>; 5] {
     [
         role.folder_slot().map(str::to_string),
         role.worktree.then(String::new),
         role.machine_spec().map(str::to_string),
         Some(team.account_of(&role.id).to_string()),
+        role.assistant.map(|_| "chatgpt".to_string()),
     ]
 }
 
@@ -291,7 +292,7 @@ fn place_changes(before: &Team, after: &Team, id: &str) -> Vec<String> {
         return Vec::new();
     };
     let (b, a) = (place_of(before, b), place_of(after, a));
-    ["folder", "worktree", "machine", "account"]
+    ["folder", "worktree", "machine", "account", "assistant"]
         .iter()
         .zip(b.iter().zip(a.iter()))
         .filter(|(_, (x, y))| x != y)

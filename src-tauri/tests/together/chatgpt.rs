@@ -20,7 +20,7 @@ struct Two {
 }
 
 /// ChatGPT on `m`, turned on and read.
-async fn chatgpt_on(m: &Machine, plays: Value) -> Fake {
+pub async fn chatgpt_on(m: &Machine, plays: Value) -> Fake {
     let codex = Fake::new(plays);
     m.st.chatgpt.use_program(codex.program());
     chatgpt::set_enabled(&m.st, true).await.unwrap();

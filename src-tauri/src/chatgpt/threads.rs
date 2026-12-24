@@ -238,6 +238,9 @@ struct Conversation {
     log: Option<transcript::Log>,
     /// Nothing happened in it since.
     quiet_since: Option<Instant>,
+    /// When Codex last told anything of it (epoch ms): a turn that says
+    /// nothing for long has stalled.
+    heard_at: i64,
     /// Sends to it, one at a time.
     gate: Arc<AsyncMutex<()>>,
     /// Reads of its history, one at a time.
@@ -419,6 +422,42 @@ impl Threads {
     /// A turn of it runs.
     pub fn is_working(&self, id: &str) -> bool {
         self.with(id, |c| c.turn.is_some()) == Some(true)
+    }
+
+    /// Whether one that is open in Codex is in a turn, or a message is on
+    /// its way into one; `None` while it is not open.
+    pub fn busy(&self, id: &str) -> Option<bool> {
+        self.with(id, |c| {
+            let given = c.waiting.iter().any(|w| w.given);
+            (c.open_in.is_some() && c.kept.open).then_some(c.turn.is_some() || given)
+        })
+        .flatten()
+    }
+
+    /// It is between turns, and nothing waits to go into the next one.
+    pub fn is_quiet(&self, id: &str) -> bool {
+        let still = self.with(id, |c| c.running.is_empty() && c.still_waiting().is_empty());
+        self.busy(id) == Some(false) && still == Some(true)
+    }
+
+    /// When Codex last told anything of the turn that runs, or it began.
+    pub fn heard_at(&self, id: &str) -> Option<i64> {
+        self.with(id, |c| {
+            let turn = c.turn.as_ref()?;
+            Some(c.heard_at.max(turn.started_at))
+        })
+        .flatten()
+    }
+
+    /// The model it runs with, as Codex says or as it is set.
+    pub fn model_of(&self, id: &str) -> Option<String> {
+        self.with(id, |c| c.model.clone().or_else(|| c.kept.model.clone()))
+            .flatten()
+    }
+
+    /// It asks nobody before it acts.
+    pub fn is_unprompted(&self, id: &str) -> bool {
+        self.with(id, |c| c.unprompted()) == Some(true)
     }
 
     /// Some conversation is open in Codex: it must keep running.
@@ -684,7 +723,14 @@ pub fn check_effort(effort: &str) -> ApiResult<String> {
 /// How Codex opens a conversation here: its folder, what it may do, who
 /// answers for more, and the person's settings but for the app's own hands —
 /// with Mother Claude's tools, called with `secret` ([`super::tools`]).
-async fn settings(state: &AppState, kept: &Kept, secret: &str) -> Result<Value, RpcError> {
+///
+/// `role`: a team's words for the role it has there, after ours.
+async fn settings(
+    state: &AppState,
+    kept: &Kept,
+    secret: &str,
+    role: Option<&str>,
+) -> Result<Value, RpcError> {
     let own = state
         .chatgpt
         .rpc
@@ -697,6 +743,10 @@ async fn settings(state: &AppState, kept: &Kept, secret: &str) -> Result<Value, 
     let own = own.get("config").unwrap_or(&Value::Null);
     let tools = super::tools::server_for(state, secret);
     let told = tools.is_some().then(|| super::tools::instructions(own));
+    let told = match (told, role) {
+        (Some(ours), Some(role)) => Some(format!("{ours}\n\n{role}")),
+        (ours, role) => ours.or(role.map(str::to_string)),
+    };
     let mut params = json!({
         "cwd": kept.cwd,
         "approvalPolicy": kept.access.approval_policy(),
@@ -782,6 +832,27 @@ async fn begin_new(state: &AppState, req: Start) -> ApiResult<String> {
             "A ChatGPT conversation begins with a message: say what you want first.",
         ));
     }
+    let (prompt, images) = (req.prompt.clone(), req.images.clone());
+    let id = make(state, req, None).await?;
+    // Whoever starts one may say what it may do: checked by the caller.
+    if let Err(e) = send(state, true, &id, &prompt, &images).await {
+        // Nothing was said in it: nobody misses it.
+        forget(state, &id).await;
+        return Err(e);
+    }
+    Ok(id)
+}
+
+/// Open a conversation for a role of a team, told what the role is
+/// (`role`): its id is known before the first message goes in. It stays only
+/// once something was said in it ([`send`]); one nobody uses is
+/// [`forget`]-ed. `req.prompt` and `req.images` are not looked at.
+pub async fn open_for_role(state: &AppState, req: Start, role: String) -> ApiResult<String> {
+    let state = state.clone();
+    to_its_end(async move { make(&state, req, Some(&role)).await }).await
+}
+
+async fn make(state: &AppState, req: Start, role: Option<&str>) -> ApiResult<String> {
     let now = now_ms();
     let mut kept = Kept {
         cwd: req.cwd,
@@ -797,7 +868,7 @@ async fn begin_new(state: &AppState, req: Start) -> ApiResult<String> {
         open: true,
         ..Kept::default()
     };
-    let (process, answer, id) = open_new(state, &kept, |params| {
+    let (process, answer, id) = open_new(state, &kept, role, |params| {
         params["serviceName"] = json!("mother_claude");
         ("thread/start", rpc_error)
     })
@@ -830,12 +901,6 @@ async fn begin_new(state: &AppState, req: Start) -> ApiResult<String> {
     }
     state.chatgpt.save_soon(state);
     publish(state, &id).await;
-    // Whoever starts one may say what it may do: checked by the caller.
-    if let Err(e) = send(state, true, &id, &req.prompt, &req.images).await {
-        // Nothing was said in it: nobody misses it.
-        forget(state, &id).await;
-        return Err(e);
-    }
     Ok(id)
 }
 
@@ -862,7 +927,7 @@ pub async fn copy(state: &AppState, id: &str) -> ApiResult<String> {
 
 async fn fork(state: &AppState, id: &str) -> ApiResult<String> {
     let kept = state.chatgpt.threads.get(id).ok_or_else(|| no_such(id))?;
-    let (process, answer, new) = open_new(state, &kept, |params| {
+    let (process, answer, new) = open_new(state, &kept, None, |params| {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);
         ("thread/fork", open_error)
@@ -907,12 +972,14 @@ async fn fork(state: &AppState, id: &str) -> ApiResult<String> {
 async fn open_new(
     state: &AppState,
     kept: &Kept,
+    role: Option<&str>,
     how: impl FnOnce(&mut Value) -> (&'static str, fn(RpcError) -> ApiError),
 ) -> ApiResult<(u64, Value, String)> {
     let tools = &state.chatgpt.tools;
     let secret = tools.secret_for(None);
     let opened = async {
-        let mut params = settings(state, kept, &secret).await.map_err(rpc_error)?;
+        let params = settings(state, kept, &secret, role).await;
+        let mut params = params.map_err(rpc_error)?;
         params["threadSource"] = json!("user");
         let (method, refused) = how(&mut params);
         let (process, answer) = state
@@ -997,7 +1064,10 @@ async fn open(state: &AppState, id: &str) -> ApiResult<u64> {
         cut_off(state, process, id, None).await;
     }
     let secret = state.chatgpt.tools.secret_for(Some(id));
-    let mut params = settings(state, &kept, &secret).await.map_err(rpc_error)?;
+    // (What it is told it was told when it began: Codex takes no other words
+    // for it later. A role whose charter changed reads it in a message.)
+    let params = settings(state, &kept, &secret, None).await;
+    let mut params = params.map_err(rpc_error)?;
     params["threadId"] = json!(id);
     params["excludeTurns"] = json!(true);
     let (process, answer) = state
@@ -1630,6 +1700,39 @@ async fn close(state: &AppState, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// Open it in Codex again, for a role that goes on in it.
+pub async fn open_again(state: &AppState, id: &str) -> ApiResult<()> {
+    let gate = gate_of(state, id)?;
+    let _one = gate.lock().await;
+    open(state, id).await?;
+    state.chatgpt.threads.with(id, |c| {
+        c.kept.open = true;
+        c.kept.active_at = now_ms();
+    });
+    Ok(())
+}
+
+/// How it is to run from its next turn on, all of it: `None` leaves the
+/// model and the effort to ChatGPT.
+pub async fn set_up(
+    state: &AppState,
+    id: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    access: Access,
+) -> ApiResult<()> {
+    let model = model
+        .map(crate::claude::owned::validate_model)
+        .transpose()?;
+    let effort = effort.map(check_effort).transpose()?;
+    change(state, id, |c| {
+        c.kept.model = model;
+        c.kept.effort = effort;
+        c.kept.access = access;
+    })
+    .await
+}
+
 /// Use it again here (without a message: it opens with the next one).
 pub async fn reopen(state: &AppState, id: &str) -> ApiResult<()> {
     state
@@ -1784,6 +1887,7 @@ pub async fn told(state: &AppState, process: u64, method: &str, params: &Value) 
         return;
     }
     let id = thread;
+    state.chatgpt.threads.with(id, |c| c.heard_at = now_ms());
     if !matches!(
         method,
         "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/plan/delta"
@@ -2410,9 +2514,11 @@ pub fn start_sweeping(state: &AppState) {
 
 /// One round: conversations quiet for `after` are let go, their history here
 /// is dropped when nobody looks at it, and one quiet for a day is not in use
-/// any more.
+/// any more. The one a role of a running team has is its team's to stop
+/// (`orchestration::launcher`).
 pub async fn sweep(state: &AppState, after: Duration) {
     let now = now_ms();
+    let roles = state.teams.running_sessions();
     let mut quiet = Vec::new();
     let mut closed = Vec::new();
     {
@@ -2423,6 +2529,9 @@ pub async fn sweep(state: &AppState, after: Duration) {
                 continue;
             }
             let long = c.quiet_since.is_none_or(|t| t.elapsed() >= after);
+            if roles.contains(id) {
+                continue;
+            }
             if long && c.open_in.is_some() {
                 quiet.push(id.clone());
             }
