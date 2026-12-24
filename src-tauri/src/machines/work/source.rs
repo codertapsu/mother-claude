@@ -28,6 +28,7 @@ use super::{
 use crate::claude::model::{
     GrantOffer, PatternKind, PendingItem, PendingKind, PendingSource, RuleKind,
 };
+use crate::machines::choice::{self, Needs, What};
 use crate::machines::chunks::{self, PutError};
 use crate::machines::grants::Grant;
 use crate::machines::store::PeerRecord;
@@ -210,6 +211,35 @@ pub fn find_machine(state: &AppState, wanted: &str) -> Result<PeerRecord, ToolEr
     })
 }
 
+/// The computer a session names for its work ([`find_machine`]), or the one
+/// chosen now for what it says one must have (`any`, `has:docker`), with
+/// why (`machines::choice`). `refuses`: what else keeps it from a paired
+/// one. Where this computer has as much room, the session does it itself.
+pub(crate) async fn which(
+    state: &AppState,
+    wanted: &str,
+    refuses: &(dyn Fn(&PeerRecord) -> Option<String> + Sync),
+) -> Result<(PeerRecord, Option<String>), ToolError> {
+    let Some(needs) = Needs::read(wanted) else {
+        return find_machine(state, wanted).map(|p| (p, None));
+    };
+    if let Some(why) = needs.problem() {
+        return Err(ToolError::invalid(why));
+    }
+    let chosen = choice::choose(state, &needs, What::Work, true, refuses).await;
+    let c = chosen.map_err(|why| ToolError::new("no_computer", why))?;
+    match c.place.machine() {
+        Some(id) => find_machine(state, id).map(|p| (p, Some(c.why))),
+        None => Err(ToolError::new(
+            "do_it_here",
+            format!(
+                "{}: do it here, with your own tools. Or name another computer (machine_list).",
+                c.why
+            ),
+        )),
+    }
+}
+
 /// Whether this computer may run on `peer` now, or why not.
 pub fn why_not(state: &AppState, peer: &PeerRecord) -> Option<String> {
     let name = peer.display_name();
@@ -262,6 +292,8 @@ pub(crate) struct There {
     shell: String,
     shell_label: String,
     haves: Vec<String>,
+    /// It does not have the project: its code comes with the work.
+    travels: bool,
     /// Why the other computer calls the command dangerous, when it does.
     pub dangerous: Option<String>,
 }
@@ -288,6 +320,7 @@ fn there_of(v: &Value) -> Option<There> {
                     .collect()
             })
             .unwrap_or_default(),
+        travels: v.get("travels").and_then(Value::as_bool).unwrap_or(false),
         dangerous: s("dangerous").map(|d| clip(&d, 300)),
     })
 }
@@ -310,6 +343,22 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// What a card says of a project that is not on the computer `name`.
+pub(crate) fn code_travels(travels: bool, name: &str) -> String {
+    match travels {
+        true => format!(
+            " {name} does not have this project: its code, with its history, goes there into a \
+             folder of Mother Claude's own."
+        ),
+        false => String::new(),
+    }
+}
+
+/// … and of a computer nobody named.
+pub(crate) fn chosen_for(why: Option<&str>) -> String {
+    why.map_or(String::new(), |why| format!(" Chosen as {why}."))
+}
+
 /// The approval card (decision 2): the computer, the folder, the command —
 /// and what a permission could remember of the answer (`pending::rules`:
 /// commands like this one, from this session, this project or any, on
@@ -325,6 +374,7 @@ async fn approve(
     timeout: u64,
     artifacts: Option<&str>,
     dangerous: Option<String>,
+    chosen: Option<&str>,
 ) -> Result<Allowed, ToolError> {
     let name = peer.display_name().to_string();
     let project = counts_as(&asker.project.display().to_string());
@@ -345,10 +395,13 @@ async fn approve(
             .then(|| "Dangerous commands always ask: this one can't be remembered.".to_string()),
         ..Default::default()
     };
-    let folder_there = if cwd.is_empty() {
-        there.checkout.clone()
-    } else {
-        format!("{} › {cwd}", there.checkout)
+    let of = match there.travels {
+        true => project_name.clone(),
+        false => there.checkout.clone(),
+    };
+    let folder_there = match cwd {
+        "" => of,
+        cwd => format!("{of} › {cwd}"),
     };
     let title = format!("Run on {name}: {}", clip(command, 120));
     let item = PendingItem {
@@ -358,8 +411,10 @@ async fn approve(
         tool_name: Some("machine_run".into()),
         title: title.clone(),
         detail: Some(format!(
-            "In {folder_there} on {name} ({}), in a work folder at this session's code.",
-            there.shell_label
+            "In {folder_there} on {name} ({}), in a work folder at this session's code.{}{}",
+            there.shell_label,
+            code_travels(there.travels, &name),
+            chosen_for(chosen),
         )),
         input: Some(json!({
             "machine": peer.id,
@@ -369,6 +424,8 @@ async fn approve(
             "shellLabel": there.shell_label,
             "checkout": there.checkout,
             "folder": there.folder,
+            "travels": there.travels,
+            "chosen": chosen,
             "cwd": cwd,
             "command": command,
             "timeoutSecs": timeout,
@@ -703,7 +760,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         })?),
         None => None,
     };
-    let peer = find_machine(state, &ask.machine)?;
+    let (peer, chosen) = which(state, &ask.machine, &|_| None).await?;
     if let Some(why) = why_not(state, &peer) {
         return Err(ToolError::new("not_allowed", why));
     }
@@ -759,6 +816,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
                 timeout,
                 artifacts.as_deref(),
                 dangerous.clone(),
+                chosen.as_deref(),
             )
             .await?
         }
@@ -779,9 +837,21 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         approved_by: allowed.by,
         grant: allowed.grant,
     };
+    if chosen.is_some() {
+        state.machines.sent.note(&peer.id);
+    }
     let run = begin(state, &peer, &there, order).await?;
     let r = run.wait_end(WAIT_SECS).await;
-    Ok(describe(&r, WAIT_SECS))
+    Ok(with_choice(describe(&r, WAIT_SECS), chosen))
+}
+
+/// What came of the work, and first why it went there when nobody named the
+/// computer.
+pub(crate) fn with_choice(said: String, why: Option<String>) -> String {
+    match why {
+        Some(why) => format!("({why}.)\n{said}"),
+        None => said,
+    }
 }
 
 /// The snapshot of the working tree at `top` — as it is, or its commit `at`

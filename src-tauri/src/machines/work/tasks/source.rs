@@ -31,8 +31,8 @@ use crate::machines::code::{self, TaskBranchError, TaskTip};
 use crate::machines::grants::Grant;
 use crate::machines::store::PeerRecord;
 use crate::machines::work::source::{
-    acting, asker, cut_words, duration_text, files_of, find_machine, tool_err, Asker,
-    APPROVAL_TIMEOUT,
+    acting, asker, chosen_for, code_travels, cut_words, duration_text, files_of, tool_err, which,
+    with_choice, Asker, APPROVAL_TIMEOUT,
 };
 use crate::machines::work::target::FileSpec;
 use crate::machines::work::{Direction, WAIT_SECS};
@@ -120,6 +120,8 @@ struct There {
     os: String,
     account: String,
     haves: Vec<String>,
+    /// It does not have the project: its code comes with the task.
+    travels: bool,
 }
 
 fn there_of(v: &Value) -> Option<There> {
@@ -128,6 +130,7 @@ fn there_of(v: &Value) -> Option<There> {
         checkout: s("checkout").filter(|c| !c.is_empty())?,
         os: s("os").unwrap_or_default(),
         account: s("account").map(|a| clip(&a, 200)).unwrap_or_default(),
+        travels: v.get("travels").and_then(Value::as_bool).unwrap_or(false),
         haves: v
             .get("haves")
             .and_then(Value::as_array)
@@ -148,6 +151,7 @@ fn there_of(v: &Value) -> Option<There> {
 /// remember of the answer (tasks from this session, this project or any,
 /// on that computer; never one that would run without asking: a task is a
 /// free-form prompt, so no pattern narrows it).
+#[allow(clippy::too_many_arguments)]
 async fn approve(
     state: &AppState,
     asker: &Asker,
@@ -156,6 +160,7 @@ async fn approve(
     ask: &Ask,
     mode: &str,
     dangerous: bool,
+    chosen: Option<&str>,
 ) -> Result<Option<String>, ToolError> {
     let name = peer.display_name().to_string();
     let project = counts_as(&asker.project.display().to_string());
@@ -167,8 +172,13 @@ async fn approve(
         tool_name: Some("machine_task".into()),
         title: format!("Hand a task to {name}: {}", clip(&first, 120)),
         detail: Some(format!(
-            "In its own worktree of {} on {name}, at this session's code.",
-            there.checkout
+            "In its own worktree of {} on {name}, at this session's code.{}{}",
+            match there.travels {
+                true => crate::machines::setup::folders::name_of(&project),
+                false => there.checkout.clone(),
+            },
+            code_travels(there.travels, &name),
+            chosen_for(chosen),
         )),
         input: Some(json!({
             "kind": "task",
@@ -176,6 +186,8 @@ async fn approve(
             "machineName": name,
             "os": there.os,
             "checkout": there.checkout,
+            "travels": there.travels,
+            "chosen": chosen,
             "cwd": asker.rel,
             "task": ask.task,
             "firstLine": first,
@@ -262,6 +274,23 @@ fn account_ask(state: &AppState, session: &str) -> AccountAsk {
     }
 }
 
+/// Why no session may run in `mode`, without permission prompts, on `peer`;
+/// `None`: one may.
+fn no_free_mode(state: &AppState, peer: &PeerRecord, mode: &str) -> Option<String> {
+    let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
+    let given = peer.their_grants;
+    if given.is_none_or(|g| g.allows(Grant::Dangerous, lan)) {
+        return None;
+    }
+    Some(format!(
+        "A session that runs in {mode} on {name} needs {name}'s Dangerous permission for this \
+         computer: on {name}, open Computers, press Change on {this}'s card and tick Dangerous — \
+         or hand the task over in the default mode.",
+        name = peer.display_name(),
+        this = m::this_name(state)
+    ))
+}
+
 /// `machine_task`: hands `ask.task` to an owned Claude Code session on
 /// `ask.machine`, in its own worktree at the calling session's code; waits
 /// up to [`WAIT_SECS`] for its turn to end and answers what came back (the
@@ -310,28 +339,19 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         )));
     }
     let dangerous = owned::is_dangerous_mode(Some(&mode));
-    let peer = find_machine(state, &ask.machine)?;
-    if let Some(why) = why_not(state, &peer) {
+    let refuses = |peer: &PeerRecord| {
+        let free = || {
+            dangerous
+                .then(|| no_free_mode(state, peer, &mode))
+                .flatten()
+        };
+        why_not(state, peer).or_else(free)
+    };
+    let (peer, chosen) = which(state, &ask.machine, &refuses).await?;
+    if let Some(why) = refuses(&peer) {
         return Err(ToolError::new("not_allowed", why));
     }
     let name = peer.display_name().to_string();
-    if dangerous {
-        let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
-        if peer
-            .their_grants
-            .is_some_and(|g| !g.allows(Grant::Dangerous, lan))
-        {
-            return Err(ToolError::new(
-                "not_allowed",
-                format!(
-                    "A session that runs in {mode} on {name} needs {name}'s Dangerous permission \
-                     for this computer: on {name}, open Computers, press Change on {this}'s card \
-                     and tick Dangerous — or hand the task over in the default mode.",
-                    this = m::this_name(state)
-                ),
-            ));
-        }
-    }
     let asker = asker(state, caller).await?;
     let project = asker.project.display().to_string();
     let account = account_ask(state, &asker.session);
@@ -373,7 +393,10 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
             "your permission ({})",
             crate::pending::rules::describe(&rule)
         )),
-        None => approve(state, &asker, &peer, &there, &ask, &mode, dangerous).await?,
+        None => {
+            let why = chosen.as_deref();
+            approve(state, &asker, &peer, &there, &ask, &mode, dangerous, why).await?
+        }
     };
     // The task, here.
     let id = super::new_task_id();
@@ -455,9 +478,12 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         drop_there(state, &task);
         return Err(e);
     }
+    if chosen.is_some() {
+        state.machines.sent.note(&peer.id);
+    }
     follow(state, task.clone());
     let r = task.wait_end(WAIT_SECS).await;
-    Ok(describe(&r, WAIT_SECS))
+    Ok(with_choice(describe(&r, WAIT_SECS), chosen))
 }
 
 /// The snapshot taken, sent, and the task started there.

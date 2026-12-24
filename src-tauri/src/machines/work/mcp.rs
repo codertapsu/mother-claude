@@ -71,6 +71,12 @@ fn number(args: &Value, key: &str) -> Result<Option<i64>, ToolError> {
     }
 }
 
+/// How a tool's `machine` names the computer.
+const MACHINE: &str = "The computer: its name or id, as machine_list gives them. Or what it must \
+have, and Mother Claude chooses the one with the most room now: \"any\", \"has:docker\", \
+\"os:windows\", also together (\"os:windows has:docker\"); has: takes the programs machine_list \
+names, and chatgpt.";
+
 pub fn register(r: &mut Registry) {
     r.add(
         def(
@@ -105,7 +111,7 @@ pub fn register(r: &mut Registry) {
              not), sends it, and runs the command there in a kept work folder: a git worktree \
              of that computer's checkout, so build caches the project ignores (target/, \
              node_modules/) survive between runs; that computer's own checkout is never \
-             touched. The user approves each run (or a permission they saved covers it). Write the \
+             touched, and a project it does not have comes with the run. The user approves each run (or a permission they saved covers it). Write the \
              command for that computer's shell (machine_list). Waits up to 10 minutes and \
              returns the exit code, the duration and the output's last 64 KiB — or 'still \
              running' with the run's id: then machine_wait, machine_output, machine_cancel.",
@@ -114,7 +120,7 @@ pub fn register(r: &mut Registry) {
                 "properties": {
                     "machine": {
                         "type": "string",
-                        "description": "The computer: its name or id, as machine_list gives them."
+                        "description": MACHINE
                     },
                     "command": {
                         "type": "string",
@@ -160,7 +166,8 @@ pub fn register(r: &mut Registry) {
             };
             if ask.machine.trim().is_empty() {
                 return Err(ToolError::invalid(
-                    "Name the computer: {\"machine\": \"DESKTOP-PC\"} (machine_list names them).",
+                    "Name the computer: {\"machine\": \"DESKTOP-PC\"} (machine_list names them), or \
+                     what it must have: {\"machine\": \"has:docker\"}.",
                 ));
             }
             source::run(&ctx.state, &ctx.caller, ask)
@@ -176,7 +183,8 @@ pub fn register(r: &mut Registry) {
              a Windows-only change from a Mac. Mother Claude snapshots this project's working \
              tree (uncommitted and untracked files included, ignored ones not), sends it, and \
              starts a session there in its own git worktree at that code (that computer's own \
-             checkout is never touched), with your task as its prompt. Write the task as a full \
+             checkout is never touched, and a project it does not have comes with the task), with \
+             your task as its prompt. Write the task as a full \
              prompt: that session knows nothing of this conversation. The user approves each \
              task. When its turn ends, its commits and the changes it left uncommitted come back \
              as the branch mother-claude/<computer>/<task> in this repository — never checked \
@@ -190,7 +198,7 @@ pub fn register(r: &mut Registry) {
                 "properties": {
                     "machine": {
                         "type": "string",
-                        "description": "The computer: its name or id, as machine_list gives them."
+                        "description": MACHINE
                     },
                     "task": {
                         "type": "string",
@@ -232,7 +240,8 @@ pub fn register(r: &mut Registry) {
             };
             if ask.machine.trim().is_empty() {
                 return Err(ToolError::invalid(
-                    "Name the computer: {\"machine\": \"DESKTOP-PC\"} (machine_list names them).",
+                    "Name the computer: {\"machine\": \"DESKTOP-PC\"} (machine_list names them), or \
+                     what it must have: {\"machine\": \"has:docker\"}.",
                 ));
             }
             tasks::source::hand_over(&ctx.state, &ctx.caller, ask)

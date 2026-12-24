@@ -1277,9 +1277,10 @@ fn read_as<R>(
 }
 
 /// The computer (its id) a `machine_run` or `machine_task` names in its
-/// input. `None` for one no permission answers for: a computer that is not
-/// paired, a dangerous command, a task that would run without permission
-/// prompts.
+/// input, or what it says one must have (`any`, `has:docker`) as it is
+/// written there. `None` for one no permission answers for: a computer that
+/// is not paired, a dangerous command, a task that would run without
+/// permission prompts.
 fn machine_named(state: &AppState, item: &PendingItem, project: Option<&str>) -> Option<String> {
     let tool = item.tool_name.as_deref()?;
     let tool = tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX)?;
@@ -1291,8 +1292,16 @@ fn machine_named(state: &AppState, item: &PendingItem, project: Option<&str>) ->
         "machine_task" => crate::claude::owned::is_dangerous_mode(input("permissionMode")),
         _ => return None,
     };
-    let peer = crate::machines::work::source::find_machine(state, input("machine")?).ok()?;
-    (!dangerous).then_some(peer.id)
+    let named = input("machine")?;
+    let id = match crate::machines::choice::Needs::read(named) {
+        Some(_) => named.to_string(),
+        None => {
+            crate::machines::work::source::find_machine(state, named)
+                .ok()?
+                .id
+        }
+    };
+    (!dangerous).then_some(id)
 }
 
 /// The permission that allows `item` at once (counted as used), if any.

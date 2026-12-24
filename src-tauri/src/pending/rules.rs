@@ -750,8 +750,9 @@ pub fn session_tool_ask<'a>(item: &'a PendingItem, project: Option<&'a str>) -> 
 /// other computers, as a rule for runs or tasks there reads it, so what the
 /// rule covers asks nothing at all: `machine_run` with its command and
 /// `machine_task` on the computer `machine` (its id), and the tools that
-/// look at one or stop it, whichever it is. Mother Claude's own ask for the
-/// run or the task still decides on its own.
+/// look at one or stop it, whichever it is — as is one that is still to be
+/// chosen (`any`, `has:docker`). Mother Claude's own ask for the run or the
+/// task still decides on its own.
 pub fn machine_tool_asks<'a>(
     item: &'a PendingItem,
     project: Option<&'a str>,
@@ -775,7 +776,15 @@ pub fn machine_tool_asks<'a>(
         project,
         ..Default::default()
     };
+    let open = machine.is_some_and(|m| crate::machines::choice::Needs::read(m).is_some());
     match (tool, machine) {
+        ("machine_run" | "machine_task", Some(_)) if open => vec![Ask {
+            any_target: true,
+            ..ask(match tool {
+                "machine_run" => RuleKind::Run,
+                _ => RuleKind::Task,
+            })
+        }],
         ("machine_run", Some(m)) => vec![Ask {
             machine: Some(m),
             subject: input("command").map(str::trim),

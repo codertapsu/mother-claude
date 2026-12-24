@@ -1155,6 +1155,14 @@ fn a_rule_for_another_computer_reads_claude_codes_own_prompt_for_its_tools() {
     );
     let other = call("machine_run", json!({ "command": "cargo publish" }));
     assert!(!covers(&builds, &other, Some(MAC)));
+    // One that is still to be chosen: Mother Claude's own card for the run
+    // decides, once it is.
+    assert!(covers(&builds, &run, Some("has:docker")));
+    assert!(!covers(
+        &builds,
+        &call("machine_task", json!({})),
+        Some("any")
+    ));
     // A task is no run; what looks at either is covered by both.
     let tasks = rule(RuleKind::Task, None, &[], RuleScope::Session);
     let task = call("machine_task", json!({ "task": "Fix the build" }));
