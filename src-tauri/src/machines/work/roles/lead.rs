@@ -132,14 +132,18 @@ fn why_not(state: &AppState, peer: &crate::machines::store::PeerRecord) -> Optio
     crate::machines::work::source::why_not(state, peer)
 }
 
-/// The paired computer the role's `machine` names, ready for it, or why
-/// not in the user's words.
+/// The paired computer the role's `machine` names, or the one it was given
+/// (`placed`, or where it is already), ready for it, or why not in the
+/// user's words.
 fn resolve(
     state: &AppState,
     role: &RoleDef,
     slot: &RoleSlot,
+    placed: Option<&str>,
 ) -> Result<crate::machines::store::PeerRecord, String> {
-    let spec = role.machine.as_deref().unwrap_or_default();
+    let there = slot.remote.as_ref().map(|r| r.machine.as_str());
+    let given = placed.or(there);
+    let spec = role.machine_spec().or(given).unwrap_or_default();
     let Some(parsed) = super::parse_spec(spec) else {
         return Err(format!("The {} role names no computer.", role.title));
     };
@@ -182,8 +186,8 @@ fn resolve(
 
 /// The paired computer a role runs on, or would start on now: the one its
 /// own folder is on, else the one its `machine` names (for an `os:`, the
-/// one it ran on before). `None` when it runs here, or names no computer
-/// this one knows.
+/// one it ran on before), else the one it was given. `None` when it runs
+/// here, or names no computer this one knows.
 pub fn computer_of(
     state: &AppState,
     team: &Team,
@@ -193,10 +197,15 @@ pub fn computer_of(
     let id = match team.in_place_on(role) {
         Some(id) => id,
         None => {
-            let parsed = super::parse_spec(role.machine_spec()?)?;
-            let candidates = super::candidates(state);
-            let prefer = slot.remote.as_ref().map(|r| r.machine.as_str());
-            super::pick(&parsed, &candidates, prefer).ok()?.id.clone()
+            let there = slot.remote.as_ref().map(|r| r.machine.as_str());
+            match role.machine_spec() {
+                Some(spec) => {
+                    let parsed = super::parse_spec(spec)?;
+                    let candidates = super::candidates(state);
+                    super::pick(&parsed, &candidates, there).ok()?.id.clone()
+                }
+                None => there?.to_string(),
+            }
         }
     };
     state.machines.store_read(|f| f.peer(&id).cloned())
@@ -336,6 +345,11 @@ pub struct Place {
 /// place none: only the binding is made known), then that computer admits
 /// (its own `capacity::admit`) and starts it. The task is claimed for the
 /// session before it starts, as for a local role.
+///
+/// A role ChatGPT runs is opened there first: ChatGPT names the
+/// conversation, the task is claimed for that one, and then its first
+/// message goes in. `placed`: the computer it was given, when neither its
+/// template nor its folder names one.
 pub async fn start(
     state: &AppState,
     team: &Team,
@@ -343,6 +357,7 @@ pub async fn start(
     slot: &RoleSlot,
     task: Option<&Task>,
     decision: &router::Decision,
+    placed: Option<&str>,
 ) -> Result<String, StartError> {
     if let Err(e) = m::using(state) {
         return Err(StartError::Refused(e.message));
@@ -361,10 +376,15 @@ pub async fn start(
             machine,
             there_folder.as_ref().map_or("", |f| f.path.as_str()),
         ),
-        None => resolve(state, role, slot),
+        None => resolve(state, role, slot, placed),
     }
     .map_err(StartError::Refused)?;
     let name = peer.display_name().to_string();
+    let chatgpts = role.is_chatgpt();
+    // An older one would start Claude Code for it.
+    if chatgpts && !peer.capabilities.iter().any(|c| c == super::CHATGPT) {
+        return Err(StartError::Waiting(vec![super::chatgpt_update(&name)]));
+    }
     // A review needs the tools that read a task's change and give the
     // verdict: on a computer whose team tools have none yet, it waits for
     // that computer's update.
@@ -450,6 +470,7 @@ pub async fn start(
             "held": held,
             "resume": resume,
             "at": at,
+            "assistant": role.assistant,
         });
         if let Some(p) = &in_place {
             ask["inPlace"] = json!(p);
@@ -569,7 +590,13 @@ pub async fn start(
             }),
             ..Default::default()
         });
-    let assigned = launcher::claim_for(state, team, role, task, &session, decision, begin);
+    let claim = |session: &str, begin: Option<Begin>| {
+        launcher::claim_for(state, team, role, task, session, decision, begin)
+    };
+    let mut assigned = match chatgpts {
+        true => None,
+        false => claim(&session, begin.clone()),
+    };
     // A new binding is kept before that computer hears of it. A start that
     // fails or waits from here on, or whose answer never arrives, goes on
     // with the same one — the next `prepare` says whether it is known there,
@@ -637,18 +664,14 @@ pub async fn start(
         fallback_model: launcher::fallback_models(state, &decision.choice),
         budget_usd: launcher::session_budget(state, team, role),
         priority: task.map(|t| t.priority).unwrap_or(2),
+        assistant: role.assistant,
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
-    let opening = launcher::opening(
-        state,
-        team,
-        role,
-        &session,
-        task,
-        resume.is_some(),
-        Some(&place),
-    );
+    let first = |session: &str, resumed: bool| {
+        launcher::opening(state, team, role, session, task, resumed, Some(&place))
+    };
+    let mut opening = (!chatgpts).then(|| first(&session, resume.is_some()));
     let mut ask = json!({
         "sessionId": session,
         "resume": resume,
@@ -660,7 +683,7 @@ pub async fn start(
         "task": task.map(|t| t.id),
         "review": task.is_some_and(Task::is_review),
         "spec": spec,
-        "prompt": opening.text,
+        "prompt": opening.as_ref().map_or("", |o| o.text.as_str()),
         "account": account_ask(state, team, &role.id),
     });
     if let Some(p) = &in_place {
@@ -690,12 +713,19 @@ pub async fn start(
             reasons.iter().map(|r| format!("on {name}: {r}")).collect(),
         ));
     }
-    let session = v
+    let named = v
         .get("session")
         .and_then(Value::as_str)
         .filter(|s| owned::is_uuid(s))
-        .map(str::to_string)
-        .unwrap_or(session);
+        .map(str::to_string);
+    if chatgpts && named.is_none() {
+        return Err(StartError::Failed(format!("{name} answered oddly.")));
+    }
+    let session = named.unwrap_or(session);
+    let resumed = match chatgpts {
+        true => v.get("resumed").and_then(Value::as_bool) == Some(true),
+        false => resume.is_some(),
+    };
     let folder = v
         .get("folder")
         .and_then(Value::as_str)
@@ -723,10 +753,28 @@ pub async fn start(
         decision,
         Some(told),
     );
-    for m in opening.carried.reached() {
+    note_status(state, &binding, true, false, &session);
+    if chatgpts {
+        // The task and the role are its: it may ask for them at once.
+        assigned = claim(&session, begin);
+        let words = first(&session, resumed);
+        // (One started with nothing to do yet is told nothing: it waits.)
+        let said = match words.text.trim().is_empty() {
+            true => Ok(Value::Null),
+            false => say(state, team, &peer.id, &binding, &words.text).await,
+        };
+        if let Err(e) = said {
+            launcher::give_back(state, team, &session, "its session did not start");
+            let bound = state.teams.get(&team.id);
+            let team = bound.as_ref().unwrap_or(team);
+            stop(state, team, &role.id, "its first message did not go in").await;
+            return Err(StartError::Failed(e.message));
+        }
+        opening = Some(words);
+    }
+    for m in opening.into_iter().flat_map(|o| o.carried.reached()) {
         crate::orchestration::delegation::publish_message(state, &team.id, &m);
     }
-    note_status(state, &binding, true, false, &session);
     // In place: the task it was handed starts where that computer read its
     // checkout before the session started.
     let head = v
@@ -774,8 +822,9 @@ pub async fn start(
         &remote,
         json!({
             "session": session,
-            "resumed": resume.is_some(),
+            "resumed": resumed,
             "inPlace": in_place.is_some(),
+            "assistant": role.assistant,
         }),
     );
     crate::server::ws::publish_notice(
@@ -904,18 +953,21 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
     let Some(r) = slot.remote.clone() else {
         return false;
     };
-    let path = format!("/peer/teams/roles/{}/message", r.binding);
-    call(
-        state,
-        &r.machine,
-        "POST",
-        &path,
-        Some(&json!({ "text": text })),
-        &acting(state, team),
-        CALL,
-    )
-    .await
-    .is_ok()
+    say(state, team, &r.machine, &r.binding, text).await.is_ok()
+}
+
+/// Mother Claude's own words into the session of `binding` on `machine`.
+async fn say(
+    state: &AppState,
+    team: &Team,
+    machine: &str,
+    binding: &str,
+    text: &str,
+) -> ApiResult<Value> {
+    let path = format!("/peer/teams/roles/{binding}/message");
+    let body = json!({ "text": text });
+    let acting = acting(state, team);
+    call(state, machine, "POST", &path, Some(&body), &acting, CALL).await
 }
 
 /// Whether `machine` gave this computer its `dangerous` grant on the path
@@ -1357,6 +1409,8 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
                 let says = |what: &str| v.get(what).and_then(Value::as_bool).unwrap_or(false);
                 s.place_wanted = says("placeWanted");
                 s.place_due = says("placeDue");
+                let waits = v.get("waits").and_then(Value::as_str);
+                s.waits = waits.map(|w| w.chars().filter(|c| !c.is_control()).take(300).collect());
                 s.session = v
                     .get("session")
                     .and_then(Value::as_str)

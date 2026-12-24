@@ -6,9 +6,10 @@
 //!   (`machines::resources`): a ChatGPT that is turned on, signed in and not
 //!   used up. Nothing is started there to find out.
 //! * **What it takes** is the permission to drive that computer's sessions
-//!   (`control`), as starting a conversation there does. Each picture is an
-//!   audit line there, with the asking computer's name: it uses the plan of
-//!   whoever is signed in there.
+//!   (`control`), as starting a conversation there does; for a role of a
+//!   team, its `run` as for any role there. Each picture is an audit line
+//!   there, with the asking computer's name: it uses the plan of whoever is
+//!   signed in there.
 //! * **This computer's own first**; another one's only when it cannot, or
 //!   when it is named. A picture comes back as bytes and is saved here
 //!   (`mcp::sessions::picture`); nothing is written into a folder there. So
@@ -29,6 +30,7 @@ use crate::claude::uievents::sniff_image;
 use crate::machines::grants::Grant;
 use crate::machines::resources::{peers, Resources};
 use crate::machines::store::PeerRecord;
+use crate::machines::work::roles;
 use crate::machines::{self as m};
 use crate::mcp::sessions::target::{self, Place};
 use crate::mcp::ToolError;
@@ -56,6 +58,8 @@ pub enum Use {
     /// A conversation.
     Talk,
     Picture,
+    /// A role of a team, which runs there (`machines::work::roles`).
+    Role,
 }
 
 /// Why the ChatGPT of a computer cannot be used now, from what it says it
@@ -113,14 +117,19 @@ fn not_allowed(state: &AppState, peer: &PeerRecord, what: Use) -> Option<String>
     if let Some(why) = target::why_not(state, &peer.id, Grant::Control) {
         return Some(why);
     }
-    let old = what == Use::Picture && !peer.capabilities.iter().any(|c| c == SHARED);
-    old.then(|| {
-        format!(
-            "The Mother Claude on {} makes no pictures for other computers yet: ask the user to \
-             update it there.",
-            peer.display_name()
-        )
-    })
+    let lists = |capability: &str| peer.capabilities.iter().any(|c| c == capability);
+    match what {
+        Use::Talk => None,
+        Use::Picture => (!lists(SHARED)).then(|| {
+            format!(
+                "The Mother Claude on {} makes no pictures for other computers yet: ask the user \
+                 to update it there.",
+                peer.display_name()
+            )
+        }),
+        Use::Role if !lists(roles::CHATGPT) => Some(roles::chatgpt_update(peer.display_name())),
+        Use::Role => m::work::source::why_not(state, peer),
+    }
 }
 
 /// Whether `machine` shares its ChatGPT: with a folder for conversations
@@ -202,6 +211,13 @@ pub(crate) async fn find(
 
 /// This computer's own.
 async fn here(state: &AppState, what: Use) -> Result<(), ToolError> {
+    if what == Use::Role {
+        // A team asks every few seconds.
+        let why = why_not_here(state).await;
+        return why.map_or(Ok(()), |why| {
+            Err(ToolError::new("chatgpt_unavailable", why))
+        });
+    }
     let name = m::this_name(state);
     if !state.chatgpt.is_on() {
         return Err(off(&name));

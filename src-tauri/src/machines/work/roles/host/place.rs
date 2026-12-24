@@ -176,7 +176,7 @@ pub(super) async fn prepare_in_place(
     p: &InPlace,
 ) -> ApiResult<Value> {
     check_control(state, ctx)?;
-    let (account, account_name) = task_account(state, &b.account)?;
+    let (account, account_name) = super::chatgpt::account(state, b.assistant, &b.account)?;
     let place = check_place(state, from, &b.team, &b.role, &account, p)?;
     let base = place.base(&b.role);
     let synced = synced_with(state, from, &place.folder);
@@ -210,9 +210,9 @@ pub(super) async fn prepare_in_place(
         account: Some(account),
         lead: false,
         team: Some(super::super::team_there(from, &b.team)),
-        assistant: None,
+        assistant: b.assistant,
     };
-    if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
+    if let Some(reasons) = super::room(state, &req, &running).await {
         return Ok(json!({
             "admitted": false,
             "reasons": reasons,

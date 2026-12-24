@@ -169,6 +169,7 @@ pub(super) fn new_record(
         permission_mode: String::new(),
         model: None,
         effort: None,
+        assistant: None,
         account_name: None,
         paths: Vec::new(),
         owns: Vec::new(),
@@ -508,18 +509,14 @@ pub(super) async fn take_code(
 /// it sits between turns with nothing of it running and nothing asked
 /// (`409 role_busy`: the lead tries again).
 async fn free(state: &AppState, r: &HostedRecord) -> ApiResult<()> {
-    let quiet = match r.session.as_deref() {
-        Some(s) if state.machines.work.tasks.sessions_live() => {
-            crate::orchestration::runner::quiet(state, s).await
-        }
-        _ => true,
+    let live = r.assistant.is_some() || state.machines.work.tasks.sessions_live();
+    let quiet = match r.session.as_deref().filter(|_| live) {
+        Some(s) => crate::orchestration::runner::quiet(state, s).await,
+        None => true,
     };
     match quiet {
         true => Ok(()),
-        false => Err(ApiError::conflict(
-            "role_busy",
-            "The role's session works here: its next task's code waits until its turn ends.",
-        )),
+        false => Err(at_work()),
     }
 }
 
@@ -614,15 +611,25 @@ pub async fn code(state: &AppState, from: &str, binding: &str, b: CodeBody) -> A
             ));
         }
         let held = match &r.session {
+            Some(s) if alive && r.assistant.is_some() => Some(Still::Conversation(
+                crate::chatgpt::threads::hold(state, s)
+                    .await
+                    .map_err(|_| at_work())?,
+            )),
             Some(s) if alive && state.machines.work.tasks.sessions_live() => {
-                Some((s, still(state, s)?))
+                Some(Still::Session(s, still(state, s)?))
             }
             _ => None,
         };
         let set = take_code(state, &h, false, Some(b.taken)).await;
-        if let Some((session, held)) = held {
-            state.control.reopen(session);
-            drop(held);
+        match held {
+            Some(Still::Session(session, held)) => {
+                state.control.reopen(session);
+                drop(held);
+            }
+            // What was written to it meanwhile goes in now.
+            Some(Still::Conversation(held)) => drop(held),
+            None => {}
         }
         // Its session runs on either way; what failed is said beside it.
         h.update(|r| {
@@ -655,6 +662,21 @@ pub async fn code(state: &AppState, from: &str, binding: &str, b: CodeBody) -> A
     Ok(json!({ "set": false, "results": results, "haves": haves.haves }))
 }
 
+/// A role's session kept between two turns while its files change.
+enum Still<'a> {
+    /// Closed to messages, and opened again.
+    Session(&'a str, crate::claude::switch::Restarting),
+    /// Messages wait meanwhile (`chatgpt::threads::hold`).
+    Conversation(tokio::sync::OwnedMutexGuard<()>),
+}
+
+fn at_work() -> ApiError {
+    ApiError::conflict(
+        "role_busy",
+        "The role's session works here: its next task's code waits until its turn ends.",
+    )
+}
+
 /// The role's session closed to messages while its files change, as one
 /// that restarts is (`switch::Restarting`): a turn that began half way would
 /// read two codes at once.
@@ -667,12 +689,7 @@ fn still(state: &AppState, session: &str) -> ApiResult<crate::claude::switch::Re
     };
     close_for_restart(state, session, &FOR)
         .map(|(_, held)| held)
-        .map_err(|_| {
-            ApiError::conflict(
-                "role_busy",
-                "The role's session works here: its next task's code waits until its turn ends.",
-            )
-        })
+        .map_err(|_| at_work())
 }
 
 /// What the role's session did since the last result, taken for task `task`

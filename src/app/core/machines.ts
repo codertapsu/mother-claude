@@ -943,6 +943,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   teamFreshCode: 'give a team’s role the newest code for each task',
   resources: 'say what is on it and how busy it is',
   chatgptShared: 'share its ChatGPT',
+  teamChatGpt: 'run a team’s roles with its ChatGPT',
   introductions: 'be introduced to your other computers',
   revokeEverywhere: 'take Revoke everywhere',
 };

@@ -1718,6 +1718,20 @@ pub async fn open_again(state: &AppState, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// Keep it between two turns while its files change under it: whatever is
+/// written to it meanwhile goes in once this is let go of. `session_busy`
+/// while a turn of it runs.
+pub async fn hold(state: &AppState, id: &str) -> ApiResult<tokio::sync::OwnedMutexGuard<()>> {
+    let held = gate_of(state, id)?.lock_owned().await;
+    if state.chatgpt.threads.busy(id) == Some(true) {
+        return Err(ApiError::conflict(
+            "session_busy",
+            "ChatGPT works in this conversation: wait until its answer is there.",
+        ));
+    }
+    Ok(held)
+}
+
 /// How it is to run from its next turn on, all of it: `None` leaves the
 /// model and the effort to ChatGPT.
 pub async fn set_up(
@@ -2521,10 +2535,11 @@ pub fn start_sweeping(state: &AppState) {
 /// One round: conversations quiet for `after` are let go, their history here
 /// is dropped when nobody looks at it, and one quiet for a day is not in use
 /// any more. The one a role of a running team has is its team's to stop
-/// (`orchestration::launcher`).
+/// (`orchestration::launcher`), here or on the computer the team is of.
 pub async fn sweep(state: &AppState, after: Duration) {
     let now = now_ms();
-    let roles = state.teams.running_sessions();
+    let mut roles = state.teams.running_sessions();
+    roles.extend(crate::machines::work::roles::running_sessions(state));
     let mut quiet = Vec::new();
     let mut closed = Vec::new();
     {

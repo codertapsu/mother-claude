@@ -372,6 +372,8 @@ pub struct RemoteStatus {
     /// two tasks too. A computer that does not say: neither.
     pub place_wanted: bool,
     pub place_due: bool,
+    /// What it waits for between its turns there: ChatGPT's plan is used up.
+    pub waits: Option<String>,
     pub session: Option<String>,
     /// Results made there.
     pub results: u32,
@@ -707,10 +709,14 @@ impl Team {
     }
 
     /// Whether a role's sessions run on another computer: its folder is on
-    /// one ([`Team::in_place_on`]), or the role names one (`machine`: it
-    /// works there on the lead's code).
+    /// one ([`Team::in_place_on`]), the role names one (`machine`: it works
+    /// there on the lead's code), or it was given one when it first started,
+    /// where it stays.
     pub fn runs_elsewhere(&self, role: &RoleDef) -> bool {
-        role.machine_spec().is_some() || self.in_place_on(role).is_some()
+        let given = |s: &RoleSlot| s.remote.is_some();
+        role.machine_spec().is_some()
+            || self.in_place_on(role).is_some()
+            || self.roles.get(&role.id).is_some_and(given)
     }
 
     /// The team's other folders a role's sessions may use (`--add-dir`):

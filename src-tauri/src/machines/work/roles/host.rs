@@ -46,6 +46,7 @@ use super::{
     audit, is_binding_id, liveness, publish, HostState, Hosted, HostedRecord, InPlace, RoleSpec,
     WorkThere, AGENTS_FILE, IN_DIR, RESULTS_DIR,
 };
+use crate::claude::model::Assistant;
 use crate::claude::owned::{self, Caller};
 use crate::machines::chunks::{self, AppendError, Refusal};
 use crate::machines::code::{self, TaskResult, TaskResultRequest, TaskTip};
@@ -53,7 +54,7 @@ use crate::machines::work::target::{check_control, check_dangerous, locate, File
 use crate::machines::work::tasks::target::{task_account, AccountAsk};
 use crate::machines::{self as m, moves};
 use crate::mcp::{ToolError, ToolOutput};
-use crate::orchestration::capacity::{self, Admission, StartRequest};
+use crate::orchestration::capacity::{self, Admission, RunningWorker, StartRequest};
 use crate::orchestration::launcher::{self, RoleLaunch};
 use crate::orchestration::router::ModelChoice;
 use crate::orchestration::{runner, templates};
@@ -61,6 +62,7 @@ use crate::server::context::{ClientContext, Principal};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+mod chatgpt;
 mod place;
 mod transfer;
 
@@ -180,6 +182,9 @@ pub struct PrepareBody {
     /// result ([`StartBody::taken`]): the commit its worktree is to be at.
     #[serde(default)]
     pub at: Option<String>,
+    /// Who runs it, when it is not Claude ([`RoleSpec::assistant`]).
+    #[serde(default)]
+    pub assistant: Option<Assistant>,
 }
 
 fn check_ids(binding: &str, team: &str, role: &str) -> ApiResult<()> {
@@ -199,9 +204,27 @@ fn check_ids(binding: &str, team: &str, role: &str) -> ApiResult<()> {
 /// can be resumed (its transcript is here, nothing else holds it).
 async fn resumable(state: &AppState, r: &HostedRecord, id: &str) -> bool {
     let ours = r.session.as_deref() == Some(id) || r.previous.iter().any(|p| p == id);
+    if ours && r.assistant.is_some() {
+        return state.chatgpt.threads.has(id);
+    }
     ours && owned::is_uuid(id)
         && state.transcript_path(id).await.is_some_and(|p| p.is_file())
         && !owned::live_elsewhere(state, id).await
+}
+
+/// Why a role waits here now: ChatGPT cannot run it, or there is no room.
+async fn room(
+    state: &AppState,
+    req: &StartRequest,
+    running: &[RunningWorker],
+) -> Option<Vec<String>> {
+    if let Some(why) = chatgpt::waits(state, req.assistant).await {
+        return Some(vec![why]);
+    }
+    match capacity::admit(state, req, running) {
+        Admission::Wait { reasons } => Some(reasons),
+        Admission::Admit => None,
+    }
 }
 
 /// `POST /peer/teams/roles/prepare`: may the role start here now (this
@@ -228,8 +251,11 @@ pub async fn prepare(
     if let Some(p) = &b.in_place {
         return prepare_in_place(state, ctx, from, &b, p).await;
     }
+    if b.assistant.is_some() {
+        check_control(state, ctx)?;
+    }
     let checkout = locate(state, from, &b.project).await?;
-    let (account, account_name) = task_account(state, &b.account)?;
+    let (account, account_name) = chatgpt::account(state, b.assistant, &b.account)?;
     let known = state.machines.work.roles.get(&b.binding);
     if let Some(h) = &known {
         let r = h.record();
@@ -258,9 +284,9 @@ pub async fn prepare(
         account: Some(account),
         lead: false,
         team: Some(super::team_there(from, &b.team)),
-        assistant: None,
+        assistant: b.assistant,
     };
-    if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
+    if let Some(reasons) = room(state, &req, &running).await {
         return Ok(json!({
             "admitted": false,
             "reasons": reasons,
@@ -403,10 +429,11 @@ fn check_spec(s: &RoleSpec) -> ApiResult<()> {
     if owned::validate_model(&s.model).ok().as_deref() != Some(s.model.as_str()) {
         return Err(bad("The model."));
     }
-    if s.effort
-        .as_deref()
-        .is_some_and(|e| !owned::EFFORT_LEVELS.contains(&e))
-    {
+    let effort_ok = |e: &str| match s.assistant {
+        Some(_) => crate::chatgpt::threads::check_effort(e).is_ok(),
+        None => owned::EFFORT_LEVELS.contains(&e),
+    };
+    if s.effort.as_deref().is_some_and(|e| !effort_ok(e)) {
         return Err(bad("The effort."));
     }
     if s.fallback_model.as_deref().is_some_and(|f| {
@@ -447,6 +474,10 @@ fn write_agents(state: &AppState, binding: &str, agents: Option<&Value>) -> Opti
 /// name, the guard's callback, the role definitions) — or resumed there.
 /// Records the spawn until the app turns task sessions on.
 ///
+/// A role ChatGPT runs is only opened: its conversation's id, which ChatGPT
+/// gives, is in the answer, and its first message comes as the next ones do
+/// ([`message`]), once the lead claimed the task for that id.
+///
 /// A role that works in place takes no code: its folder is checked again
 /// (`control`, trusted, a repository for a worktree role, in no other
 /// team) and its session starts in it as a local role's does — in its
@@ -468,6 +499,14 @@ pub async fn start(
         || b.account.name.len() > 200
     {
         return Err(bad("The session, its first message or the account."));
+    }
+    let theirs = b.spec.assistant;
+    if theirs.is_some() {
+        check_control(state, ctx)?;
+        // It asks before it changes anything, and is told what to do later.
+        if b.spec.permission_mode != "default" || !b.prompt.is_empty() {
+            return Err(bad("The permission mode or the first message."));
+        }
     }
     let dangerous = owned::is_dangerous_mode(Some(&b.spec.permission_mode));
     check_dangerous(state, ctx, dangerous)?;
@@ -538,7 +577,7 @@ pub async fn start(
         }
     }
     let r = h.record();
-    let (account, account_name) = task_account(state, &b.account)?;
+    let (account, account_name) = chatgpt::account(state, theirs, &b.account)?;
     // Its folder (and the others its session may use), as at every start
     // of a session here.
     let place = match &b.in_place {
@@ -554,9 +593,9 @@ pub async fn start(
         account: Some(account.clone()),
         lead: false,
         team: Some(super::team_there(from, &r.team)),
-        assistant: None,
+        assistant: theirs,
     };
-    if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
+    if let Some(reasons) = room(state, &req, &running).await {
         h.update(|r| {
             if r.state != HostState::Error {
                 r.state = HostState::Stopped;
@@ -565,6 +604,102 @@ pub async fn start(
         publish(state);
         return Ok(json!({ "state": "waiting", "reasons": reasons }));
     }
+    // In place: where the work of the task it starts with begins, read
+    // before its session can change anything (the lead's board keeps it).
+    let head = head_in_place(state, &r).await;
+    let account = Under {
+        id: account,
+        name: account_name,
+    };
+    let started = match theirs {
+        Some(_) => {
+            let folder = place.as_ref().map_or(&r.folder, |p| &p.folder);
+            let before = b.resume.as_deref();
+            let open = chatgpt::open(state, &r, &b.spec, folder, before).await?;
+            Started {
+                session: open.id,
+                mode: b.spec.permission_mode.clone(),
+                resumed: open.resumed,
+            }
+        }
+        None => claude_session(state, ctx, &h, &b, place.as_ref(), &account).await?,
+    };
+    let session = started.session;
+    let now = m::now();
+    let spec = b.spec.clone();
+    h.update(|r| {
+        if let Some(old) = r.session.take().filter(|o| *o != session) {
+            r.previous.push(old);
+            if r.previous.len() > 10 {
+                let excess = r.previous.len() - 10;
+                r.previous.drain(..excess);
+            }
+        }
+        r.session = Some(session.clone());
+        r.state = HostState::Running;
+        r.error = None;
+        r.started_at = Some(now);
+        r.stopped_at = None;
+        r.heard_at = now;
+        r.permission_mode = started.mode.clone();
+        r.model = Some(spec.model.clone());
+        r.effort = spec.effort.clone();
+        r.assistant = spec.assistant;
+        r.paths = spec.paths.clone();
+        r.owns = spec.owns.clone();
+        r.read_only = spec.read_only;
+        r.dangerous = dangerous;
+        r.account = theirs.is_none().then(|| account.id.clone());
+        r.account_name = theirs.is_none().then(|| account.name.clone());
+        r.via_lan = Some(matches!(ctx.principal, Principal::Peer { lan: true, .. }));
+        r.spec = Some(spec);
+        if let Some(p) = place {
+            // The team's other folders it may use, as of this start.
+            r.in_place = Some(p);
+        }
+    });
+    state.machines.work.roles.save(&h);
+    audit(state, "machine.role.start", &h.record());
+    publish(state);
+    let mut answer = json!({
+        "state": "started",
+        "session": session,
+        "resumed": started.resumed,
+        "folder": r.folder,
+        "base": h.peek(|r| r.base.clone()),
+        "status": status_view(state, &h),
+    });
+    if let Some(head) = head {
+        answer["head"] = json!(head);
+    }
+    Ok(answer)
+}
+
+/// The account of this computer a role's session runs under.
+struct Under {
+    id: String,
+    name: String,
+}
+
+/// A role's session as it started here.
+struct Started {
+    session: String,
+    mode: String,
+    /// It goes on in the role's last conversation.
+    resumed: bool,
+}
+
+/// Start (or resume) the owned session of a role Claude runs, for
+/// [`start`], in its worktree or in `place`.
+async fn claude_session(
+    state: &AppState,
+    ctx: &ClientContext,
+    h: &Arc<Hosted>,
+    b: &StartBody,
+    place: Option<&InPlace>,
+    account: &Under,
+) -> ApiResult<Started> {
+    let r = h.record();
     if let Some(id) = &b.resume {
         if !resumable(state, &r, id).await {
             return Err(ApiError::conflict(
@@ -573,6 +708,7 @@ pub async fn start(
             ));
         }
     }
+    let dangerous = owned::is_dangerous_mode(Some(&b.spec.permission_mode));
     let may_dangerous = dangerous && ctx.may_dangerous();
     let mode = owned::launch_mode(
         Some(&b.spec.permission_mode),
@@ -584,13 +720,16 @@ pub async fn start(
             desktop: true,
         },
     )?;
-    let account_env = state.accounts.env(&account).map_err(owned::account_error)?;
+    let account_env = state
+        .accounts
+        .env(&account.id)
+        .map_err(owned::account_error)?;
     // Where it starts, with `-w` or not, and what its `addDirs` are
     // relative to: its worktree in our data folder; in place, as a local
     // role — its own worktree once Claude Code made it (a resumed
     // conversation is there too), else the folder, with `-w <role>` when
     // the role uses one.
-    let (cwd, worktree, dirs_in) = match &place {
+    let (cwd, worktree, dirs_in) = match place {
         None => (r.folder.clone(), None, PathBuf::from(&r.folder)),
         Some(p) => {
             let tree = p.base(&r.role);
@@ -616,10 +755,10 @@ pub async fn start(
             .map(|d| dirs_in.join(d).to_string_lossy().into_owned())
             .chain(place.iter().flat_map(|p| p.add_folders.iter().cloned()))
             .collect(),
-        account: account.clone(),
+        account: account.id.clone(),
         may_dangerous,
     };
-    let agents = write_agents(state, binding, b.spec.agents.as_ref());
+    let agents = write_agents(state, &h.binding, b.spec.agents.as_ref());
     let choice = ModelChoice::new(&b.spec.model, b.spec.effort.as_deref());
     let resume = b.resume.clone().map(|id| (id, false));
     let mut opts = launcher::launch_options(
@@ -636,9 +775,6 @@ pub async fn start(
     opts.account_env = account_env;
     opts.fallback_model = b.spec.fallback_model.clone();
     let session = b.session_id.clone();
-    // In place: where the work of the task it starts with begins, read
-    // before its session can change anything (the lead's board keeps it).
-    let head = head_in_place(state, &r).await;
     if !state.machines.work.tasks.sessions_live() {
         // Checked as it would be, then only recorded.
         crate::machines::lease::check_launch(state, &session)
@@ -668,8 +804,8 @@ pub async fn start(
             "permissionMode": mode,
             "model": opts.model,
             "effort": opts.effort,
-            "account": account,
-            "accountName": account_name,
+            "account": account.id,
+            "accountName": account.name,
             "prompt": b.prompt,
             "argv": argv,
         }));
@@ -680,52 +816,11 @@ pub async fn start(
             .await
             .map_err(owned::spawn_error)?;
     }
-    let now = m::now();
-    let spec = b.spec.clone();
-    h.update(|r| {
-        if let Some(old) = r.session.take().filter(|o| *o != session) {
-            r.previous.push(old);
-            if r.previous.len() > 10 {
-                let excess = r.previous.len() - 10;
-                r.previous.drain(..excess);
-            }
-        }
-        r.session = Some(session.clone());
-        r.state = HostState::Running;
-        r.error = None;
-        r.started_at = Some(now);
-        r.stopped_at = None;
-        r.heard_at = now;
-        r.permission_mode = mode.clone();
-        r.model = Some(spec.model.clone());
-        r.effort = spec.effort.clone();
-        r.paths = spec.paths.clone();
-        r.owns = spec.owns.clone();
-        r.read_only = spec.read_only;
-        r.dangerous = dangerous;
-        r.account = Some(account.clone());
-        r.account_name = Some(account_name.clone());
-        r.via_lan = Some(matches!(ctx.principal, Principal::Peer { lan: true, .. }));
-        r.spec = Some(spec);
-        if let Some(p) = place {
-            // The team's other folders it may use, as of this start.
-            r.in_place = Some(p);
-        }
-    });
-    state.machines.work.roles.save(&h);
-    audit(state, "machine.role.start", &h.record());
-    publish(state);
-    let mut started = json!({
-        "state": "started",
-        "session": session,
-        "folder": r.folder,
-        "base": h.peek(|r| r.base.clone()),
-        "status": status_view(state, &h),
-    });
-    if let Some(head) = head {
-        started["head"] = json!(head);
-    }
-    Ok(started)
+    Ok(Started {
+        session,
+        mode,
+        resumed: b.resume.is_some(),
+    })
 }
 
 // ─── its status, messages, stop and removal ────────────────────────────────────
@@ -736,7 +831,7 @@ fn unprompted(state: &AppState, r: &HostedRecord) -> bool {
     r.dangerous
         || r.session.as_deref().is_some_and(|s| {
             let mode = owned::live_state(state, s).and_then(|l| l.permission_mode);
-            owned::is_dangerous_mode(mode.as_deref())
+            owned::is_dangerous_mode(mode.as_deref()) || state.chatgpt.threads.is_unprompted(s)
         })
 }
 
@@ -827,6 +922,10 @@ pub async fn status(
         let (wanted, due) = crate::orchestration::capacity::place_wanted(state, &team, &running);
         v["placeWanted"] = json!(wanted);
         v["placeDue"] = json!(due);
+        // What a role ChatGPT runs waits for between turns: its plan.
+        if state.chatgpt.account.used_up().is_some() {
+            v["waits"] = json!(chatgpt::waits(state, r.assistant).await);
+        }
     }
     if q.head {
         if let Some(head) = head_in_place(state, &h.record()).await {
@@ -902,7 +1001,10 @@ pub async fn message(
     }
     let now = m::now();
     h.update(|r| r.heard_at = now);
-    if state.machines.work.tasks.sessions_live() {
+    if r.assistant.is_some() {
+        let may = sender.is_none() || ctx.may_dangerous();
+        crate::chatgpt::threads::send(state, may, &session, &b.text, &[]).await?;
+    } else if state.machines.work.tasks.sessions_live() {
         match &sender {
             None => owned::send(state, &session, &b.text, &[]).await?,
             Some(_) => owned::send_as(state, ctx.may_dangerous(), &session, &b.text, &[]).await?,
@@ -1004,7 +1106,9 @@ pub(crate) async fn stop_here(state: &AppState, h: &Arc<Hosted>, why: &str) {
     let r = h.record();
     if let Some(s) = r.session.as_deref() {
         if liveness(state, &r).0 {
-            if state.machines.work.tasks.sessions_live() {
+            if r.assistant.is_some() {
+                runner::stop(state, s, why).await;
+            } else if state.machines.work.tasks.sessions_live() {
                 let _ = state.control.stop_and_wait(s, STOP_WAIT).await;
                 crate::pending::withdraw_session(state, s, why).await;
             } else {
@@ -1329,6 +1433,7 @@ mod tests {
             fallback_model: None,
             budget_usd: Some(5.0),
             priority: 2,
+            assistant: None,
         }
     }
 

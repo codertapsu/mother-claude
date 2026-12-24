@@ -815,6 +815,8 @@ impl Charter<'_> {
                         notes.push(format!("on {name}"));
                     } else if let Some(spec) = r.machine_spec() {
                         notes.push(format!("on {}", computer_words(spec)));
+                    } else if let Some(given) = team.slot(&r.id).remote {
+                        notes.push(format!("on {}", given.machine_name));
                     }
                 }
                 format!("{} ({})", r.title, notes.join(", "))
@@ -1050,8 +1052,8 @@ impl Charter<'_> {
         format!(
             "- ChatGPT runs {}: writing, pictures and a second look suit it. It changes files \
              only in its own paths, and can run nothing that changes any: no builds, no tests \
-             that write, no commits. What it finished is in its folder as it left it: where the \
-             project is in git, commit it once you accept it.\n",
+             that write, no commits. What it finished here is in its folder as it left it: where \
+             the project is in git, commit it once you accept it.\n",
             and_list(theirs)
         )
     }
@@ -1064,6 +1066,20 @@ impl Charter<'_> {
         if let Some(p) = self.place {
             if role.read_only {
                 return String::new();
+            }
+            if role.is_chatgpt() {
+                // (It commits nothing itself: `by_hand`.)
+                return match &p.in_place {
+                    Some(own) => format!(
+                        "- You work in {} on {}: what you change stays there, and Mother Claude \
+                         tells the lead where it stands when you finish a task with task_done.\n",
+                        own.folder, p.machine_name
+                    ),
+                    None => "- When you finish a task with task_done, Mother Claude brings what \
+                             you changed to the lead's computer as that task's own branch, for \
+                             the lead to review and merge: there is nothing for you to commit.\n"
+                        .to_string(),
+                };
             }
             if let Some(own) = &p.in_place {
                 let commits = match own.worktree {
@@ -3181,6 +3197,12 @@ mod tests {
             let role = both.role(id).unwrap();
             pin(format!("with-chatgpt.{id}"), charter(&both, role));
         }
+        // … the writer on the computer that has ChatGPT.
+        let writer = both.role("copywriter").unwrap();
+        pin(
+            "with-chatgpt.copywriter-elsewhere".into(),
+            charter_for(&both, writer, Some(&place(true))),
+        );
         // A role that runs on another computer, and what the others are
         // told about it.
         let mut cross = team_of(templates::builtins().remove(0));

@@ -61,6 +61,14 @@
 //! as its board calls do, with the binding. The thread itself stays on the
 //! lead's computer.
 //!
+//! **ChatGPT's roles** ([`CHATGPT`], docs/TEAMS.md "Who runs a role"). A
+//! role ChatGPT runs works on a computer that has it, with that computer's
+//! ChatGPT and plan, which takes its `control` grant as any conversation
+//! started there does. ChatGPT names its conversations itself: such a start
+//! only opens one, told what the role is ([`host::start`]), the lead claims
+//! the task for it, and the first message follows as any message to the
+//! role does.
+//!
 //! **Records.** Both computers audit starts, stops, removals and results
 //! (the team, the role, the computer — never a task's text); the computer
 //! that runs a role keeps its record in `<app data>/machines/work/roles/
@@ -82,6 +90,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::target::FileSpec;
+use crate::claude::model::Assistant;
 use crate::machines::code::TaskTip;
 use crate::orchestration::capacity::RunningWorker;
 use crate::orchestration::guard::Rule;
@@ -133,6 +142,11 @@ pub const FRESH_CODE: &str = "teamFreshCode";
 /// role's team owns ([`RoleSpec::owns`]) besides the role's own paths. A
 /// computer without it runs no role that has both.
 pub const OWNS: &str = "teamOwns";
+/// The capability a computer lists when it runs roles of ChatGPT's for
+/// others, with its own ChatGPT ([`RoleSpec::assistant`]). Asked only of one
+/// that lists it, never of one that has said nothing yet: an older one would
+/// start Claude Code for such a role.
+pub const CHATGPT: &str = "teamChatGpt";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).
@@ -469,6 +483,12 @@ pub fn owns_update(name: &str) -> String {
     format!("Update Mother Claude on {name}: it does not hold a role to what its team owns yet.")
 }
 
+/// Why a role ChatGPT runs cannot run on a computer that does not list
+/// [`CHATGPT`].
+pub fn chatgpt_update(name: &str) -> String {
+    format!("Update Mother Claude on {name}: it runs no roles of ChatGPT's yet.")
+}
+
 /// Whether `spec` names this computer itself (its name or id).
 pub fn names_this(state: &AppState, spec: &str) -> bool {
     let s = spec.trim();
@@ -597,6 +617,9 @@ pub struct RoleSpec {
     pub budget_usd: Option<f64>,
     /// 0 (highest) … 3, for admission.
     pub priority: u8,
+    /// Who runs it, when it is not Claude ([`CHATGPT`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
 }
 
 /// A role this computer runs for another one, as it keeps it (`role.json`;
@@ -644,6 +667,9 @@ pub struct HostedRecord {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// Who runs it, when it is not Claude: this computer's ChatGPT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
     /// The account its session runs under here (its name).
     #[serde(default)]
     pub account_name: Option<String>,
@@ -1056,6 +1082,7 @@ pub fn audit(state: &AppState, action: &str, r: &HostedRecord) {
             "folder": r.folder,
             "state": r.state,
             "permissionMode": r.permission_mode,
+            "assistant": r.assistant,
             "dangerous": r.dangerous,
             "results": r.results,
             "inPlace": r.in_place.is_some(),
@@ -1071,7 +1098,8 @@ pub fn liveness(state: &AppState, r: &HostedRecord) -> (bool, bool) {
     let Some(s) = r.session.as_deref() else {
         return (false, false);
     };
-    if !state.machines.work.tasks.sessions_live() {
+    // (A ChatGPT conversation is never only recorded.)
+    if r.assistant.is_none() && !state.machines.work.tasks.sessions_live() {
         return (r.state == HostState::Running, false);
     }
     match runner::busy(state, s) {
@@ -1137,10 +1165,7 @@ pub fn running(state: &AppState) -> Vec<RunningWorker> {
                 session_id: r.session.clone()?,
                 project: r.checkout.clone(),
                 role: r.role.clone(),
-                model: state
-                    .control
-                    .state(r.session.as_deref().unwrap_or_default())
-                    .and_then(|l| l.model)
+                model: runner::model(state, r.session.as_deref().unwrap_or_default())
                     .or(r.model.clone())
                     .unwrap_or_default(),
                 lead: false,
@@ -1152,6 +1177,15 @@ pub fn running(state: &AppState) -> Vec<RunningWorker> {
                 team: Some(team_there(&r.lead, &r.team)),
             })
         })
+        .collect()
+}
+
+/// The sessions the roles this computer runs for others have here now, as
+/// far as their leads know: nobody else lets go of one.
+pub fn running_sessions(state: &AppState) -> Vec<String> {
+    let all = state.machines.work.roles.all();
+    all.iter()
+        .filter_map(|h| h.peek(|r| r.session.clone().filter(|_| r.state == HostState::Running)))
         .collect()
 }
 

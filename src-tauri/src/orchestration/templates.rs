@@ -1825,6 +1825,7 @@ mod tests {
         }
         let ok = serde_json::json!({
             "assistant": "chatgpt", "model": "gpt-6.3-astra", "effort": "ultra", "paths": ["copy/**"],
+            "machine": "os:macos",
         });
         let t = with_role(role(ok)).unwrap();
         assert!(t.roles[1].is_chatgpt());
@@ -1842,7 +1843,6 @@ mod tests {
             ("permissionMode", serde_json::json!("default")),
             ("budgetUsd", serde_json::json!(2.0)),
             ("effort", serde_json::json!("Very high!")),
-            ("machine", serde_json::json!("os:macos")),
         ] {
             let mut t = with_role(role(serde_json::json!({
                 "assistant": "chatgpt", field: value,

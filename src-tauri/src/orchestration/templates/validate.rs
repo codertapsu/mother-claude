@@ -186,8 +186,7 @@ fn validate_teams(t: &Template, r: &mut Report) {
 }
 
 /// What a role ChatGPT runs cannot have (docs/TEAMS.md "Who runs a role"):
-/// what leads a team, what only Claude Code does, and a computer or a folder
-/// elsewhere.
+/// what leads a team, and what only Claude Code does.
 fn validate_chatgpt(role: &RoleDef, at: &dyn Fn(&str) -> String, r: &mut Report) {
     if role.lead {
         r.error(
@@ -219,9 +218,6 @@ fn validate_chatgpt(role: &RoleDef, at: &dyn Fn(&str) -> String, r: &mut Report)
         .is_some_and(|e| crate::chatgpt::threads::check_effort(e).is_err())
     {
         r.error(at("effort"), "Not an effort ChatGPT has.");
-    }
-    if role.machine_spec().is_some() {
-        r.error(at("machine"), "A role ChatGPT runs works on this computer.");
     }
 }
 

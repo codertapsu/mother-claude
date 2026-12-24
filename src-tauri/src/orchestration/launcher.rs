@@ -54,7 +54,7 @@ use crate::claude::owned::{self, Caller, EFFORT_LEVELS};
 use crate::server::ws;
 use crate::state::AppState;
 
-mod chatgpt;
+pub(crate) mod chatgpt;
 mod packet;
 mod quiet;
 mod remind;
@@ -493,9 +493,11 @@ pub async fn start_role(
             .read(&team.project, |b| b.get(id).cloned())
     });
     let decision = choose(state, &team, &role, task.as_ref());
-    if team.runs_elsewhere(&role) {
+    let placed = chatgpt::place(state, &team, &role, &slot).await;
+    if team.runs_elsewhere(&role) || matches!(placed, Ok(Some(_))) {
         // That computer admits it itself (with every role session it runs).
-        return start_remote(state, team, role, slot, task, decision).await;
+        let at = placed.ok().flatten();
+        return start_remote(state, team, role, slot, task, decision, at).await;
     }
     let req = request(&team, &role, &decision, task.as_ref());
     let now = now_ms();
@@ -503,6 +505,8 @@ pub async fn start_role(
     // for them as for room.
     let wait = if !state.mcp.enabled() {
         Some(vec![TOOLS_OFF.to_string()])
+    } else if let Err(why) = placed {
+        Some(vec![why])
     } else if let Some(why) = no_chatgpt(state, &role).await {
         Some(vec![why])
     } else if let Admission::Wait { reasons } = capacity::admit(state, &req, running) {
@@ -587,8 +591,8 @@ async fn no_chatgpt(state: &AppState, role: &RoleDef) -> Option<String> {
 }
 
 /// Start (or resume) a role that runs on another computer — its template
-/// names one, or its own folder is on one — there
-/// (`machines::work::roles::lead::start`): that computer's own admission
+/// names one, its own folder is on one, or it was given one (`placed`) —
+/// there (`machines::work::roles::lead::start`): that computer's own admission
 /// decides, and a role it makes wait waits here with its reasons ("on
 /// DESKTOP-PC: …"); a refusal (offline, no Run permission, …) is the
 /// role's last error, tried again a minute later.
@@ -599,6 +603,7 @@ async fn start_remote(
     slot: RoleSlot,
     task: Option<Task>,
     decision: router::Decision,
+    placed: Option<String>,
 ) -> Result<String, StartError> {
     let (team_id, role_id) = (team.id.clone(), role.id.clone());
     claim(state, &team, &role)?;
@@ -611,6 +616,7 @@ async fn start_remote(
             &slot,
             task.as_ref(),
             &decision,
+            placed.as_deref(),
         )
         .await;
         let now = now_ms();

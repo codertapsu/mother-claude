@@ -611,6 +611,8 @@ export function capabilityText(cap: string): string {
       return tr('say what is on it and how busy it is');
     case 'chatgptShared':
       return tr('share its ChatGPT');
+    case 'teamChatGpt':
+      return tr('run a team’s roles with its ChatGPT');
     case 'introductions':
       return tr('be introduced to your other computers');
     case 'revokeEverywhere':

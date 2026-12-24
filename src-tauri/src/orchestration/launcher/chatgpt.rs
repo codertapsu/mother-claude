@@ -9,8 +9,10 @@
 //! process writes a conversation.
 
 use super::*;
+use crate::chatgpt::elsewhere;
 use crate::chatgpt::threads::{self, Start};
 use crate::claude::model::Access;
+use crate::mcp::sessions::target::Place;
 use crate::server::error::ApiError;
 
 /// ChatGPT does not have that conversation any more, or not to go on with.
@@ -40,8 +42,81 @@ async fn go_on(
             let _ = threads::rename(state, &copy, name).await;
             Ok(Some(copy))
         }
-        Err(e) if is_gone(&e) => Ok(None),
+        Err(e) if is_gone(&e) => {
+            if e.code == "chatgpt_conversation_gone" {
+                // Nothing can be read in it here either.
+                threads::forget(state, id).await;
+            }
+            Ok(None)
+        }
         Err(e) => Err(e),
+    }
+}
+
+/// The paired computer whose ChatGPT runs a role nobody named a computer
+/// for: this computer's own comes first, and a role stays where its
+/// conversation is. `None`: it runs here, or where its template says. Else
+/// why ChatGPT is ready nowhere now.
+pub(super) async fn place(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    slot: &RoleSlot,
+) -> Result<Option<String>, String> {
+    let has_one = |id: &str| state.chatgpt.threads.has(id);
+    let stays = team.runs_elsewhere(role) || slot.session_id.as_deref().is_some_and(has_one);
+    if !role.is_chatgpt() || stays {
+        return Ok(None);
+    }
+    match elsewhere::find(state, None, elsewhere::Use::Role).await {
+        Ok(Place::Here) => Ok(None),
+        Ok(Place::Peer { id, .. }) => Ok(Some(id)),
+        Err(e) => Err(e.message),
+    }
+}
+
+/// A role's conversation, open in Codex and told what the role is, with
+/// nothing said in it yet.
+pub(crate) struct Opened {
+    pub id: String,
+    /// It goes on in the role's last one, or in a copy of that.
+    pub resumed: bool,
+}
+
+/// Open a role's conversation in folder `cwd` under `name`: `before`, its
+/// last one, when ChatGPT still has it, else a new one. It changes nothing
+/// by itself (`Access::Read`).
+pub(crate) async fn open(
+    state: &AppState,
+    before: Option<&str>,
+    name: &str,
+    cwd: String,
+    told: String,
+    choice: &ModelChoice,
+) -> Result<Opened, ApiError> {
+    if let Some(id) = before {
+        if let Some(id) = go_on(state, id, name, told.clone(), choice).await? {
+            return Ok(Opened { id, resumed: true });
+        }
+    }
+    let start = Start {
+        cwd,
+        model: Some(choice.model.clone()).filter(|m| m != CHATGPTS_OWN),
+        effort: choice.effort.clone(),
+        access: Access::Read,
+        name: Some(name.to_string()),
+        ..Default::default()
+    };
+    let id = threads::open_for_role(state, start, told).await?;
+    Ok(Opened { id, resumed: false })
+}
+
+/// Its first message did not go in: closed again, as it was.
+pub(crate) async fn close(state: &AppState, open: &Opened) {
+    match open.resumed {
+        true => crate::orchestration::runner::stop(state, &open.id, "its role did not start").await,
+        // Nothing was said in it: nobody misses it.
+        false => threads::forget(state, &open.id).await,
     }
 }
 
@@ -71,7 +146,6 @@ pub(super) async fn launch(
         .home(&team.account)
         .unwrap_or_else(|| state.home.clone());
     let cwd = owned::launch_cwd(&home, &folder, caller_of(team)).map_err(fail)?;
-    let name = team.session_name(&role.id);
     let choice = &decision.choice;
     // Its last conversation, when that was ChatGPT's — but for a task sent
     // back past its rounds, which a new one takes.
@@ -80,30 +154,12 @@ pub(super) async fn launch(
         .session_id
         .as_deref()
         .filter(|id| !slot.foreign && !fresh && state.chatgpt.threads.has(id));
+    let name = team.session_name(&role.id);
     let told = super::charter(team, role);
-    let went_on = match before {
-        Some(id) => go_on(state, id, &name, told.clone(), choice)
-            .await
-            .map_err(fail)?,
-        None => None,
-    };
-    let resumed = went_on.is_some();
-    let id = match went_on {
-        Some(id) => id,
-        None => {
-            let start = Start {
-                cwd,
-                model: Some(choice.model.clone()).filter(|m| m != CHATGPTS_OWN),
-                effort: choice.effort.clone(),
-                access: Access::Read,
-                name: Some(name),
-                ..Default::default()
-            };
-            threads::open_for_role(state, start, told)
-                .await
-                .map_err(fail)?
-        }
-    };
+    let opened = open(state, before, &name, cwd, told, choice)
+        .await
+        .map_err(fail)?;
+    let id = opened.id.clone();
     let begin = match task {
         Some(t) if t.status == TaskStatus::Todo => {
             crate::orchestration::work::begin_of(state, team, role, t).await
@@ -118,7 +174,7 @@ pub(super) async fn launch(
         text,
         carried,
         goals_told,
-    } = opening(state, team, role, &id, task, resumed, None);
+    } = opening(state, team, role, &id, task, opened.resumed, None);
     // (One started with nothing to do yet is told nothing: it waits.)
     let said = match text.trim().is_empty() {
         true => Ok(()),
@@ -134,11 +190,7 @@ pub(super) async fn launch(
         state.teams.update(&team.id, |t| {
             t.roles.insert(role.id.clone(), slot.clone());
         });
-        match resumed {
-            true => crate::orchestration::runner::stop(state, &id, "its role did not start").await,
-            // Nothing was said in it: nobody misses it.
-            false => threads::forget(state, &id).await,
-        }
+        close(state, &opened).await;
         return Err(fail(e));
     }
     let started = Started {

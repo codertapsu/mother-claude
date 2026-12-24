@@ -2,21 +2,28 @@
 //! fake `claude` —, ChatGPT runs a role — the fake Codex. What it does in a
 //! turn stands in its task, in square brackets (`fake-codex.py`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::chatgpt;
+use mother_claude_lib::machines::code::GitRunner;
 use mother_claude_lib::orchestration::{launcher, runner, scheduler};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::chatgpt::chatgpt_on;
 use crate::codex::Fake;
-use crate::two::{machine, sessions_run, Machine};
+use crate::two::{machine, pair, sessions_run, Machine};
+
+/// What the two computers of one user let each other do.
+const GRANTS: &[&str] = &["view", "control", "move", "run"];
 
 struct Team {
+    /// The team's computer.
     m: Machine,
+    /// The one that has ChatGPT, when that is another.
+    on: Option<Machine>,
     codex: Fake,
     project: PathBuf,
     id: String,
@@ -29,6 +36,57 @@ async fn team(more: Value) -> Team {
     let m = machine(&MemoryLookup::new()).await;
     let codex = chatgpt_on(&m, json!({})).await;
     let project = m.folder("campaign");
+    team_in(m, None, codex, project, more).await
+}
+
+/// The same team on a computer without ChatGPT, paired with one that has it;
+/// the project is in git, and on both.
+async fn team_apart() -> Team {
+    sessions_run();
+    let lookup = MemoryLookup::new();
+    let (m, on) = (machine(&lookup).await, machine(&lookup).await);
+    let codex = chatgpt_on(&on, json!({})).await;
+    pair(&m, &on, GRANTS).await;
+    let origin = m.folder("origin.git");
+    git(&origin, &["init", "--bare", "-q", "."]);
+    let (here, there) = (m.folder("projects"), on.folder("projects"));
+    let url = origin.to_string_lossy().into_owned();
+    git(&here, &["clone", "-q", &url, "campaign"]);
+    let project = here.join("campaign");
+    std::fs::write(project.join("README.md"), "The campaign.\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "seed"]);
+    git(&project, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git(&there, &["clone", "-q", &url, "campaign"]);
+    let paths = json!({ m.id(): here, on.id(): there });
+    let root = json!({ "upsert": [{ "name": "projects", "paths": paths }] });
+    let (s, v) = m.call("PUT", "/roots", Some(root)).await;
+    assert!(s.is_success(), "{v}");
+    on.wait("/roots", "the root", |v| {
+        v.to_string().contains("\"projects\"")
+    })
+    .await;
+    // What the other one has is known.
+    m.wait("/machines/resources", "its ChatGPT", |v| {
+        v["machines"][0]["has"]["chatgpt"]["state"] == "ready"
+    })
+    .await;
+    team_in(m, Some(on), codex, project, json!({})).await
+}
+
+fn git(at: &Path, args: &[&str]) -> String {
+    let op = GitRunner::new().isolated().begin().unwrap();
+    let out = op.git(at, args);
+    out.unwrap_or_else(|e| panic!("git {} in {}: {e}", args.join(" "), at.display()))
+}
+
+async fn team_in(
+    m: Machine,
+    on: Option<Machine>,
+    codex: Fake,
+    project: PathBuf,
+    more: Value,
+) -> Team {
     m.trusts(&project);
     let mut writer = json!({
         "id": "writer", "title": "Writer", "assistant": "chatgpt",
@@ -54,6 +112,7 @@ async fn team(more: Value) -> Team {
     let id = v["id"].as_str().unwrap().to_string();
     Team {
         m,
+        on,
         codex,
         project,
         id,
@@ -61,6 +120,11 @@ async fn team(more: Value) -> Team {
 }
 
 impl Team {
+    /// The computer the writer runs on.
+    fn there(&self) -> &Machine {
+        self.on.as_ref().unwrap_or(&self.m)
+    }
+
     /// The user writes a task for the writer; the loop starts it.
     async fn task(&self, title: &str, goal: &str) -> u64 {
         let task = json!({ "title": title, "goal": goal, "role": "writer" });
@@ -130,22 +194,21 @@ impl Team {
     }
 
     async fn quiet(&self, id: &str) {
+        let st = &self.there().st;
         for _ in 0..200 {
-            if runner::quiet(&self.m.st, id).await {
+            if runner::quiet(st, id).await {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("it is still at work: {:?}", self.m.st.pending.all());
+        panic!("it is still at work: {:?}", st.pending.all());
     }
 
     /// The user writes to a conversation, which does what stands there.
     async fn say(&self, id: &str, text: &str) {
         let path = format!("/sessions/{id}/message");
-        let (s, v) = self
-            .m
-            .call("POST", &path, Some(json!({ "text": text })))
-            .await;
+        let body = json!({ "text": text });
+        let (s, v) = self.there().call("POST", &path, Some(body)).await;
         assert!(s.is_success(), "{v}");
     }
 
@@ -174,13 +237,13 @@ impl Team {
         let limits = json!({ "rateLimits": {
             "limitId": "codex", "primary": window(pct, 300), "secondary": window(4, 10_080),
         } });
-        chatgpt::account::told(&self.m.st, "account/rateLimits/updated", &limits);
+        chatgpt::account::told(&self.there().st, "account/rateLimits/updated", &limits);
     }
 
     /// One turn of it runs.
     async fn in_a_turn(&self, id: &str) {
         for _ in 0..200 {
-            if self.m.st.chatgpt.threads.is_working(id) {
+            if self.there().st.chatgpt.threads.is_working(id) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -250,8 +313,7 @@ async fn chatgpt_runs_a_role_from_its_start_to_its_stop() {
     // Its task went back to the board with the stop, and comes again.
     t.until(first, "handed out again", |t| t["claimedBy"].is_string())
         .await;
-    let last = t.told().pop().unwrap();
-    assert!(last.contains("A post"), "{last}");
+    assert!(t.last_told().contains("A post"), "{}", t.last_told());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -592,4 +654,148 @@ async fn its_work_is_on_the_chatgpt_plan() {
     let costs = t.m.get(&format!("/teams/{}/costs", t.id)).await;
     assert_eq!(costs["total"]["chatgpt"], 1, "{costs:#}");
     assert_eq!(costs["total"]["costUsd"], 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_of_chatgpts_runs_on_the_computer_that_has_it() {
+    let t = team_apart().await;
+    let there = t.there();
+    let id = t.works().await;
+    // Nobody named a computer: it was given the one that has ChatGPT, and
+    // its conversation is that one's.
+    assert!(there.st.chatgpt.threads.has(&id), "a conversation there");
+    assert!(!t.m.st.chatgpt.threads.has(&id), "none here");
+    let kept = t.slot().remote.expect("where it runs");
+    assert_eq!(kept.machine, there.id());
+    assert_eq!(t.board(1).await["claimedBy"], json!(id));
+    let start = t
+        .codex
+        .log("in")
+        .into_iter()
+        .find(|m| m["method"] == "thread/start");
+    let start = start.unwrap()["params"].clone();
+    assert_eq!(start["sandbox"], "read-only");
+    assert_eq!(
+        start["cwd"],
+        json!(kept.folder),
+        "a copy of the project there"
+    );
+    let told = start["developerInstructions"].as_str().unwrap();
+    assert!(told.contains("You write the posts."), "{told}");
+    assert!(told.contains("You run on"), "{told}");
+    assert!(t.told()[0].contains("A post"), "{:?}", t.told());
+    // Whose ChatGPT it is, is written down there.
+    let line = &there.audited("machine.role.start")[0];
+    assert_eq!(line["deviceId"], json!(t.m.id()), "{line}");
+    assert_eq!(line["detail"]["assistant"], "chatgpt");
+    let role = t.role().await;
+    assert_eq!(role["machine"]["id"], json!(there.id()), "{role:#}");
+    assert_eq!(role["assistant"], "chatgpt");
+
+    // Its team's guard holds there: its own files are written, another's
+    // refused with the reason.
+    let copy = Path::new(&kept.folder);
+    t.unasked(&id, "[askpatch copy/post.md][askpatch notes.md]")
+        .await;
+    assert!(copy.join("copy/post.md").is_file());
+    assert!(!copy.join("notes.md").exists());
+    let why = t.last_told();
+    assert!(
+        why.contains("the Writer role may change only copy/**"),
+        "{why}"
+    );
+    assert_eq!(there.audited("team.guard.deny").len(), 1);
+
+    // It works on its team's board from there, and what it finished comes
+    // back as its task's own branch.
+    let done = r#"[mc task_done {"id": 1, "summary": "Wrote it.", "outcome": "done"}]"#;
+    t.unasked(&id, done).await;
+    let task = t.board(1).await;
+    assert_eq!(task["status"], "review", "{task:#}");
+    let branch = task["remote"]["branch"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{task:#}"));
+    assert_eq!(
+        git(&t.project, &["show", &format!("{branch}:copy/post.md")]),
+        "hello"
+    );
+    assert!(
+        !t.project.join("copy").exists(),
+        "nothing is checked out here"
+    );
+
+    // The next task's code is set there while its conversation stays open,
+    // and then the task goes to it.
+    git(&t.project, &["merge", "-q", "--no-edit", branch]);
+    let path = format!("/teams/{}/tasks/1", t.id);
+    let body = json!({ "status": "done" });
+    let (s, v) = t.m.call("PATCH", &path, Some(body)).await;
+    assert!(s.is_success(), "{v}");
+    std::fs::write(t.project.join("brief.md"), "Shorter.\n").unwrap();
+    git(&t.project, &["add", "-A"]);
+    git(&t.project, &["commit", "-q", "-m", "a shorter brief"]);
+    let second = t.task("Another post", "Then this. [say Fine.]").await;
+    t.until(second, "handed over", |t| t["claimedBy"].is_string())
+        .await;
+    for _ in 0..200 {
+        if t.last_told().contains("Another post") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(t.last_told().contains("Another post"), "{}", t.last_told());
+    assert_eq!(t.session(), id, "the same conversation");
+    assert!(copy.join("brief.md").is_file(), "at the newest code");
+    t.quiet(&id).await;
+
+    // Its plan there is used up: its team here says so, and so does the
+    // end of the wait.
+    t.plan_at(100);
+    let mut role = Value::Null;
+    for _ in 0..200 {
+        launcher::tick(&t.m.st).await;
+        role = t.role().await;
+        if role["waitReasons"][0].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let why = role["waitReasons"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("{role:#}"));
+    assert!(why.contains("has used up its plan for now"), "{why}");
+
+    // Stopped from here: closed there.
+    let stop = format!("/teams/{}/roles/writer/stop", t.id);
+    let (s, v) = t.m.call("POST", &stop, None).await;
+    assert!(s.is_success(), "{v}");
+    assert!(!runner::quiet(&there.st, &id).await);
+    assert_eq!(t.role().await["state"], "stopped");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_computer_never_runs_chatgpts_role_as_claude() {
+    use mother_claude_lib::machines::protocol::CAPABILITIES;
+    let t = team_apart().await;
+    let there = t.there();
+    let without: Vec<String> = CAPABILITIES
+        .iter()
+        .filter(|c| **c != "teamChatGpt")
+        .map(|c| c.to_string())
+        .collect();
+    there.st.machines.advertise_capabilities(Some(without));
+    there.allows(&t.m, GRANTS).await;
+    let task = t.task("A post", "Write it.").await;
+    for _ in 0..3 {
+        launcher::tick(&t.m.st).await;
+    }
+    assert_eq!(t.board(task).await["status"], "todo");
+    let role = t.role().await;
+    let why = role["waitReasons"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("{role:#}"));
+    assert!(why.contains("ChatGPT is not turned on"), "{why}");
+    assert!(why.contains("No paired computer"), "{why}");
+    assert!(t.slot().session_id.is_none() && t.slot().remote.is_none());
+    assert!(there.audited("machine.role.start").is_empty());
 }

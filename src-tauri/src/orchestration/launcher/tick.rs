@@ -904,13 +904,14 @@ async fn plan_waits(
     held: Option<&Task>,
     now: i64,
 ) -> Option<bool> {
-    let here = team.slot(&role.id).remote.is_none();
-    if !role.is_chatgpt() || !here {
+    if !role.is_chatgpt() {
         return None;
     }
     let waited = state.teams.runtime(&team.id, &role.id).waiting;
-    let gone = match state.chatgpt.account.used_up() {
-        Some(_) => no_chatgpt(state, role).await,
+    let gone = match team.slot(&role.id).remote {
+        // As the computer it runs on last said.
+        Some(there) => state.teams.remote_status(&there.binding)?.waits,
+        None if state.chatgpt.account.used_up().is_some() => no_chatgpt(state, role).await,
         None => None,
     };
     let Some(why) = gone else {
@@ -946,7 +947,9 @@ async fn start_wanted_one(
     let role = want.ask.role.as_str();
     match start_role(state, &want.team, role, want.task, running).await {
         Ok(sid) => {
-            if !want.elsewhere {
+            // (One nobody named a computer for may have been given one now.)
+            let away = |t: Team| t.slot(role).remote.is_some();
+            if !want.elsewhere && !state.teams.get(&want.team).is_some_and(away) {
                 running.push(RunningWorker {
                     session_id: sid,
                     project: want.ask.project,
