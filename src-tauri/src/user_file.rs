@@ -1,8 +1,9 @@
 //! A file the person saves from the desktop window through the system's
 //! Save dialog (`save_file` in `lib.rs`, an OS concern as the folder picker
 //! is: the window's own downloads go nowhere on macOS): a team template
-//! exported to a file (docs/TEAMS.md "A template to and from a file"). Its
-//! text comes from the window and its place from the dialog — never inside
+//! exported to a file (docs/TEAMS.md "A template to and from a file"), a
+//! text or a picture a team delivered ("A goal's results"). What it holds
+//! comes from the window and its place from the dialog — never inside
 //! an account's config directory or Mother Claude's data folder — and it is
 //! written through a temporary file beside it, so a cut write never leaves
 //! half a file.
@@ -11,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// The most text one file may hold.
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// The largest picture saved.
+pub const MAX_PICTURE: usize = 32 * 1024 * 1024;
 /// The longest name the dialog suggests.
 const NAME_MAX: usize = 120;
 
@@ -60,16 +63,35 @@ pub fn check_place(path: &Path, reserved: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// Write `text` to `path` (a temporary file beside it, renamed over it), in
+/// What the window sends to save: text, or a picture's bytes in base64.
+pub fn content(text: Option<String>, data: Option<String>) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let too_large = || "This is too large to save as a file.".to_string();
+    match (text, data) {
+        (Some(t), None) if t.len() <= MAX_BYTES => Ok(t.into_bytes()),
+        (None, Some(d)) if d.len() <= MAX_PICTURE / 3 * 4 + 4 => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(d);
+            let bytes = bytes.map_err(|_| "The picture is not readable.".to_string())?;
+            match crate::claude::uievents::sniff_image(&bytes) {
+                Some(_) => Ok(bytes),
+                None => Err("This is not a picture.".into()),
+            }
+        }
+        (None, None) | (Some(_), Some(_)) => Err("There is nothing to save.".into()),
+        _ => Err(too_large()),
+    }
+}
+
+/// Write `bytes` to `path` (a temporary file beside it, renamed over it), in
 /// a folder that is there: none is made for it.
-pub fn write(path: &Path, text: &str) -> Result<(), String> {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if !path.parent().is_some_and(Path::is_dir) {
         return Err(format!(
             "Could not save {}: its folder is not there.",
             path.display()
         ));
     }
-    crate::persist::write_private(path, text.as_bytes())
+    crate::persist::write_private(path, bytes)
         .map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
@@ -120,11 +142,29 @@ mod tests {
     }
 
     #[test]
+    fn it_saves_text_or_a_picture_and_nothing_else() {
+        use base64::Engine as _;
+        let in64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let png = b"\x89PNG\r\n\x1a\n rest";
+        assert_eq!(content(Some("hi".into()), None).unwrap(), b"hi");
+        assert_eq!(content(None, Some(in64(png))).unwrap(), png);
+        for (text, data) in [
+            (None, None),
+            (Some("x".into()), Some(in64(png))),
+            (None, Some(in64(b"#!/bin/sh"))),
+            (None, Some("not base64!".into())),
+            (Some("x".repeat(MAX_BYTES + 1)), None),
+        ] {
+            assert!(content(text, data).is_err());
+        }
+    }
+
+    #[test]
     fn writing_replaces_the_file_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.json");
         std::fs::write(&path, "old and longer than the new text").unwrap();
-        write(&path, "{\"new\":true}\n").unwrap();
+        write(&path, b"{\"new\":true}\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}\n");
         let names: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -135,7 +175,7 @@ mod tests {
             vec!["t.json".to_string()],
             "no temporary file is left"
         );
-        let missing = write(&dir.path().join("gone/t.json"), "x").unwrap_err();
+        let missing = write(&dir.path().join("gone/t.json"), b"x").unwrap_err();
         assert!(missing.contains("not there"), "{missing}");
         assert!(!dir.path().join("gone").exists(), "no folder is made");
     }

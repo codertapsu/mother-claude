@@ -9,20 +9,34 @@ export type SavedFile =
 
 /**
  * Saving a file the person asked for (a template exported, docs/TEAMS.md
- * "A template to and from a file"): in the desktop app through the system's
- * Save dialog — the `save_file` invoke, an OS concern as the folder picker
- * is, since the window's own downloads go nowhere on macOS — and elsewhere
- * as the browser's download.
+ * "A template to and from a file"; a text or a picture a team delivered,
+ * "A goal's results"): in the desktop app through the system's Save dialog
+ * — the `save_file` invoke, an OS concern as the folder picker is, since the
+ * window's own downloads go nowhere on macOS — and elsewhere as the
+ * browser's download.
  */
 @Injectable({ providedIn: 'root' })
 export class FileSaverService {
-  async save(name: string, text: string, type = 'application/json'): Promise<SavedFile> {
+  save(name: string, text: string, type = 'application/json'): Promise<SavedFile> {
+    return this.put(name, { text }, () => new Blob([text], { type }));
+  }
+
+  /** A picture, its bytes in base64. */
+  savePicture(name: string, data: string, mime: string): Promise<SavedFile> {
+    return this.put(name, { data }, () => pictureBlob(data, mime));
+  }
+
+  private async put(
+    name: string,
+    content: { text: string } | { data: string },
+    blob: () => Blob,
+  ): Promise<SavedFile> {
     if (isTauri()) {
       const { invoke } = await import('@tauri-apps/api/core');
-      const path = await invoke<string | null>('save_file', { name, text });
+      const path = await invoke<string | null>('save_file', { name, ...content });
       return path ? { kind: 'saved', path } : { kind: 'cancelled' };
     }
-    this.download(name, new Blob([text], { type }));
+    this.download(name, blob());
     return { kind: 'downloaded' };
   }
 
@@ -39,4 +53,12 @@ export class FileSaverService {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
+}
+
+/** A picture's bytes (`data`, in base64) as a blob. */
+export function pictureBlob(data: string, mime: string): Blob {
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
 }

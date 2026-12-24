@@ -87,10 +87,11 @@ async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<Str
     rx.await.ok().flatten()
 }
 
-/// Desktop-only: save `text` as a file the person chooses in the system's
-/// Save dialog, suggesting `name` (an OS concern, as the folder picker is:
-/// the window's own downloads go nowhere on macOS) — a team template
-/// exported to a file. Never into an account's config directory or Mother
+/// Desktop-only: save `text`, or a picture (`data`, in base64), as a file the
+/// person chooses in the system's Save dialog, suggesting `name` (an OS
+/// concern, as the folder picker is: the window's own downloads go nowhere on
+/// macOS) — a team template exported to a file, a text or a picture a team
+/// delivered. Never into an account's config directory or Mother
 /// Claude's data folder (`user_file`). Where it went, or `None` when the
 /// person cancels.
 #[tauri::command]
@@ -98,13 +99,12 @@ async fn save_file(
     app: tauri::AppHandle,
     state: tauri::State<'_, state::AppState>,
     name: String,
-    text: String,
+    text: Option<String>,
+    data: Option<String>,
 ) -> Result<Option<String>, String> {
     use tauri::Manager;
     use tauri_plugin_dialog::DialogExt;
-    if text.len() > user_file::MAX_BYTES {
-        return Err("This is too large to save as a file.".into());
-    }
+    let bytes = user_file::content(text, data)?;
     let suggested = user_file::suggested_name(&name);
     let json = suggested.to_ascii_lowercase().ends_with(".json");
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -123,7 +123,7 @@ async fn save_file(
     };
     user_file::check_place(&path, &orchestration::projects::reserved(&state))?;
     let target = path.clone();
-    tokio::task::spawn_blocking(move || user_file::write(&target, &text))
+    tokio::task::spawn_blocking(move || user_file::write(&target, &bytes))
         .await
         .map_err(|e| format!("Could not save the file: {e}"))??;
     Ok(Some(path.to_string_lossy().into_owned()))

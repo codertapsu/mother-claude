@@ -68,8 +68,8 @@ use running::{
 use start::start_team;
 pub(super) use start::{check_role_place, confirm_gate};
 use tasks::{
-    cancel_gate, create_task, get_gate, get_task, list_tasks, patch_task, review_task, run_gate,
-    skip_gate, task_deliverable, task_diff,
+    cancel_gate, create_task, get_gate, get_task, list_tasks, patch_task, reveal_deliverable,
+    review_task, run_gate, skip_gate, task_deliverable, task_diff,
 };
 use thread::{list_messages, post_message};
 
@@ -189,6 +189,10 @@ pub fn router() -> axum::Router<AppState> {
         .route(
             "/teams/{id}/tasks/{task}/deliverables/{n}",
             get(task_deliverable),
+        )
+        .route(
+            "/teams/{id}/tasks/{task}/deliverables/{n}/reveal",
+            post(reveal_deliverable),
         )
         .route(
             "/teams/{id}/tasks/{task}/gate",

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::board::{size_words, Delivered, DeliveredState, Task};
+use super::board::{size_words, Delivered, DeliveredState, Task, TaskStatus};
 use super::teams::Team;
 use super::work::checkout_of;
 use crate::machines::code::{self, FileState};
@@ -103,6 +103,52 @@ pub enum Shown {
     Image { mime: &'static str },
 }
 
+/// Task `id` and the `n`th file (from 1) it names to deliver.
+fn named(state: &AppState, team: &Team, id: u64, n: usize) -> Result<(Task, String), ReadError> {
+    let task = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(id).cloned())
+        .ok_or(ReadError::NoTask(id))?;
+    let path = n.checked_sub(1).and_then(|i| task.deliverables.get(i));
+    if let Some(path) = path.cloned() {
+        return Ok((task, path));
+    }
+    Err(ReadError::NoFile(match task.deliverables.len() {
+        0 => format!("Task {id} names no file to deliver."),
+        1 => format!("Task {id} names one file to deliver: there is no file {n}."),
+        k => format!("Task {id} names {k} files to deliver: there is no file {n}."),
+    }))
+}
+
+/// Where the `n`th file task `id` delivered is on this computer now, for the
+/// file manager, which shows it without opening it: its role's folder — its
+/// own worktree first while that work waits to be merged. A file no folder
+/// here has (its role works elsewhere, its worktree has moved on) is saved
+/// instead.
+pub fn place_of(state: &AppState, team: &Team, id: u64, n: usize) -> Result<PathBuf, ReadError> {
+    let (task, path) = named(state, team, id, n)?;
+    recorded(&task, &path)?;
+    let role = task.role.as_deref().and_then(|r| team.role(r));
+    let here = |f: super::teams::RoleFolder| f.machine.is_none().then(|| PathBuf::from(f.path));
+    let folder = role.and_then(|r| team.folder_of(r)).and_then(here);
+    let own = role.and_then(|r| checkout_of(team, r)).map(|c| c.path);
+    let merged = task.status == TaskStatus::Done && task.unmerged().is_none();
+    let places = if merged { [folder, own] } else { [own, folder] };
+    places
+        .into_iter()
+        .flatten()
+        .find_map(|root| {
+            crate::claude::ids::under_root(&root, &joined(&root, &path)).filter(|f| f.is_file())
+        })
+        .map(|f| dunce::simplified(&f).to_path_buf())
+        .ok_or_else(|| {
+            ReadError::NotDelivered(format!(
+                "{path} is in no folder of this computer now: save it instead."
+            ))
+        })
+}
+
 /// The `n`th file (from 1) task `id` names to deliver, as Mother Claude
 /// shows it: `{task, n, path, size, from: commit|folder, kind: text|image,
 /// mime, format: markdown|plain and text (text) or data (an image, in
@@ -110,22 +156,7 @@ pub enum Shown {
 /// whether it differs from what the check found, when that kept a
 /// hash)}`.
 pub async fn read(state: &AppState, team: &Team, id: u64, n: usize) -> Result<Value, ReadError> {
-    let task = state
-        .teams
-        .boards
-        .read(&team.project, |b| b.get(id).cloned())
-        .ok_or(ReadError::NoTask(id))?;
-    let Some(path) = n
-        .checked_sub(1)
-        .and_then(|i| task.deliverables.get(i))
-        .cloned()
-    else {
-        return Err(ReadError::NoFile(match task.deliverables.len() {
-            0 => format!("Task {id} names no file to deliver."),
-            1 => format!("Task {id} names one file to deliver: there is no file {n}."),
-            k => format!("Task {id} names {k} files to deliver: there is no file {n}."),
-        }));
-    };
+    let (task, path) = named(state, team, id, n)?;
     refuse_name(&path)?;
     let recorded = recorded(&task, &path)?;
     let role = task.role.as_deref().and_then(|r| team.role(r));

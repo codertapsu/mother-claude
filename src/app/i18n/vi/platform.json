@@ -1947,5 +1947,9 @@
   "Untitled session": "Phiên chưa đặt tên",
   "Results": "Kết quả",
   "not accepted yet": "chưa được chấp nhận",
-  "task #{id}": "tác vụ #{id}"
+  "task #{id}": "tác vụ #{id}",
+  "Copy text": "Sao chép văn bản",
+  "Copy picture": "Sao chép ảnh",
+  "Save as…": "Lưu thành…",
+  "It could not be copied: save it instead.": "Không sao chép được: hãy lưu thành tệp."
 }

@@ -326,6 +326,29 @@ pub async fn task_deliverable(
         .map_err(super::super::deliverables::ReadError::into_api)
 }
 
+/// `POST /api/teams/{id}/tasks/{task}/deliverables/{n}/reveal` → `204`: that
+/// file selected in Finder or File Explorer on this computer, where its
+/// role's folder has it (`deliverables::place_of`). Mother Claude never
+/// opens one itself.
+pub async fn reveal_deliverable(
+    DesktopOnly(_ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path((id, task, n)): Path<(String, u64, usize)>,
+) -> ApiResult<StatusCode> {
+    use crate::claude::reveal::Target;
+    let team = team_of(&state, &id)?;
+    let shown = tokio::task::spawn_blocking(move || {
+        super::super::deliverables::place_of(&state, &team, task, n)
+            .map(|path| state.reveal.reveal(&Target::File(path)))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    shown
+        .map_err(super::super::deliverables::ReadError::into_api)?
+        .map_err(|e| ApiError::internal(format!("The file manager could not be opened: {e}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /api/teams/{id}/tasks` (a draft) → `201` the task.
 pub async fn create_task(
     Authed(ctx): Authed,

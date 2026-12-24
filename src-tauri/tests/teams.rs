@@ -15246,6 +15246,19 @@ async fn a_task_delivers_the_files_it_names() {
                 "kind": "text", "format": "markdown", "mime": "text/markdown",
                 "text": "How to sign in.\n", "blob": blob })
     );
+    // Shown in Finder where it is now, its role's worktree, and only by the
+    // desktop: Mother Claude opens nothing.
+    f.st.reveal.record_only();
+    let reveal = format!("/teams/{team_id}/tasks/{t1}/deliverables/1/reveal");
+    let (status, e) = f.call("POST", &reveal, &f.phone(), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{e}");
+    assert!(f.st.reveal.recorded().is_empty());
+    let (status, e) = f.call("POST", &reveal, &f.desktop(), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{e}");
+    let shown = f.st.reveal.recorded();
+    let real = std::fs::canonicalize(wt.join("docs/login.md")).unwrap();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].args.last().unwrap(), real.as_os_str());
     wait_for("the lead hears the files are there", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(
@@ -15434,11 +15447,32 @@ async fn a_delivered_file_is_read_from_its_task() {
     assert_eq!(d["text"], "# The plan\n\nFirst the button.\n");
     assert_eq!(d["changedSince"], true);
     assert_eq!(d["sha256"], sha("docs/plan.md"));
+    // In Finder: any of them, a page Mother Claude never shows too, while
+    // it is there.
+    f.st.reveal.record_only();
+    let reveal = |n: usize| {
+        let path = format!("/teams/{team_id}/tasks/{t}/deliverables/{n}/reveal");
+        let f = &f;
+        async move { f.call("POST", &path, &f.desktop(), Some(json!({}))).await }
+    };
+    let (status, e) = reveal(3).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{e}");
+    let page = std::fs::canonicalize(f.project.join("site/index.html")).unwrap();
+    assert_eq!(
+        f.st.reveal.recorded()[0].args.last().unwrap(),
+        page.as_os_str()
+    );
+    let (status, e) = reveal(8).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{e}");
     // Gone since: nothing to show.
     std::fs::remove_file(f.project.join("docs/plan.md")).unwrap();
     let (status, e) = read(1).await;
     assert_eq!(status, StatusCode::CONFLICT, "{e}");
     assert_eq!(e["error"]["code"], "not_delivered");
+    let (status, e) = reveal(1).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "not_delivered");
+    assert_eq!(f.st.reveal.recorded().len(), 1);
     let (status, e) = f
         .call(
             "GET",

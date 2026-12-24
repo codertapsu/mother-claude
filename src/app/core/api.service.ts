@@ -1962,6 +1962,12 @@ export class ApiService {
     return this.req<DeliverableView>(`/teams/${enc(id)}/tasks/${task}/deliverables/${n}`);
   }
 
+  /** That file selected in Finder or File Explorer, where its role's folder
+   * has it (the desktop only). */
+  revealTaskDeliverable(id: string, task: number, n: number): Promise<void> {
+    return this.post(`/teams/${enc(id)}/tasks/${task}/deliverables/${n}/reveal`, {});
+  }
+
   /** What a task's work changed: the summary alone (`max: 0`), a file's
    * patch (`file`), or what changed since its last verdict (`from`). */
   getTaskDiff(id: string, task: number, q: DiffQuery = {}): Promise<WorkDiff> {
