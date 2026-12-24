@@ -227,8 +227,7 @@ async fn a_message_no_turn_takes_waits_for_the_person() {
     })
     .await;
     // It keeps nothing open.
-    threads::sweep(&t.st, Duration::ZERO).await;
-    assert!(!t.st.chatgpt.threads.any_open());
+    t.let_go().await;
     let (code, _) = t.api(Method::DELETE, &queue, json!({})).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(t.session(&id).await["queued"], 0);
@@ -246,7 +245,7 @@ async fn a_message_sent_now_is_not_lost_when_the_page_closes() {
         .when(&id, "it waits", |s| waits(s) && t.calls("turn/start") == 3)
         .await;
     let message = s["queuedMessages"][0]["id"].as_str().unwrap();
-    threads::sweep(&t.st, Duration::ZERO).await;
+    t.let_go().await;
     let now = format!("/sessions/{id}/queue/{message}/send-now");
     t.and_goes_away(Method::POST, &now, json!({}), 100).await;
     t.when(&id, "it was sent all the same, and waits again", |s| {
@@ -410,7 +409,7 @@ async fn who_goes_away_while_it_loads_leaves_nothing_half_read() {
     let id = t.talk("hello").await;
     t.done(&id).await;
     // Its history here is dropped, and read again for a page that closes.
-    threads::sweep(&t.st, Duration::ZERO).await;
+    t.let_go().await;
     let page = format!("/sessions/{id}/transcript");
     t.and_goes_away(Method::GET, &page, json!({}), 100).await;
     let said = t.lines(&id, &["prompt", "text"]).await;

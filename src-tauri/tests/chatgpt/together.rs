@@ -192,7 +192,7 @@ async fn a_conversation_calls_mother_claudes_tools_as_itself() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
     // Letting go and taking up again: the same conversation, still itself.
-    chatgpt::threads::sweep(&t.st, Duration::ZERO).await;
+    t.let_go().await;
     let me = t.tool_json(&one, "mc_session").await;
     assert_eq!(me["session"], json!(one));
 
@@ -411,7 +411,7 @@ async fn an_answer_is_the_one_to_the_question() {
     let t = Test::on(json!({ "slow": { "thread/resume": 0.3 } })).await;
     let id = t.talk("hello").await;
     t.done(&id).await;
-    chatgpt::threads::sweep(&t.st, Duration::ZERO).await;
+    t.let_go().await;
     let ask = json!({ "session": id, "question": "[say The new one.]", "timeout_s": 20 });
     let call = t.claude_calls("session_ask", ask);
     let card = t.asked(CLAUDE).await;

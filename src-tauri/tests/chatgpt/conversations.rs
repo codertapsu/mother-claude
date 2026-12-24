@@ -49,6 +49,20 @@ impl Test {
         v
     }
 
+    /// Every conversation is let go of, as nobody uses one. (One whose turn
+    /// ended this very moment is still looked through for messages that wait:
+    /// it goes at the next look.)
+    async fn let_go(&self) {
+        for _ in 0..250 {
+            threads::sweep(&self.st, Duration::ZERO).await;
+            if !self.st.chatgpt.threads.any_open() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("a conversation nobody uses is held on to");
+    }
+
     /// The session once it is in the list and `ok` says so.
     async fn when(&self, id: &str, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
         let path = format!("/sessions/{id}");
@@ -862,7 +876,7 @@ async fn one_the_chatgpt_app_has_open_is_read_and_goes_on_in_a_copy() {
     let id = t.talk("shared").await;
     t.done(&id).await;
     // Nobody uses it here for a while: it is let go.
-    threads::sweep(&t.st, Duration::ZERO).await;
+    t.let_go().await;
     let app = App::holding(&t.fake, &id);
     let (code, v) = t.send(&id, "from here").await;
     assert_eq!(
@@ -952,7 +966,7 @@ async fn a_conversation_of_the_app_is_brought_in() {
     t.done(&id).await;
     let other = t.talk("Something else").await;
     t.done(&other).await;
-    threads::sweep(&t.st, Duration::ZERO).await;
+    t.let_go().await;
     threads::forget(&t.st, &id).await;
     let (code, _) = t
         .api(Method::GET, &format!("/sessions/{id}"), json!({}))
