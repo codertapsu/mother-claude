@@ -926,6 +926,7 @@ fn note_status(state: &AppState, binding: &str, alive: bool, busy: bool, session
         s.gone = false;
         // Heard of just now: its silence, if any, is the next look's.
         s.silent_since = None;
+        s.waits = None;
         s.at = at;
     });
 }

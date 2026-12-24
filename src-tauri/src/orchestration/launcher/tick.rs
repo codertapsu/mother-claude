@@ -44,10 +44,6 @@ fn hand_over(state: &AppState, team: &Team, role: &RoleDef, session: &str, task:
     if claim(state, team, role).is_err() {
         return;
     }
-    let id = task.id;
-    state
-        .teams
-        .with_runtime(&team.id, &role.id, |r| r.handing = Some(id));
     let (state, team, role) = (state.clone(), team.clone(), role.clone());
     let (session, task) = (session.to_string(), task.clone());
     tokio::spawn(async move {
@@ -637,13 +633,10 @@ async fn tick_team(
             super::super::delegation::tell_goals(state, &team.id, Told::Since).await;
         }
         // ChatGPT's plan is used up: it takes nothing until there is room
-        // again, and nobody asks it why it stopped.
-        if !busy {
-            if let Some(told) = plan_waits(state, team, role, held.as_ref(), now).await {
-                changed |= told;
-                changed |= end_stall(state, team, role);
-                continue;
-            }
+        // again, and keeps nobody from starting meanwhile.
+        if !busy && gives_up_place(state, team, role, running).await {
+            changed = true;
+            continue;
         }
         // Up: hand it the next task when it sits idle with nothing.
         if busy {
@@ -869,72 +862,84 @@ async fn start_wanted(
     }
 }
 
-/// `role` has waited long: told to the phone, once a wait.
-fn push_long_wait(state: &AppState, team: &Team, role: &str, now: i64) {
+/// What the lead is told of a role ChatGPT runs that cannot start.
+fn cannot_start(role: &RoleDef, reasons: &[String], waits: &[Task]) -> String {
+    let named = |t: &Task| {
+        let title: Vec<&str> = t.title.split_whitespace().collect();
+        format!("task {} «{}»", t.id, title.join(" "))
+    };
+    let tasks: Vec<String> = waits.iter().map(named).collect();
+    format!(
+        "[Mother Claude · team] The {} role cannot start: {}. {} for it. Your user was told. \
+         When the goal can do without that work, go on: give it to another role, or cancel the \
+         task (task_update, status cancelled, saying why) and tell your user what is missing.",
+        role.title,
+        reasons.join("; ").trim_end_matches('.'),
+        match tasks.as_slice() {
+            [one] => format!("{one} waits"),
+            all => format!("{} wait", super::super::charter::and_list(all.to_vec())),
+        }
+    )
+}
+
+/// `role` has waited long: told to the phone, once a wait — and to the lead
+/// when ChatGPT runs it: what it waits for may not come today, and the lead
+/// can finish without.
+async fn push_long_wait(state: &AppState, team: &Team, role: &str, now: i64) {
     let due = state.teams.with_runtime(&team.id, role, |r| {
         let wait = r.waiting.as_mut()?;
         let due = !wait.pushed && now - wait.since >= WAIT_PUSH_AFTER_MS;
         wait.pushed |= due;
         due.then(|| wait.reasons.clone())
     });
-    if let Some(reasons) = due {
-        super::super::delegation::push_waiting(state, team, role, &reasons);
+    let Some(reasons) = due else {
+        return;
+    };
+    super::super::delegation::push_waiting(state, team, role, &reasons);
+    let (Some(def), Some(lead)) = (team.role(role).filter(|r| r.is_chatgpt()), team.lead()) else {
+        return;
+    };
+    let waiting = |t: &Task| t.status == TaskStatus::Todo || t.status.held();
+    let its = |t: &&Task| t.role.as_deref() == Some(role) && waiting(t);
+    let waits: Vec<Task> = state.teams.boards.read(&team.project, |b| {
+        b.tasks.iter().filter(its).cloned().collect()
+    });
+    if !waits.is_empty() {
+        let text = cannot_start(def, &reasons, &waits);
+        super::super::delegation::deliver(state, team, &lead.id, &text).await;
     }
 }
 
-/// What a role ChatGPT runs is told when its plan has room again.
-pub fn plan_is_back(t: &Task) -> String {
-    format!(
-        "[Mother Claude · team] The ChatGPT plan has room again: go on with task {} «{}» from \
-         where its work stands, and finish it with task_done.",
-        t.id,
-        t.title.split_whitespace().collect::<Vec<_>>().join(" ")
-    )
-}
-
-/// `role`'s session is up and between turns (`held`: the task it holds):
-/// while ChatGPT runs it and its plan is used up, it waits, with the reason
-/// a start would wait with. Whether the team's view changed; `None`: nothing
-/// of the kind. Once there is room again it is told to go on with the task
-/// it stopped at.
-async fn plan_waits(
+/// `role`'s session is up and between turns: while ChatGPT runs it and its
+/// plan is used up, it gives its place back. Its conversation is closed, and
+/// it waits with the reason a start waits with; the task it holds stays its
+/// own unless its lead gives it to another role. Once there is room again it
+/// goes on in the same conversation. Whether it gave it back.
+async fn gives_up_place(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
-    held: Option<&Task>,
-    now: i64,
-) -> Option<bool> {
+    running: &mut Vec<RunningWorker>,
+) -> bool {
     if !role.is_chatgpt() {
-        return None;
+        return false;
     }
-    let waited = state.teams.runtime(&team.id, &role.id).waiting;
-    let gone = match team.slot(&role.id).remote {
+    let slot = team.slot(&role.id);
+    let why = match &slot.remote {
         // As the computer it runs on last said.
-        Some(there) => state.teams.remote_status(&there.binding)?.waits,
+        Some(there) => {
+            let said = state.teams.remote_status(&there.binding);
+            said.and_then(|s| s.waits)
+        }
         None if state.chatgpt.account.used_up().is_some() => no_chatgpt(state, role).await,
         None => None,
     };
-    let Some(why) = gone else {
-        waited?;
-        state
-            .teams
-            .with_runtime(&team.id, &role.id, |r| r.waiting = None);
-        if let Some(t) = held.filter(|t| !t.waits()) {
-            super::super::delegation::deliver(state, team, &role.id, &plan_is_back(t)).await;
-        }
-        return Some(true);
+    let Some(why) = why else {
+        return false;
     };
-    state.teams.with_runtime(&team.id, &role.id, |r| {
-        // (Its quiet starts again once it can go on.)
-        (r.idle_since, r.quiet_since) = (None, None);
-        r.waiting = Some(Waiting {
-            reasons: vec![why.clone()],
-            since: waited.as_ref().map_or(now, |w| w.since),
-            pushed: waited.as_ref().is_some_and(|w| w.pushed),
-        });
-    });
-    push_long_wait(state, team, &role.id, now);
-    Some(waited.is_none_or(|w| w.reasons != [why]))
+    stop_role(state, &team.id, &role.id, &why).await;
+    running.retain(|w| Some(&w.session_id) != slot.session_id.as_ref());
+    true
 }
 
 /// One of them: the team whose view changed as it waits.
@@ -964,7 +969,7 @@ async fn start_wanted_one(
         }
         Err(StartError::Waiting(_)) => {
             if let Some(team) = state.teams.get(&want.team) {
-                push_long_wait(state, &team, role, now);
+                push_long_wait(state, &team, role, now).await;
             }
             Some(want.team)
         }

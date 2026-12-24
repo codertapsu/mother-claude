@@ -237,6 +237,22 @@ impl Team {
         self.quiet(id).await;
     }
 
+    /// What the lead, Claude Code's stand-in in the project, was told that
+    /// says `what`, and what waits for its next start.
+    async fn lead_told(&self, what: &str) -> Vec<String> {
+        let log = std::fs::read_to_string(self.project.join("fake-claude.log"));
+        let lines = log.unwrap_or_default();
+        let lines = lines.lines().filter_map(|l| serde_json::from_str(l).ok());
+        let text = |v: Value| {
+            let content = &v["in"]["message"]["content"];
+            let first = content[0]["text"].as_str().or(content.as_str());
+            first.map(str::to_string)
+        };
+        let kept = self.m.st.teams.runtime(&self.id, "lead").pending_notices;
+        let all = lines.filter_map(text).chain(kept);
+        all.filter(|t| t.contains(what)).collect()
+    }
+
     /// The last thing the conversation was told.
     fn last_told(&self) -> String {
         self.told().pop().unwrap_or_default()
@@ -398,6 +414,28 @@ async fn a_role_of_chatgpts_waits_for_chatgpt_and_never_becomes_claudes() {
     let why = role["waitReasons"][0].as_str().unwrap_or_default();
     assert!(why.contains("ChatGPT is not turned on"), "{role:#}");
     assert_eq!(t.board(task).await["status"], "todo");
+    // Its lead hears of it once it has waited long, and can go on without.
+    let long = launcher::WAIT_PUSH_AFTER_MS + 1_000;
+    let mut told = t.lead_told("cannot start").await;
+    assert_eq!(told, Vec::<String>::new());
+    t.m.st.teams.with_runtime(&t.id, "writer", |r| {
+        r.waiting.as_mut().unwrap().since -= long;
+    });
+    for _ in 0..200 {
+        launcher::tick(&t.m.st).await;
+        told = t.lead_told("cannot start").await;
+        if !told.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let one = &told[0];
+    assert!(
+        one.contains("The Writer role cannot start: ChatGPT is not turned on"),
+        "{one}"
+    );
+    assert!(one.contains("task 1 «A post» waits for it"), "{one}");
+    assert_eq!(told.len(), 1, "once: {told:#?}");
     chatgpt::set_enabled(&t.m.st, true).await.unwrap();
     t.until(task, "started", |t| t["claimedBy"].is_string())
         .await;
@@ -628,8 +666,10 @@ async fn it_waits_for_its_plan_and_goes_on_when_there_is_room() {
     let t = team(json!({})).await;
     let id = t.works().await;
     let told = t.told().len();
-    // Used up while it holds a task: it is not asked why it stopped, and its
-    // team says what it waits for.
+    // Used up while it holds a task: its team says what it waits for, and it
+    // keeps no place that another role could have.
+    let runs = || async { launcher::running_workers(&t.m.st).await.len() };
+    let before = runs().await;
     t.plan_at(100);
     for _ in 0..3 {
         launcher::tick(&t.m.st).await;
@@ -637,26 +677,37 @@ async fn it_waits_for_its_plan_and_goes_on_when_there_is_room() {
     let role = t.role().await;
     let why = role["waitReasons"][0].as_str().unwrap_or_default();
     assert!(why.contains("has used up its plan for now"), "{role:#}");
+    assert_eq!(role["state"], "waiting");
     assert!(role.get("quietSince").is_none(), "{role:#}");
-    assert_eq!(t.told().len(), told);
-    // Room again: told to go on, once.
-    t.plan_at(20);
-    for _ in 0..3 {
-        launcher::tick(&t.m.st).await;
-        t.quiet(&id).await;
-        t.plan_at(20);
-    }
-    assert_eq!(t.told().len(), told + 1, "{:#?}", t.told());
-    let last = t.last_told();
-    assert!(
-        last.contains("has room again: go on with task 1 «A post»"),
-        "{last}"
+    assert_eq!(runs().await, before - 1);
+    assert_eq!(
+        t.board(1).await["claimedBy"],
+        json!(id),
+        "its task stays its own"
     );
-    assert!(t
-        .role()
-        .await
-        .get("waitReasons")
-        .is_none_or(|w| w == &json!([])));
+    assert_eq!(t.told().len(), told);
+    // Room again: it goes on with its task, in the same conversation.
+    t.plan_at(20);
+    for _ in 0..200 {
+        launcher::tick(&t.m.st).await;
+        if runs().await == before && t.told().len() > told {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(t.session(), id);
+    assert_eq!(t.calls("thread/start"), 1);
+    t.quiet(&id).await;
+    assert!(
+        t.last_told().contains("You were working on this"),
+        "{}",
+        t.last_told()
+    );
+    assert_eq!(t.told().len(), told + 1, "{:#?}", t.told());
+    assert!(t.last_told().contains("A post"), "{}", t.last_told());
+    let role = t.role().await;
+    let waits = role.get("waitReasons");
+    assert!(waits.is_none_or(|w| w == &json!([])), "{role:#}");
 
     // Nor does one start meanwhile, though Claude's limits say nothing.
     let stop = format!("/teams/{}/roles/writer/stop", t.id);
