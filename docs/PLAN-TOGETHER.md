@@ -252,8 +252,25 @@ computer that is a role of a team *there* can be named among the ones a team may
 computer's list does not say it is one. It then answers as any session does. The fixes were as large as
 a step, so a fifth reader read them, and found twelve more, two of them serious: a role that waited on
 another computer kept the team's loop running without a break, and a task could stay with a session
-that was gone. Those are fixed too. What changed for whoever uses it is changes 5 to 10. The trial and
-the release wait for the person's word.
+that was gone. Those are fixed too. What changed for whoever uses it is changes 5 to 10.
+
+Released as v0.24.0 on 2026-12-25, and then **tried with the real ones**, on a Mac that has ChatGPT and
+a Windows PC that has none:
+
+- A session on the PC had a picture made and held a short conversation, both through the Mac's ChatGPT,
+  at the first try and without a card (a saved permission covered them). The picture was drawn with the
+  tools of change 5 switched off, and the Mac's audit log names the PC.
+- A command for `has:dotnet` went to the PC, *the only one that can take it now*.
+- *Marketing campaign* made one post and one picture in a quarter of an hour: Claude led and reviewed,
+  ChatGPT wrote and drew, and a session of another project gave the facts. Three tasks, none sent back,
+  nobody asked, about 5 % of a ChatGPT Plus plan's five hours. The guard refused one thing: a copy the
+  read-only reviewer wanted to save.
+- It found one fault, older than this plan: Claude Code gives a tool call up that got no answer at all
+  within 60 s, so the lead's question to the other session came back as an error, though it was answered
+  a little later. A call that takes long is answered in time now ([MCP.md](MCP.md)).
+
+Tests cover, and nobody tried yet: a role of ChatGPT's on another computer, a team that spreads, and a
+project that travels.
 
 ## Changes to this plan
 
