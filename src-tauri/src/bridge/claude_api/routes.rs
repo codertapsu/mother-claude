@@ -53,7 +53,7 @@ fn is_latest(named: &str) -> bool {
 
 /// How long a request waits for a named conversation that is ending its
 /// last turn (normally a moment), before it is `409`.
-const SETTLING_WAIT: Duration = Duration::from_secs(35);
+pub(super) const SETTLING_WAIT: Duration = Duration::from_secs(35);
 /// The same for `latest`: its client would rather start a one-off than
 /// spend its own deadline on a turn that does not end.
 const LATEST_WAIT: Duration = Duration::from_secs(10);
@@ -488,7 +488,7 @@ fn json_response(cx: &Cx, body: Value, extra: Vec<(HeaderName, HeaderValue)>) ->
 
 /// Waits for a conversation that is ending its last turn, up to a moment
 /// past [`SETTLE`]. Whether it was freed in time.
-async fn wait_released(store: &Store, id: &str, limit: Duration) -> bool {
+pub(super) async fn wait_released(store: &Store, id: &str, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     loop {
         let released = store.released.notified();
@@ -780,6 +780,11 @@ async fn prepare(
         c.record.server = mount.server_id().to_string();
         c.record.account = account.to_string();
     });
+    if mount.defaults.delete_files && matches!(plan, Plan::New { .. }) {
+        // Until it answers nobody can name it: should Mother Claude stop
+        // before that, its files go at the next start.
+        store.purges.begin(id);
+    }
 
     if let Plan::Results { results, calls } = &plan {
         let (op, cursor) = store
@@ -1439,18 +1444,29 @@ async fn forget_unanswered(state: &AppState, id: &str) {
     }
 }
 
-/// Forgets a conversation that never answered. Whether it was one: its
+/// Forgets a conversation that never answered — with its files, on a server
+/// that deletes those (no client can name it). Whether it was one: its
 /// process is still to be closed ([`close_dropped`]). At once, so a client
 /// that hears of the failure and asks again never meets it.
 fn drop_unanswered(state: &AppState, id: &str) -> bool {
     let api = &state.bridge.api;
-    api.is_fresh(id) && api.forget(id).is_some()
+    let unanswered = api.with(id, |c| c.fresh.then(|| c.record.server.clone()));
+    let Some(server) = unanswered.flatten() else {
+        return false;
+    };
+    if (state.bridge.server(&server)).is_some_and(|s| s.defaults().delete_files) {
+        if let Err(e) = api.purges.add(id) {
+            tracing::warn!(conversation = %id, error = %e, "the files of an API conversation that never answered stay for now");
+        }
+    }
+    api.forget(id).is_some()
 }
 
 async fn close_dropped(state: &AppState, id: &str) {
     if state.bridge.thread(id).await.is_some() {
         close_conversation(state, id).await;
     }
+    super::purge::kick(state);
 }
 
 /// Answers the request from its turn, in a task of its own (a client that

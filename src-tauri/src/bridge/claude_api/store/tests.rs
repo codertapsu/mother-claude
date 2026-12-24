@@ -56,7 +56,7 @@ fn a_client_path_is_folders_and_latest_is_its_own() {
         }
     }
 
-    let store = Store::new(None, None);
+    let store = Store::new(None);
     assert_eq!(store.latest(&day, "s1"), None, "nothing yet");
     let mut a = record(A, "s1", &["h1"]);
     a.updated_at = 10;
@@ -138,7 +138,7 @@ const B: &str = "00000000-0000-4000-8000-00000000000b";
 #[test]
 fn a_history_finds_its_conversation() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(None, None);
+    let store = Store::new(None);
     let dir = Store::client_dir(root.path(), &client("1.2.3.4")).unwrap();
     assert!(dir.join("conversations").is_dir());
 
@@ -188,10 +188,12 @@ fn a_history_finds_its_conversation() {
 fn records_are_kept_on_disk_once_answered() {
     let root = tempfile::tempdir().unwrap();
     let dir = Store::client_dir(root.path(), &client("c")).unwrap();
-    let store = Store::new(None, None);
+    let store = Store::new(Some(&root.path().join("data")));
+    let awaited = root.path().join("data").join(super::super::purge::FILE);
     // One with another's history (a fork) neither.
     for (id, history) in [(B, &[][..]), (A, &["x", "y"])] {
         store.insert(record(id, "s", history), dir.clone());
+        store.purges.begin(id);
         store.release(id);
         let file = dir.join("conversations").join(format!("{id}.json"));
         assert!(
@@ -199,11 +201,13 @@ fn records_are_kept_on_disk_once_answered() {
             "a conversation that never answered is not written"
         );
     }
+    assert!(awaited.is_file(), "should this run end, their files go");
 
     for id in [A, B] {
         store.with(id, |c| c.fresh = false);
         store.release(id);
     }
+    assert!(!awaited.exists());
     assert!(store.forget(B).is_some());
     let file = dir.join("conversations").join(format!("{A}.json"));
     assert!(file.is_file());
@@ -217,7 +221,7 @@ fn records_are_kept_on_disk_once_answered() {
     }
 
     // A new process reads it back.
-    let again = Store::new(None, None);
+    let again = Store::new(None);
     let records = again.records_in(&dir);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].history, vec!["x".to_string(), "y".to_string()]);
@@ -245,7 +249,7 @@ fn a_client_is_counted() {
 
 #[test]
 fn host_calls_are_matched_by_name_and_input() {
-    let store = Store::new(None, None);
+    let store = Store::new(None);
     let call = |id: &str, name: &str, input: Value| HostCall {
         request_id: id.into(),
         name: name.into(),
@@ -272,7 +276,7 @@ fn host_calls_are_matched_by_name_and_input() {
 fn idle_and_waiting_conversations_are_found() {
     let root = tempfile::tempdir().unwrap();
     let dir = Store::client_dir(root.path(), &client("c")).unwrap();
-    let store = Store::new(None, None);
+    let store = Store::new(None);
     store.insert(record(A, "s", &["x"]), dir.clone());
     store.insert(record(B, "s", &["y"]), dir.clone());
     store.with(A, |c| {

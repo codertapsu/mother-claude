@@ -1338,16 +1338,32 @@ async fn autostart_starts_what_it_is_asked_to() {
     saved.update_saved(|d| d.default_thread = Some("0a1b2c3d-0000-4000-8000-0000000000aa".into()));
     let main = f.st.bridge.main();
 
-    autostart_with(&f.st, Autostart::Off, None, false, None).await;
+    autostart_with(&f.st, Autostart::Off, None, false, None, false).await;
     assert!(!main.is_running());
     // An account no one has, one account only without one, or a grouping
     // that is none: nothing starts.
-    autostart_with(&f.st, Autostart::Main, Some("Nobody"), false, None).await;
-    autostart_with(&f.st, Autostart::Main, None, true, None).await;
-    autostart_with(&f.st, Autostart::Main, None, false, Some("by-device")).await;
+    autostart_with(&f.st, Autostart::Main, Some("Nobody"), false, None, false).await;
+    autostart_with(&f.st, Autostart::Main, None, true, None, false).await;
+    autostart_with(
+        &f.st,
+        Autostart::Main,
+        None,
+        false,
+        Some("by-device"),
+        false,
+    )
+    .await;
     assert!(!main.is_running());
     // By name (any case), only that one, its clients grouped as told.
-    autostart_with(&f.st, Autostart::Main, Some("work"), true, Some(" Header ")).await;
+    autostart_with(
+        &f.st,
+        Autostart::Main,
+        Some("work"),
+        true,
+        Some(" Header "),
+        false,
+    )
+    .await;
     assert!(main.is_running());
     assert_eq!(main.defaults().account.as_deref(), Some(work.id.as_str()));
     assert!(main.defaults().account_only);
@@ -1356,7 +1372,7 @@ async fn autostart_starts_what_it_is_asked_to() {
     control::stop(&f.st).await.unwrap();
 
     // `all`: the saved one too, closed to tunnels, without the gone conversation.
-    autostart_with(&f.st, Autostart::All, Some(&work.id), false, None).await;
+    autostart_with(&f.st, Autostart::All, Some(&work.id), false, None, false).await;
     assert!(main.is_running());
     assert!(!main.defaults().account_only);
     assert!(main.defaults().group_clients_by.is_none());

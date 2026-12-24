@@ -21,7 +21,8 @@
 // "STOPTEST" says "alpha STOP beta" and keeps its turn open until it is
 // interrupted; "AUTHFAIL" answers as a signed-out Claude Code does,
 // "APIERR:<kind>" as it does an API error of that kind; "LATER" answers
-// 300 ms after the turn began. With an
+// 300 ms after the turn began, and "LINGERS" ends its turn 400 ms after the
+// answer. With an
 // `outputFormat` it answers as Claude Code 2.1.326 does, through its
 // StructuredOutput tool: `{"reply": "Echo (turn N): <line>"}`, the tool's
 // result before the message's end; "SORETRY" first sends an output the
@@ -208,7 +209,9 @@ const bareTurn = (c) => {
   const seeded = all.includes('<conversation_so_far>') ? ', seeded' : '';
   const answer = () => {
     apiMessage(c.sessionId, c.turnId, [{ type: 'text', text: `Echo (turn ${conv.turns}${seeded}): ${line}` }], 'end_turn');
-    finish(c.sessionId, c.turnId);
+    // "LINGERS": the turn ends 400 ms after its answer.
+    if (all.includes('LINGERS')) setTimeout(() => finish(c.sessionId, c.turnId), 400);
+    else finish(c.sessionId, c.turnId);
   };
   // "LATER": the answer comes 300 ms after the turn began.
   if (all.includes('LATER')) setTimeout(answer, 300);

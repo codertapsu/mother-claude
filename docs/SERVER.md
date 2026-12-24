@@ -78,6 +78,20 @@ MOTHER_CLAUDE_API_KEEP_READY=xiangqi-solver
 MOTHER_CLAUDE_API_IDLE_CLOSE=xiangqi-solver=30m
 ```
 
+And one for an application that sends its users' pictures: what it deletes
+(`DELETE /v1/conversations/{id}`) then goes for good, the transcript and
+Claude Code's copies of the pictures
+([CLAUDE-API.md](CLAUDE-API.md#deleting-a-conversations-files)):
+
+```
+MOTHER_CLAUDE_API_DELETE_FILES=1
+```
+
+Without it they stay in the volume until somebody deletes them: Claude Code's
+own clean-up of old conversations never runs on such a server. `status` says
+what is still being deleted, and `status --check` fails when that takes more
+than an hour.
+
 `KEEP_READY` keeps one process ready at all times for the clients in that
 folder (`X-Client-Id: xiangqi-solver/…`), with their latest settings, and
 starts it again after every restart; `IDLE_CLOSE` keeps their idle

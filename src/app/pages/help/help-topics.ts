@@ -4757,6 +4757,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'With **Their Claude Code transcripts too**, the transcripts go as well. They are kept seven days, so **Data** can undo it. This needs the desktop app.',
           'A client forgets one of its own with `DELETE /v1/conversations/{id}`; its transcript stays until it is deleted here.',
+          'To have it go for good instead, its messages and its pictures, tick **Delete a conversation for good when its app deletes it** under **Claude API** and start the server again. Nothing is kept to undo it, but a backup you made before still has it. Only the desktop app can turn this on.',
         ],
       },
       {

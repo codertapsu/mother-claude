@@ -1850,6 +1850,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Khi chọn **Cả bản ghi Claude Code của chúng**, các bản ghi cũng bị xóa. Chúng được giữ bảy ngày, nên trang **Dữ liệu** có thể hoàn tác. Việc này cần ứng dụng máy tính.',
           'Một máy khách tự quên một cuộc trò chuyện của nó bằng `DELETE /v1/conversations/{id}`; bản ghi của cuộc trò chuyện vẫn còn cho đến khi bị xóa ở đây.',
+          'Để xóa hẳn cả tin nhắn lẫn hình ảnh của nó, đánh dấu **Xóa hẳn cuộc trò chuyện khi ứng dụng của nó xóa** trong phần **Claude API** rồi khởi chạy lại máy chủ. Không giữ lại gì để hoàn tác, nhưng bản sao lưu bạn đã tạo trước đó vẫn còn nó. Chỉ ứng dụng máy tính mới bật được tùy chọn này.',
         ],
       },
       {

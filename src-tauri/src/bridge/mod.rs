@@ -320,10 +320,7 @@ impl BridgeState {
             servers,
             accounts: std::sync::Mutex::new(HashMap::new()),
             options: std::sync::Mutex::new(HashMap::new()),
-            api: claude_api::store::Store::new(
-                data_dir.map(|d| d.join(claude_api::DEFAULT_DIR)),
-                data_dir.map(|d| d.join(claude_api::spares::PARK_DIR)),
-            ),
+            api: claude_api::store::Store::new(data_dir),
         }
     }
 
@@ -1603,7 +1600,9 @@ impl Autostart {
 /// only that one with `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY=1`; how the Claude
 /// API groups its clients, `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY` (one of
 /// [`claude_api::store::GROUP_BY`]), so a server its environment starts —
-/// a headless one, after every restart — groups them as it was told. A name
+/// a headless one, after every restart — groups them as it was told; and
+/// whether what a client deletes goes for good, `deletes`
+/// ([`claude_api::purge::DELETE_ENV`]). A name
 /// no account has, "only" without an account, or a grouping that is none of
 /// those is an error: the API then does not start, rather than run otherwise
 /// than asked.
@@ -1612,8 +1611,12 @@ pub fn autostart_defaults(
     account: Option<&str>,
     only: bool,
     group: Option<&str>,
+    deletes: bool,
 ) -> Result<control::BridgeDefaults, String> {
-    let mut defaults = control::BridgeDefaults::default();
+    let mut defaults = control::BridgeDefaults {
+        delete_files: deletes,
+        ..Default::default()
+    };
     if let Some(group) = group.map(str::trim).filter(|g| !g.is_empty()) {
         let group = group.to_ascii_lowercase();
         if !claude_api::store::GROUP_BY.contains(&group.as_str()) {
@@ -1659,13 +1662,16 @@ pub fn autostart_defaults(
 
 /// Start the API at boot when `MOTHER_CLAUDE_BRIDGE_AUTOSTART` asks for it:
 /// `1` the main server (with `MOTHER_CLAUDE_BRIDGE_ACCOUNT`,
-/// `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY` and
-/// `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY`), `all` every saved server too.
+/// `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY`,
+/// `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY` and
+/// `MOTHER_CLAUDE_API_DELETE_FILES`), `all` every saved server too.
 ///
 /// Off by default: the app should not publish these ports just because it
 /// opened. The flag exists for headless and CI runs, where there is no one to
 /// press the button.
 pub async fn autostart(state: AppState) {
+    // What clients deleted before Mother Claude stopped.
+    claude_api::purge::resume(&state).await;
     if !state.bridge.config.enabled {
         tracing::info!("Claude HTTP bridge disabled (MOTHER_CLAUDE_BRIDGE=0)");
         return;
@@ -1678,7 +1684,16 @@ pub async fn autostart(state: AppState) {
     let account = std::env::var("MOTHER_CLAUDE_BRIDGE_ACCOUNT").ok();
     let only = env_flag("MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY", false);
     let group = std::env::var("MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY").ok();
-    autostart_with(&state, mode, account.as_deref(), only, group.as_deref()).await;
+    let deletes = claude_api::purge::from_env();
+    autostart_with(
+        &state,
+        mode,
+        account.as_deref(),
+        only,
+        group.as_deref(),
+        deletes,
+    )
+    .await;
     autostart_saved(&state).await;
 }
 
@@ -1714,11 +1729,12 @@ pub async fn autostart_with(
     account: Option<&str>,
     only: bool,
     group: Option<&str>,
+    deletes: bool,
 ) {
     if mode == Autostart::Off {
         return;
     }
-    match autostart_defaults(state, account, only, group) {
+    match autostart_defaults(state, account, only, group, deletes) {
         Ok(defaults) => match control::start(state, defaults).await {
             Ok(_) => {
                 if let Some(port) = state.bridge.main().port() {

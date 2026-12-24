@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
-use super::store::Record;
+use super::store::{Busy, Record};
 use super::wire::{self, ApiError, MessagesRequest};
 use crate::bridge::MountPolicy;
 use crate::server::context::ClientContext;
@@ -277,6 +277,43 @@ fn shown(state: &AppState, mount: &MountPolicy, dir: &std::path::Path) -> Vec<Re
     records
 }
 
+/// Whether deleting this conversation takes its files for good
+/// ([`super::purge`]): when the server it is held on says so. `Err`: the
+/// caller may not, and forgetting it would leave files nobody can name.
+fn goes_for_good(
+    state: &AppState,
+    ctx: &ClientContext,
+    mount: &MountPolicy,
+    record: &Record,
+) -> Result<bool, ApiError> {
+    if record.server != mount.server_id() {
+        // Another server's client: its setting, and its key, are what count.
+        let theirs = state.bridge.server(&record.server);
+        if theirs.is_some_and(|s| s.defaults().delete_files || s.saved().delete_files) {
+            return Err(ApiError::permission(
+                "This conversation is held on another API server, which deletes for good: delete \
+                 it there.",
+            ));
+        }
+        return Ok(false);
+    }
+    if !mount.defaults.delete_files {
+        return Ok(false);
+    }
+    // Where a server has a key, whoever is no user of Mother Claude sent it.
+    if mount.server.has_key() && !ctx.principal.is_user() {
+        return Ok(true);
+    }
+    if ctx.may_dangerous() {
+        ctx.note_dangerous("an HTTP API conversation deleted for good");
+        return Ok(true);
+    }
+    Err(ApiError::permission(
+        "This server deletes conversations for good: that takes its key, or a program on this \
+         computer (never a web page of another site).",
+    ))
+}
+
 /// A conversation as a client sees it (`messages` when asked).
 pub fn conversation_view(state: &AppState, r: &Record, messages: bool) -> Value {
     let status = match state.bridge.api.state_of(&r.id) {
@@ -364,7 +401,8 @@ pub async fn get_conversation(
 
 /// `DELETE /v1/conversations/{id}` — forgets one of the caller's: its
 /// record goes and its process closes. Its Claude Code transcript stays on
-/// this computer until it is deleted in Mother Claude.
+/// this computer until it is deleted in Mother Claude — unless the server
+/// deletes what its clients delete (`deleteFiles`, [`super::purge`]).
 pub async fn delete_conversation(
     State(state): State<AppState>,
     ctx: ClientContext,
@@ -377,18 +415,57 @@ pub async fn delete_conversation(
     if let Some(refused) = needs_key(&ctx, &mount, &rid) {
         return refused;
     }
+    let missing = || ApiError::not_found(format!("conversation: {id}")).respond(&rid);
     let user = query.get("user_id").map(String::as_str);
     let Some(dir) = caller_dir(&state, &mount, &ctx, &headers, user) else {
-        return ApiError::not_found(format!("conversation: {id}")).respond(&rid);
+        return missing();
     };
-    let mine = shown(&state, &mount, &dir).iter().any(|r| r.id == id);
-    if !mine {
-        return ApiError::not_found(format!("conversation: {id}")).respond(&rid);
+    let mine = shown(&state, &mount, &dir);
+    let Some(record) = mine.into_iter().find(|r| r.id == id) else {
+        return missing();
+    };
+    let for_good = match goes_for_good(&state, &ctx, &mount, &record) {
+        Ok(for_good) => for_good,
+        Err(refused) => return refused.respond(&rid),
+    };
+    // Taken as a request would take it, so none goes on in it meanwhile. A
+    // client deletes it once it has the last answer, whose turn still ends.
+    let api = &state.bridge.api;
+    let mut taken = api.claim(&dir, &id);
+    if taken == Err(Busy::Settling) {
+        super::routes::wait_released(api, &id, super::routes::SETTLING_WAIT).await;
+        taken = api.claim(&dir, &id);
     }
-    if state.bridge.api.state_of(&id).is_some_and(|(busy, _)| busy) {
-        return ApiError::conflict("This conversation is answering a request.").respond(&rid);
+    match taken {
+        Ok(()) => {}
+        Err(Busy::Missing) => return missing(),
+        Err(_) => {
+            return ApiError::conflict("This conversation is answering a request.").respond(&rid)
+        }
     }
-    super::admin::forget_conversation(&state, &id).await;
+    // To its end from here, also for a client that does not wait for it.
+    let (st, one) = (state.clone(), id.clone());
+    let deleted = tokio::spawn(async move {
+        if for_good {
+            // Known before the client hears of it, and before anything of it
+            // is gone: nothing on the way loses it.
+            if let Err(e) = st.bridge.api.purges.add(&one) {
+                tracing::error!(error = %e, "an API conversation could not be put down for deletion");
+                st.bridge.api.release(&one);
+                return false;
+            }
+        }
+        super::admin::forget_conversation(&st, &one).await;
+        super::purge::kick(&st);
+        true
+    });
+    if !deleted.await.unwrap_or(false) {
+        return ApiError::api(
+            "Mother Claude could not write down that this conversation is to be deleted (is the \
+             disk full?), so it was left as it is.",
+        )
+        .respond(&rid);
+    }
     ok(
         &rid,
         json!({ "id": id, "type": "conversation_deleted" }),
@@ -399,6 +476,86 @@ pub async fn delete_conversation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::context::{Ingress, Principal};
+
+    /// Who may delete for good on a server that does: whoever sent its key,
+    /// and who may do what cannot be undone — however it got in.
+    #[test]
+    fn a_right_to_delete_is_shown_not_assumed() {
+        let state = crate::state::Inner::new(
+            crate::claude::ClaudeHome::with_base("/nowhere"),
+            crate::state::ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+            },
+            crate::server::auth::Auth::ephemeral(),
+        );
+        let server = state.bridge.main();
+        let mount = MountPolicy {
+            defaults: crate::bridge::control::BridgeDefaults {
+                delete_files: true,
+                ..Default::default()
+            },
+            token: crate::bridge::TokenPolicy::Local,
+            port: None,
+            exposed: false,
+            server,
+        };
+        let held = Record {
+            server: mount.server_id().to_string(),
+            ..Record::default()
+        };
+        let caller = |ingress, from: &str, host: &str, principal| {
+            let mut h = HeaderMap::new();
+            h.insert("host", host.parse().unwrap());
+            let mut ctx = ClientContext::new(ingress, from.parse().unwrap(), &h, false);
+            ctx.principal = principal;
+            ctx
+        };
+        let phone = |allow_dangerous| {
+            let id = "d1".to_string();
+            let device = Principal::Device {
+                id,
+                allow_dangerous,
+            };
+            caller(Ingress::Lan, "192.168.1.9:9", "192.168.1.2:6725", device)
+        };
+        let local = || {
+            caller(
+                Ingress::BridgeLoopback,
+                "127.0.0.1:9",
+                "127.0.0.1:5612",
+                Principal::Anonymous,
+            )
+        };
+        let network = || {
+            caller(
+                Ingress::ApiNetwork,
+                "192.168.1.9:9",
+                "192.168.1.2:5612",
+                Principal::Anonymous,
+            )
+        };
+        let may = |ctx: &ClientContext| goes_for_good(&state, ctx, &mount, &held);
+        assert_eq!(may(&local()).ok(), Some(true));
+        assert!(may(&network()).is_err() && may(&phone(false)).is_err());
+        let trusted = phone(true);
+        assert_eq!(may(&trusted).ok(), Some(true));
+        assert!(trusted.danger.get().is_some(), "the desktop hears of it");
+
+        // With a key, who is no user of Mother Claude sent it.
+        let key = crate::claude::secrets::Secret::new("a-key-of-this-test");
+        mount.server.set_key(Some(key));
+        assert_eq!(may(&network()).ok(), Some(true));
+        assert!(may(&phone(false)).is_err(), "it did not");
+        assert_eq!(may(&phone(true)).ok(), Some(true));
+
+        // A server that keeps what its clients delete has no question.
+        let mut keeps = mount.clone();
+        keeps.defaults.delete_files = false;
+        let kept = goes_for_good(&state, &phone(false), &keeps, &held);
+        assert_eq!(kept.ok(), Some(false));
+    }
 
     #[test]
     fn models_get_the_apis_ids_once() {

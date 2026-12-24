@@ -248,6 +248,7 @@ export function normalizeDefaults(raw: unknown): ServerDefaults {
   if (backend === 'claude-code' || backend === 'anthropic') out.messagesBackend = backend;
   const access = r['access'];
   if (access === 'lan' || access === 'all') out.access = access;
+  if (r['deleteFiles'] === true) out.deleteFiles = true;
   return out;
 }
 

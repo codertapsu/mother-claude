@@ -566,7 +566,9 @@ pub fn document_for(
             "deleteConversation",
             "Forget one of the caller's conversations",
             "Its record goes and its process closes; its Claude Code transcript stays on \
-             the computer until it is deleted in Mother Claude.",
+             the computer until it is deleted in Mother Claude — unless the server deletes for \
+             good (`deleteFiles`): then its files go too, and it takes the server's key or a \
+             program on this computer (`403` otherwise).",
             &[],
             None,
             json!({ "type": "object" }),

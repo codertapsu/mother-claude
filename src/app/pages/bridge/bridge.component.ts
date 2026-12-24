@@ -530,6 +530,35 @@ interface ClaudeLine {
                 | t: { example: exampleDir }
             }}</span>
           </label>
+
+          <label class="check">
+            <input
+              type="checkbox"
+              [ngModel]="deleteFiles()"
+              (ngModelChange)="deleteFiles.set($event)"
+              [disabled]="!mayDeleteFiles()"
+            />
+            <span>{{
+              'Delete a conversation for good when its app deletes it — its messages and its pictures'
+                | t
+            }}</span>
+          </label>
+          <span class="hint">
+            @if (deleteFiles()) {
+              {{
+                'On: they go from this {computer} within a minute, and nothing is kept to undo it.'
+                  | t: { computer: computer() }
+              }}
+            } @else {
+              {{
+                'Off: Mother Claude only forgets the conversation. Its messages and pictures stay on this {computer} until you delete them under Sessions, or Claude Code cleans them up.'
+                  | t: { computer: computer() }
+              }}
+            }
+            @if (!mayDeleteFiles()) {
+              {{ 'Only the desktop app can turn this on.' | t }}
+            }
+          </span>
         </div>
 
         <!-- ── Access (docs/CLAUDE-API.md "Access") ───────────────── -->
@@ -1047,6 +1076,11 @@ export class BridgeComponent {
   readonly apiDataDir = signal('');
   readonly groupClientsBy = signal('');
   readonly messagesBackend = signal('');
+  readonly deleteFiles = signal(false);
+  /** Turning it on is the desktop's; keeping it on is anyone's. */
+  readonly mayDeleteFiles = computed(
+    () => this.isDesktop() || this.panel()?.defaults?.deleteFiles === true,
+  );
   readonly groupChoices = GROUP_CHOICES;
   /** A folder to show as an example, in this computer's own form. */
   readonly exampleDir = /win/i.test(navigator.userAgent) ? 'D:\\claude-api' : '~/claude-api';
@@ -1226,6 +1260,7 @@ export class BridgeComponent {
       d.groupClientsBy && d.groupClientsBy !== 'none' ? d.groupClientsBy : '',
     );
     this.messagesBackend.set(d.messagesBackend === 'anthropic' ? 'anthropic' : '');
+    this.deleteFiles.set(d.deleteFiles === true);
     this.access.set(d.access ?? 'local');
     this.port.set(status.port ?? null);
     this.keyInput.set('');
@@ -1255,6 +1290,7 @@ export class BridgeComponent {
       groupClientsBy: (this.groupClientsBy() || undefined) as ServerDefaults['groupClientsBy'],
       messagesBackend: this.messagesBackend() === 'anthropic' ? 'anthropic' : undefined,
       access: this.access() !== 'local' ? this.access() : undefined,
+      deleteFiles: this.deleteFiles() || undefined,
     };
   }
 

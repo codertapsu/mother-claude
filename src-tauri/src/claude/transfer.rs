@@ -2560,6 +2560,7 @@ pub fn project_folder(cwd: &str) -> String {
 
 pub mod custom;
 pub mod delete;
+pub mod erase;
 pub mod moves;
 pub mod ops;
 

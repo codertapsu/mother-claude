@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use mother_claude_lib::claude::accounts::{self, headless, AccountEnv};
 use mother_claude_lib::claude::secrets::{self, Secret, SecretName};
-use mother_claude_lib::{claude, persist, server, state};
+use mother_claude_lib::{bridge, claude, persist, server, state};
 use serde_json::{json, Value};
 
 const USAGE: &str = "\
@@ -527,6 +527,19 @@ async fn status(args: &[String]) -> Outcome {
                     b["port"],
                     if keyed { "a key is set" } else { "NO key" },
                 );
+                if b["defaults"]["deleteFiles"] == json!(true) {
+                    println!("  what a client deletes goes for good, its pictures too");
+                }
+                if let Some(since) = b["deletions"]["since"].as_i64() {
+                    println!(
+                        "  still being deleted: {} (since {})",
+                        b["deletions"]["waiting"],
+                        headless::utc(since / 1000),
+                    );
+                    if chrono::Utc::now().timestamp_millis() - since > DELETION_LATE_MS {
+                        problems.push("a deleted conversation's files do not go");
+                    }
+                }
             } else {
                 println!("  NOT running");
                 problems.push("the API does not run");
@@ -551,11 +564,15 @@ async fn status(args: &[String]) -> Outcome {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Files that take longer than this to go are a problem: a minute is usual.
+const DELETION_LATE_MS: i64 = 60 * 60 * 1000;
+
 // ───────────────────────────── start-api ─────────────────────────────
 
 /// Set the main API server's key (from stdin) and start it with the
-/// defaults it runs with now — or, when it does not run, how the
-/// environment says to group its clients, as at an autostart.
+/// defaults it runs with now — or, when it does not run, as the environment
+/// says to group its clients and to delete what they delete, as at an
+/// autostart.
 async fn start_api() -> Outcome {
     let key = read_hidden("Key: ")?;
     if key.is_empty() {
@@ -576,6 +593,9 @@ async fn start_api() -> Outcome {
                 defaults["groupClientsBy"] = json!(group);
             }
         }
+    }
+    if now["running"] != json!(true) && bridge::claude_api::purge::from_env() {
+        defaults["deleteFiles"] = json!(true);
     }
     let (code, b) = api(
         reqwest::Method::POST,

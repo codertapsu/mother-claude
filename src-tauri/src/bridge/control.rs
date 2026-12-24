@@ -96,11 +96,18 @@ pub struct BridgeDefaults {
     /// desktop only. Left out when local.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
+    /// What a client deletes goes for good (docs/CLAUDE-API.md "Deleting a
+    /// conversation's files"): Claude Code's transcript and its copies of
+    /// the pictures too, without an undo copy. Otherwise they stay until
+    /// they are deleted in Mother Claude. Turned on from the desktop only
+    /// (or with the dangerous right). Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_files: bool,
 }
 
 /// The fields of [`BridgeDefaults`] as they are written (camelCase): what a
 /// saved server's defaults are read by.
-pub const DEFAULTS_FIELDS: [&str; 14] = [
+pub const DEFAULTS_FIELDS: [&str; 15] = [
     "cwd",
     "model",
     "effort",
@@ -115,6 +122,7 @@ pub const DEFAULTS_FIELDS: [&str; 14] = [
     "groupClientsBy",
     "messagesBackend",
     "access",
+    "deleteFiles",
 ];
 
 fn one_of(field: &str, value: &Option<String>, allowed: &[&str]) -> BridgeResult<()> {
@@ -816,6 +824,11 @@ pub async fn status(state: &AppState) -> Value {
     if let Some(why) = state.bridge.host.last_failure() {
         out["hostError"] = json!(why);
     }
+    // Conversations clients deleted for good whose files are not surely gone
+    // yet, on any server (left out while there are none).
+    if let Some((waiting, since)) = state.bridge.api.purges.left() {
+        out["deletions"] = json!({ "waiting": waiting, "since": since });
+    }
     // Started whenever Mother Claude opens, with these defaults. Left out
     // while it is not, so the answer reads as before.
     if main.autostart() {
@@ -1342,6 +1355,45 @@ fn check_access(
     Ok(())
 }
 
+/// Having what clients delete go for good is the desktop's choice, or a
+/// device's with the dangerous right, as every delete is; keeping it on is
+/// anyone's. So is a new key for such a server: it is what lets a client
+/// delete. What the main server's own environment says was chosen by whoever
+/// set it up.
+fn check_deletes(
+    ctx: &ClientContext,
+    server: Option<&ApiServer>,
+    defaults: &BridgeDefaults,
+    key: Option<&str>,
+) -> BridgeResult<()> {
+    let told = server.is_some_and(ApiServer::is_main) && super::claude_api::purge::from_env();
+    if !defaults.delete_files || told {
+        return Ok(());
+    }
+    let already = server.is_some_and(|s| s.defaults().delete_files || s.saved().delete_files);
+    if already && key.is_none() {
+        return Ok(());
+    }
+    if ctx.may_dangerous() {
+        ctx.note_dangerous("an API server that deletes its clients' conversations for good");
+        return Ok(());
+    }
+    let (field, message) = if already {
+        (
+            "key",
+            "The key of an API server that deletes its apps' conversations for good can only be \
+             changed from the Mother Claude desktop app.",
+        )
+    } else {
+        (
+            "deleteFiles",
+            "Deleting a conversation's files when its app deletes it can only be turned on from \
+             the Mother Claude desktop app.",
+        )
+    };
+    Err(BridgeError::forbidden("desktop_only", message).with("field", field))
+}
+
 /// `POST /api/bridge/start` — the main server. Defaults with a permission
 /// mode that skips approvals are desktop-only (design G1). So is opening the
 /// port to tokenless callers through tunnels: it publishes the API to whoever
@@ -1355,6 +1407,7 @@ pub async fn post_start(
     let token = start_token(&state, &ctx, &main, body.open_to_tunnels)?;
     check_defaults(&state, &ctx, &body.defaults, "Starting the bridge").await?;
     check_access(&ctx, Some(&main), &body.defaults, body.key.as_deref())?;
+    check_deletes(&ctx, Some(&main), &body.defaults, body.key.as_deref())?;
     if body.open_to_tunnels == Some(true) {
         ctx.note_dangerous("the API port opened without a token, tunnels included");
     }
@@ -1473,6 +1526,7 @@ pub async fn post_server(
     let defaults = body.defaults.unwrap_or_default();
     check_defaults(&state, &ctx, &defaults, "Saving an API server's defaults").await?;
     check_access(&ctx, None, &defaults, None)?;
+    check_deletes(&ctx, None, &defaults, None)?;
     let server = add_server(&state, &body.name, body.port, defaults).await?;
     Ok((
         StatusCode::CREATED,
@@ -1503,7 +1557,9 @@ pub async fn patch_server(
     dashboard_port(body.port)?;
     if let Some(defaults) = &body.defaults {
         check_defaults(&state, &ctx, defaults, "Saving an API server's defaults").await?;
-        check_access(&ctx, state.bridge.server(&id).as_deref(), defaults, None)?;
+        let server = state.bridge.server(&id);
+        check_access(&ctx, server.as_deref(), defaults, None)?;
+        check_deletes(&ctx, server.as_deref(), defaults, None)?;
     }
     let server = update_server(&state, &id, body.name.as_deref(), body.port, body.defaults).await?;
     Ok(axum::Json(server_status(&state, &server).await).into_response())
@@ -1549,6 +1605,7 @@ pub async fn post_server_start(
     let check = body.defaults.clone().unwrap_or_else(|| server.saved());
     check_defaults(&state, &ctx, &check, "Starting an API server").await?;
     check_access(&ctx, Some(&server), &check, body.key.as_deref())?;
+    check_deletes(&ctx, Some(&server), &check, body.key.as_deref())?;
     if body.open_to_tunnels == Some(true) {
         ctx.note_dangerous("an API port opened without a token, tunnels included");
     }
@@ -1629,6 +1686,7 @@ mod tests {
             group_clients_by: Some("ip".into()),
             messages_backend: Some("claude-code".into()),
             access: Some("all".into()),
+            delete_files: true,
         };
         let v = serde_json::to_value(full).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -1728,6 +1786,7 @@ mod tests {
             group_clients_by: Some("ip".into()),
             messages_backend: Some("claude-code".into()),
             access: Some("lan".into()),
+            delete_files: true,
         };
         assert!(good.validate().is_ok());
     }
@@ -1769,6 +1828,7 @@ mod tests {
         // computer only is unset.
         let v = serde_json::to_value(BridgeDefaults::default()).unwrap();
         assert!(v.get("access").is_none());
+        assert!(v.get("deleteFiles").is_none());
         assert!(v.get("apiDataDir").is_none());
         let local = BridgeDefaults {
             access: Some("local".into()),

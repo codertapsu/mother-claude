@@ -435,7 +435,13 @@ you sign in* is audited too (`app.autostart`).
   runs (checked right before and after its files move), never follows a
   symlink, and is audited with counts, never paths. Claude Code's temporary
   files of the conversation go too, its copies of every picture it was sent
-  among them, while no other account's directory has it. Showing a
+  among them, while no other account's directory has it. An API server may
+  have what its clients delete go for good, without an undo copy
+  ([CLAUDE-API.md](docs/CLAUDE-API.md#deleting-a-conversations-files)): off
+  by default, turned on (and such a server's key changed) from the desktop or
+  with the dangerous right. It takes that key, or a program on this computer
+  where there is none: never a web page of another site, a request from the
+  network without the key, or a device without the dangerous right. Showing a
   transcript or a project's folder in Finder or File Explorer is desktop-only,
   and the path is the index's, never the request's.
 - Customizations (`CLAUDE.md`, settings, skills, agents, commands, output

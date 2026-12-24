@@ -235,7 +235,7 @@ fn folders_of(home: &ClaudeHome, id: &str) -> Vec<PathBuf> {
 
 /// Whether a project folder holds nothing but what `going` takes (and a
 /// `.DS_Store`).
-fn left_empty(folder: &Path, going: &HashSet<&str>) -> bool {
+pub(super) fn left_empty(folder: &Path, going: &HashSet<&str>) -> bool {
     std::fs::read_dir(folder)
         .into_iter()
         .flatten()

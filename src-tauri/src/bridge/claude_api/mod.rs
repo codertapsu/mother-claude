@@ -21,6 +21,7 @@ pub mod admin;
 pub mod convert;
 pub mod extras;
 pub mod network;
+pub mod purge;
 pub mod routes;
 pub mod spares;
 pub mod store;

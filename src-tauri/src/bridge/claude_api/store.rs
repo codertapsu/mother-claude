@@ -250,6 +250,8 @@ pub struct Store {
     pub sweeping: std::sync::atomic::AtomicBool,
     /// Claude Code processes kept ready for new conversations.
     pub spares: super::spares::Spares,
+    /// Deleted conversations whose files are still to go.
+    pub purges: super::purge::Purges,
     /// Client folders whose idle conversations stay open a time of their
     /// own (`sweep::IDLE_ENV`).
     idle_rules: std::sync::RwLock<Vec<(String, Duration)>>,
@@ -318,12 +320,14 @@ pub struct ClientRecord {
 }
 
 impl Store {
-    /// `default_root`: where servers without a data folder keep their
-    /// clients; `park`: where ready processes wait (none: none is kept).
-    pub fn new(default_root: Option<PathBuf>, park: Option<PathBuf>) -> Self {
+    /// In the app data dir: where servers without a data folder keep their
+    /// clients, where ready processes wait and what is still to be deleted
+    /// (without one: none of it).
+    pub fn new(data_dir: Option<&Path>) -> Self {
         Self {
-            default_root,
-            spares: super::spares::Spares::new(park),
+            default_root: data_dir.map(|d| d.join(super::DEFAULT_DIR)),
+            spares: super::spares::Spares::new(data_dir.map(|d| d.join(super::spares::PARK_DIR))),
+            purges: super::purge::Purges::load(data_dir),
             idle_rules: std::sync::RwLock::new(super::sweep::idle_rules_from(
                 std::env::var(super::sweep::IDLE_ENV).ok().as_deref(),
             )),
@@ -530,12 +534,15 @@ impl Store {
             (!c.fresh).then(|| (c.dir.clone(), c.record.clone()))
         });
         if let Some((dir, record)) = saved.flatten() {
-            Self::save(&dir, &record);
+            if Self::save(&dir, &record) {
+                self.purges.answered(id);
+            }
         }
         self.released.notify_waiters();
     }
 
-    fn save(dir: &Path, record: &Record) {
+    /// Writes a conversation's record. Whether it is there now.
+    fn save(dir: &Path, record: &Record) -> bool {
         let path = dir
             .join("conversations")
             .join(format!("{}.json", record.id));
@@ -545,6 +552,7 @@ impl Store {
         if let Err(e) = &saved {
             tracing::warn!(error = %e, id = %record.id, "could not save an API conversation");
         }
+        saved.is_ok()
     }
 
     /// Counts a request of the client (`client.json`).

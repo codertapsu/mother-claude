@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use mother_claude_lib::bridge::claude_api::sweep;
+use mother_claude_lib::bridge::claude_api::{purge, sweep};
 use mother_claude_lib::bridge::control::{self, BridgeDefaults};
 use mother_claude_lib::bridge::{BridgeConfig, TokenPolicy};
 use mother_claude_lib::claude::secrets::Secret;
@@ -889,6 +889,76 @@ async fn clients_are_kept_apart_and_can_be_deleted() {
     assert_eq!(list("Beta").await, 0);
 }
 
+/// Claude Code's own files of a conversation, as its process leaves them:
+/// the transcript and, among its temporary files, a copy of each picture.
+struct Files {
+    transcript: PathBuf,
+    pictures: PathBuf,
+}
+
+impl Files {
+    fn of(f: &Fixture, id: &str) -> Self {
+        let temp = f.scratch.path().join("claude-temp");
+        f.st.claude_temp.use_roots(vec![temp.clone()]);
+        let transcripts = f._home.path().join("projects/-api-client");
+        let files = Self {
+            transcript: transcripts.join(format!("{id}.jsonl")),
+            pictures: temp.join("-api-client").join(id).join("images"),
+        };
+        files.write("sdk-ts");
+        files
+    }
+
+    /// What a process that calls itself `by` writes (the transcript's lines
+    /// say which one did).
+    fn write(&self, by: &str) {
+        use std::io::Write as _;
+        std::fs::create_dir_all(self.transcript.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&self.pictures).unwrap();
+        std::fs::write(self.pictures.join("1.jpg"), "a board").unwrap();
+        let line = json!({ "type": "user", "entrypoint": by, "cwd": "/api/client",
+            "message": { "role": "user", "content": "look" } });
+        let mut open = std::fs::OpenOptions::new();
+        let mut to = (open.create(true).append(true))
+            .open(&self.transcript)
+            .unwrap();
+        writeln!(to, "{line}").unwrap();
+    }
+
+    /// Whether the transcript and the pictures are there.
+    fn there(&self) -> (bool, bool) {
+        (self.transcript.exists(), self.pictures.exists())
+    }
+
+    async fn go(&self) {
+        for _ in 0..500 {
+            if self.there() == (false, false) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still there: {:?}", self.there());
+    }
+
+    /// Gone, and nothing more to do.
+    async fn are_gone(&self, st: &AppState) {
+        self.go().await;
+        for _ in 0..500 {
+            if st.bridge.api.purges.waiting().is_empty() {
+                assert_eq!(self.there(), (false, false), "for good");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("still on the list: {:?}", st.bridge.api.purges.waiting());
+    }
+
+    async fn stay(&self) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(self.there(), (true, true));
+    }
+}
+
 /// One message of a conversation of its own.
 fn one_message(text: &str) -> Value {
     json!({ "model": "m", "max_tokens": 5, "messages": [{ "role": "user", "content": text }] })
@@ -911,23 +981,205 @@ async fn delete_one(api: &str, id: &str, headers: &[(&str, &str)]) -> (StatusCod
     (resp.status(), resp.json().await.unwrap())
 }
 
-/// A conversation that never answered is not kept, nor a fork that goes on
-/// from another's history: the one it was forked from stays as it was.
+/// A server that deletes for good, which is sure of it after a moment.
+async fn deleting(f: &Fixture) -> String {
+    f.st.bridge.api.purges.set_sure(Duration::from_millis(400));
+    f.start(BridgeDefaults {
+        delete_files: true,
+        ..Default::default()
+    })
+    .await
+}
+
+/// What a client deletes stays on this computer until it is deleted in
+/// Mother Claude — unless the server says it goes for good: the transcript,
+/// the copies of its pictures, and no undo copy; also what its process
+/// writes while it ends, and one that never answered.
 #[tokio::test]
-async fn what_never_answered_is_not_kept() {
+async fn what_a_client_deletes_goes_for_good_where_the_server_says_so() {
     let f = boot().await;
     let api = f.start(BridgeDefaults::default()).await;
-    let source = asked(&api, "a source").await;
+    let id = asked(&api, "one").await;
+    let kept = Files::of(&f, &id);
+    let (s, answer) = delete_one(&api, &id, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{answer}");
+    kept.stay().await;
+
+    let api = deleting(&f).await;
+    let (_, v) = dashboard(&f, "GET", "/api/bridge", None).await;
+    assert_eq!(v["defaults"]["deleteFiles"], true);
+    let id = asked(&api, "two").await;
+    let files = Files::of(&f, &id);
+    let other = Files::of(&f, "aaaaaaaa-2222-4333-8444-555555555555");
+    let (_, mut same) = delete_one(&api, &id, &[]).await;
+    same["id"] = answer["id"].clone();
+    assert_eq!(same, answer, "the client reads the same answer");
+    // Claude Code writes the whole conversation again while it ends.
+    files.go().await;
+    files.write("sdk-ts");
+    files.are_gone(&f.st).await;
+    other.stay().await;
+    kept.stay().await;
+    let data = f.scratch.path().join("app-data");
+    let undo = std::fs::read_dir(data.join("undo")).map(|d| d.count());
+    assert_eq!(undo.unwrap_or(0), 0, "no copy is kept");
+    assert!(!data.join(purge::FILE).exists());
+
+    // Right after its last answer, whose turn still ends.
+    let id = asked(&api, "LINGERS a little").await;
+    assert_eq!(f.st.bridge.api.state_of(&id), Some((true, false)));
+    let files = Files::of(&f, &id);
+    let (s, v) = delete_one(&api, &id, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    files.are_gone(&f.st).await;
+
+    // Never answered: nobody can name it. So a fork that goes on from
+    // another's history, which stays as it was.
     let (s, ..) = messages(&api, one_message("APIERR:overloaded"), &[]).await;
     assert_eq!(s.as_u16(), 529);
+    let source = asked(&api, "a source").await;
     let other_settings = json!({ "model": "m", "max_tokens": 5, "system": "Another.",
         "messages": [{ "role": "user", "content": "APIERR:overloaded" }] });
     let (s, ..) = messages(&api, other_settings, &[("x-conversation-id", &source)]).await;
     assert_eq!(s.as_u16(), 529);
     let list = reqwest::get(format!("{api}/v1/conversations"));
     let list: Value = list.await.unwrap().json().await.unwrap();
-    assert_eq!(list["data"].as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(list["data"][0]["id"], source.as_str());
+    let ids: Vec<&str> = (list["data"].as_array().unwrap().iter())
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [source.as_str()]);
+    let log = data.join("audit.jsonl");
+    let deleted = || {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines()
+            .filter(|l| l.contains("apiConversation"))
+            .count()
+    };
+    for _ in 0..250 {
+        if deleted() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(deleted(), 4, "each with its audit line, once");
+}
+
+/// Its files wait for its process to end, and are not forgotten when Mother
+/// Claude stops in between — nor are those of a conversation it stopped in
+/// before the first answer. One that somebody went on with stays.
+#[tokio::test]
+async fn deletions_outlive_a_restart_and_spare_somebodys_work() {
+    let f = boot().await;
+    let api = deleting(&f).await;
+    let data = f.scratch.path().join("app-data");
+    let id = asked(&api, "one").await;
+    let files = Files::of(&f, &id);
+    let sessions = f._home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let pidfile = sessions.join(format!("{}.json", std::process::id()));
+    let runs = json!({ "pid": std::process::id(), "sessionId": id });
+    std::fs::write(&pidfile, runs.to_string()).unwrap();
+    delete_one(&api, &id, &[]).await;
+    files.stay().await;
+    let (_, v) = dashboard(&f, "GET", "/api/bridge", None).await;
+    assert_eq!(v["deletions"]["waiting"], 1, "{v}");
+    assert_eq!(relaunch(&f).bridge.api.purges.waiting(), [id]);
+    std::fs::remove_file(&pidfile).unwrap();
+    files.are_gone(&f.st).await;
+    let (_, v) = dashboard(&f, "GET", "/api/bridge", None).await;
+    assert!(v.get("deletions").is_none(), "{v}");
+
+    // A first answer is awaited: kept on the list until it is there.
+    let waits = tokio::spawn({
+        let api = api.clone();
+        async move { asked(&api, "LATER").await }
+    });
+    let list = || std::fs::read_to_string(data.join(purge::FILE)).unwrap_or_default();
+    for _ in 0..200 {
+        if list().contains("begun") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(list().contains("begun"), "{}", list());
+    let answered = waits.await.unwrap();
+    for _ in 0..200 {
+        if list().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(list(), "", "it has its record now");
+
+    // Mother Claude stopped: one that was to go, one it never answered, one
+    // it did and one somebody went on with in a terminal.
+    let ids = ["b", "c", "d"].map(|x| format!("{}-2222-4333-8444-555555555555", x.repeat(8)));
+    let [gone, unanswered, theirs] = [0, 1, 2].map(|i| Files::of(&f, &ids[i]));
+    let known = Files::of(&f, &answered);
+    theirs.write("cli");
+    let left = json!({
+        "conversations": { (ids[0].clone()): 1, (ids[2].clone()): 1 },
+        "begun": { (ids[1].clone()): 1, (answered): 1 },
+    });
+    std::fs::write(data.join(purge::FILE), left.to_string()).unwrap();
+    let again = relaunch(&f);
+    let temp = f.scratch.path().join("claude-temp");
+    again.claude_temp.use_roots(vec![temp]);
+    let purges = &again.bridge.api.purges;
+    purges.set_sure(Duration::from_millis(200));
+    mother_claude_lib::bridge::autostart(again.clone()).await;
+    gone.are_gone(&again).await;
+    unanswered.are_gone(&again).await;
+    known.stay().await;
+    theirs.stay().await;
+    assert!(!data.join(purge::FILE).exists());
+}
+
+/// Who may delete for good: a program with the server's key, wherever it
+/// calls from, or one on this computer where there is none — not a web page
+/// of another site, nor a device or script without the dangerous right. Who
+/// may not changes nothing.
+#[tokio::test]
+async fn who_deletes_for_good() {
+    let f = boot().await;
+    let api = deleting(&f).await;
+    let id = asked(&api, "one").await;
+    let files = Files::of(&f, &id);
+    let page = [("origin", "https://elsewhere.example")];
+    let (s, v) = delete_one(&api, &id, &page).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["error"]["type"], "permission_error", "{v}");
+    files.stay().await;
+    let (s, v) = delete_one(&api, &id, &[]).await;
+    assert_eq!(s, StatusCode::OK, "its own app still can: {v}");
+    files.are_gone(&f.st).await;
+
+    let key = "mck-a-key-for-this-test-0123456789";
+    let (s, v) = dashboard(
+        &f,
+        "POST",
+        "/api/bridge/start",
+        Some(json!({ "defaults": { "deleteFiles": true }, "key": key })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let port = f.st.bridge.main().bound_port().unwrap();
+    let api = format!("http://127.0.0.1:{port}");
+    let keyed = [("x-api-key", key), ("origin", "https://app.example")];
+    let (s, h, v) = messages(&api, one_message("one"), &keyed).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = conversation(&h);
+    let files = Files::of(&f, &id);
+    let (s, _) = delete_one(&api, &id, &[("x-api-key", "wrong")]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // A user of Mother Claude passes without the key, to read.
+    let script = format!("Bearer {}", f.st.auth.script_token);
+    let (s, v) = delete_one(&f.app, &id, &[("authorization", &script)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    files.stay().await;
+    let (s, v) = delete_one(&api, &id, &keyed).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    files.are_gone(&f.st).await;
 }
 
 /// An added server started with `defaults`: where it listens.
@@ -978,6 +1230,103 @@ async fn a_server_for_one_account_shows_only_its_own() {
     let mut both = vec![theirs, mine];
     both.sort();
     assert_eq!(list(&main).await, both, "one for any account shows both");
+}
+
+/// What a client deletes goes by the server it was held on, never by the
+/// setting of another one that shares its folder.
+#[tokio::test]
+async fn a_conversation_goes_by_the_server_it_was_held_on() {
+    let f = boot().await;
+    let main = deleting(&f).await;
+    let keeps = add_and_start(&f, "Keeps", BridgeDefaults::default()).await;
+    let theirs = asked(&keeps, "one").await;
+    let files = Files::of(&f, &theirs);
+    let (s, v) = delete_one(&main, &theirs, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    files.stay().await;
+    assert!(f.st.bridge.api.purges.waiting().is_empty());
+
+    let ours = asked(&main, "one").await;
+    let files = Files::of(&f, &ours);
+    let (s, v) = delete_one(&keeps, &ours, &[]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    files.stay().await;
+    let (s, v) = delete_one(&main, &ours, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    files.are_gone(&f.st).await;
+}
+
+/// "Deleted" is a promise: when it cannot be written down, the client hears
+/// so, and the conversation is as it was.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_deletion_that_cannot_be_kept_is_not_promised() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = boot().await;
+    let api = deleting(&f).await;
+    let id = asked(&api, "one").await;
+    let files = Files::of(&f, &id);
+    let data = f.scratch.path().join("app-data");
+    let mode = |m| std::fs::set_permissions(&data, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o500);
+    let (s, v) = delete_one(&api, &id, &[]).await;
+    mode(0o700);
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    files.stay().await;
+    let next = messages(&api, one_message("two"), &[("x-conversation-id", &id)]).await;
+    assert_eq!(
+        (next.0, conversation(&next.1)),
+        (StatusCode::OK, id.clone())
+    );
+    let (s, v) = delete_one(&api, &id, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    files.are_gone(&f.st).await;
+}
+
+/// Having them go for good is the desktop's to turn on, and so is another
+/// key for such a server, which lets its holder delete; a server that has it
+/// keeps it, whoever starts it.
+#[tokio::test]
+async fn deleting_for_good_is_the_desktops_to_turn_on() {
+    let f = boot().await;
+    let start = |token: String, on: bool, key: Option<&str>| {
+        let mut body = json!({ "defaults": { "deleteFiles": on } });
+        if let Some(key) = key {
+            body["key"] = json!(key);
+        }
+        let r = reqwest::Client::new()
+            .post(format!("{}/api/bridge/start", f.app))
+            .bearer_auth(token)
+            .json(&body);
+        async move {
+            let resp = r.send().await.unwrap();
+            (resp.status(), resp.json::<Value>().await.unwrap())
+        }
+    };
+    let refused = |(s, v): (StatusCode, Value), field: &str| {
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+        let e = &v["error"];
+        assert_eq!(
+            (&e["code"], &e["field"]),
+            (&json!("desktop_only"), &json!(field)),
+            "{v}"
+        );
+    };
+    let script = f.st.auth.script_token.clone();
+    refused(start(script.clone(), true, None).await, "deleteFiles");
+    let (s, v) = start(f.desktop(), true, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = start(script.clone(), true, None).await;
+    assert_eq!(s, StatusCode::OK, "as it is: {v}");
+    refused(
+        start(script.clone(), true, Some("a-key-of-my-own")).await,
+        "key",
+    );
+    // Off is anyone's.
+    let (s, v) = start(script, false, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = dashboard(&f, "GET", "/api/bridge", None).await;
+    assert!(v["defaults"].get("deleteFiles").is_none(), "{v}");
 }
 
 /// An application chooses its own folders with `X-Client-Id`

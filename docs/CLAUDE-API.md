@@ -161,7 +161,53 @@ bytes of images and documents left out), `DELETE /v1/conversations/{id}`
 forgets one: its record goes and its process closes, while its transcript
 stays on this computer until it is deleted in Mother Claude (an API client is
 not the person at the dashboard: Mother Claude deletes transcripts only on
-the user's own action, docs/ACCOUNTS.md §14.3).
+the user's own action, docs/ACCOUNTS.md §14.3) — unless that person had the
+server delete them too:
+
+### Deleting a conversation's files
+
+Every picture a client sends is in two places: in the conversation's Claude
+Code transcript, and as a file of its own among Claude Code's temporary files
+(`<temp>/claude-<uid>/<project>/<id>/images/`). Both outlive the
+conversation in Mother Claude. On a computer where Claude Code is used by
+hand it cleans up by itself, its transcripts after 30 days (unless its
+settings say otherwise) and those files after a week. The processes that
+answer an API do not: on a server that runs nothing else, what is not deleted
+stays.
+
+For an application that sends what it must not keep — its own users'
+pictures, say — start the server with **Delete a conversation for good when
+its app deletes it** (`deleteFiles`, on the HTTP API page under *Claude API*;
+`MOTHER_CLAUDE_API_DELETE_FILES=1` for a server its environment starts — only
+`1`, `true`, `on` or `yes` turns it on). Then:
+
+- `DELETE /v1/conversations/{id}` takes both away, with the rest of Claude
+  Code's files of that conversation. There is no undo copy. The answer is the
+  same as without it. (A backup you made while it was there still has it.)
+- So goes a conversation that never got an answer, which no client can name —
+  also when Mother Claude stopped before it.
+- Its process has to end first, and a backup or a move that runs is waited
+  for, so the files go a moment after the answer. Claude Code may write the
+  whole conversation again while it ends: Mother Claude looks again for a
+  minute, and only then counts it as gone, with an audit line. Which ones are
+  still to go is kept in `<app data>/api-deletions.json` (ids only, 0600)
+  from before the client hears of it: Mother Claude stopping in between does
+  not lose one. If that cannot be written, the answer is a `500` and the
+  conversation stays. `GET /api/bridge` counts them (`deletions`).
+- What a client never deletes stays: delete each conversation once its last
+  answer is read. A `DELETE` right after it waits for the turn to end.
+- **Who may:** a client with the server's key; without a key, a program on
+  this computer. A web page of another site, a request from the network to a
+  server without a key, and a paired device without the dangerous right get a
+  `403`, and nothing changes.
+- **Whose:** a conversation goes by the setting of the server it was held on.
+  One of a server that deletes for good is deleted there, not through another
+  one that shares its folder (`403`).
+- One that somebody went on with (in a terminal, say) stays, with their work.
+
+It is off by default. Only the desktop app (or a device with the dangerous
+right) turns it on, or gives such a server another key: it hands a delete
+without undo to whoever may call the server.
 
 **Nothing else writes into one.** A conversation of the Claude API is its
 client's: the dashboard's composer, a session's `session_send` and anything

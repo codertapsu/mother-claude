@@ -1699,6 +1699,97 @@ fn a_delete_that_stops_leaves_the_pictures() {
     assert_eq!(snapshot_of(w.a.base()), before);
 }
 
+/// For good, in place: everything of the conversation in every directory and
+/// among the temporary files, nothing of another one, nothing shared, and no
+/// copy anywhere. What an earlier look left is found without the transcript.
+#[test]
+fn for_good_leaves_nothing_of_a_conversation() {
+    let w = world();
+    for home in [&w.a, &w.b] {
+        session(home.base(), S2, CWD);
+        std::fs::write(home.history_file(), "{}\n").unwrap();
+    }
+    let (root, others) = temporary_files(&w, S2);
+    let loose = |id: &str| root.join(format!("cache-break-state-{id}.json"));
+    std::fs::write(loose(S2), "{}").unwrap();
+    let all = || [w.a.base(), w.b.base(), &root].map(snapshot_of);
+    let before = all();
+    session(w.a.base(), SID, CWD);
+    session(w.b.base(), SID, "/p/elsewhere");
+    temporary_files(&w, SID);
+    std::fs::write(loose(SID), "{}").unwrap();
+    let homes = [w.a.clone(), w.b.clone()];
+    let roots = [root.clone()];
+    let look = || erase::look(&homes, &roots, SID).unwrap();
+    assert_eq!(look(), erase::Look::Removed);
+    assert_eq!(all(), before);
+    assert!(!w.b.transcript_dir("/p/elsewhere").exists(), "left empty");
+    assert!(others.join("images/1.jpg").is_file());
+    assert!(!w.undo.exists(), "no undo copy");
+    assert_eq!(look(), erase::Look::Nothing);
+
+    let left = w.a.transcript_dir(CWD).join(SID).join("subagents");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("agent-x.jsonl"), "{}").unwrap();
+    assert_eq!(look(), erase::Look::Removed);
+    assert_eq!(all(), before);
+}
+
+/// A directory that cannot be looked at is not one without the conversation:
+/// what can go goes, the pictures wait, and the caller asks again.
+#[test]
+fn for_good_is_not_done_while_a_directory_is_away() {
+    let w = world();
+    for home in [&w.a, &w.b] {
+        session(home.base(), SID, CWD);
+    }
+    let (root, own) = temporary_files(&w, SID);
+    let homes = [w.a.clone(), w.b.clone()];
+    let roots = [root];
+    let look = || erase::look(&homes, &roots, SID);
+    let away = w.b.base().with_extension("away");
+    std::fs::rename(w.b.base(), &away).unwrap();
+    for _ in 0..2 {
+        look().unwrap_err();
+        assert!(transcripts_of(&w.a, SID).is_empty());
+        assert!(own.join("images/1.jpg").is_file());
+    }
+    std::fs::rename(&away, w.b.base()).unwrap();
+    assert_eq!(look().unwrap(), erase::Look::Removed);
+    assert!(transcripts_of(&w.b, SID).is_empty() && !own.exists());
+    assert_eq!(look().unwrap(), erase::Look::Nothing);
+}
+
+/// Somebody went on with it in a terminal, an editor or in Mother Claude: it
+/// holds their work, and stays whole. What it says about programs does not
+/// count, only who wrote its lines.
+#[test]
+fn for_good_never_takes_somebodys_work() {
+    let w = world();
+    session(w.a.base(), SID, CWD);
+    let (root, own) = temporary_files(&w, SID);
+    let transcript = transcripts_of(&w.a, SID).remove(0);
+    let line = |by: &str| {
+        let said = r#"{"entrypoint":"cli"}"#;
+        serde_json::json!({ "type": "user", "entrypoint": by, "message": { "content": said } })
+    };
+    let write = |by: &[&str]| {
+        let lines: Vec<String> = by.iter().map(|b| line(b).to_string()).collect();
+        let text = format!("{{\"type\":\"mode\"}}\n{}\n", lines.join("\n"));
+        std::fs::write(&transcript, text).unwrap();
+    };
+    let (homes, roots) = ([w.a.clone()], [root]);
+    let look = || erase::look(&homes, &roots, SID).unwrap();
+    write(&["sdk-ts", "sdk-ts", "sdk-cli"]);
+    let before = snapshot_of(w.a.base());
+    assert_eq!(look(), erase::Look::Theirs);
+    assert_eq!(snapshot_of(w.a.base()), before);
+    assert!(own.join("images/1.jpg").is_file());
+    write(&["sdk-ts", "sdk-ts"]);
+    assert_eq!(look(), erase::Look::Removed);
+    assert!(!own.exists());
+}
+
 /// A killed process leaves its pidfile, and its number may be another
 /// process's by then (a container that starts anew): that one runs nothing
 /// of it.

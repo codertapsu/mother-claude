@@ -1130,6 +1130,13 @@ pub async fn close(
             .host
             .call(&state, "store.delete", delete, RPC_TIMEOUT)
             .await?;
+        // Claude Code's copies of its pictures outlive the transcript, and
+        // its process writes on until it has ended: what is left goes then.
+        let purges = &state.bridge.api.purges;
+        if let Err(e) = purges.add(&thread_id) {
+            tracing::warn!(thread_id, error = %e, "a deleted conversation's temporary files stay");
+        }
+        crate::bridge::claude_api::purge::kick(&state);
     }
     Ok(ok(json!({
         "thread_id": thread_id,

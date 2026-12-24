@@ -132,6 +132,45 @@ describe('BridgeComponent: the Claude API', () => {
     expect(sent['key']).toBe('');
   });
 
+  it('what an app deletes goes for good once the desktop says so', async () => {
+    const box = (el: HTMLElement) =>
+      [...el.querySelectorAll('label.check')]
+        .find((l) => l.textContent?.includes('for good when its app deletes it'))!
+        .querySelector('input') as HTMLInputElement;
+    const sent = () =>
+      (backend.bodyOf('POST /bridge/start') as { defaults: Record<string, unknown> }).defaults;
+    asDesktop();
+    const el = await render(status());
+    expect(box(el).checked).toBe(false);
+    expect(el.textContent).toContain('Mother Claude only forgets the conversation');
+    startButton(el).click();
+    await flush();
+    expect('deleteFiles' in sent()).toBe(false);
+    box(el).click();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('nothing is kept to undo it');
+    startButton(el).click();
+    await flush();
+    expect(sent()['deleteFiles']).toBe(true);
+  });
+
+  it('a phone cannot turn that on, but starts a server that has it as it is', async () => {
+    const box = (el: HTMLElement) =>
+      [...el.querySelectorAll('label.check')]
+        .find((l) => l.textContent?.includes('for good when its app deletes it'))!
+        .querySelector('input') as HTMLInputElement;
+    let el = await render(status());
+    await flush();
+    fixture.detectChanges();
+    expect(box(el).disabled).toBe(true);
+    fixture.destroy();
+    el = await render(status({ defaults: { deleteFiles: true } }));
+    await flush();
+    fixture.detectChanges();
+    expect(box(el).disabled).toBe(false);
+    expect(box(el).checked).toBe(true);
+  });
+
   it('a phone cannot open it beyond this computer, but keeps it open', async () => {
     let el = await render(status());
     expect(reach(el, 'lan').disabled).toBe(true);

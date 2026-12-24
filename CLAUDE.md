@@ -984,7 +984,23 @@ their proxy, `view`), each changed on the computer that keeps it.
   folders (`apiDataDir`, else `<app data>/claude-api`; a new one is the
   desktop's or the dangerous right's) are never inside a config directory;
   deleting a client's transcripts goes through the data delete (dangerous,
-  undo). With only the main server, `GET /api/bridge` stays as it was:
+  undo). A client's own `DELETE /v1/conversations/{id}` only forgets one —
+  unless the server was started with `deleteFiles` (off by default, turned on
+  with the dangerous right; `MOTHER_CLAUDE_API_DELETE_FILES=1` for one its
+  environment starts): then its files go for good, no undo
+  (`claude_api::purge` → `transfer::erase`, in place), and so do those of one
+  that never answered, also when Mother Claude stopped before it. That takes
+  the server's key itself (never just "it has one") or `may_dangerous()`,
+  else `403`; a conversation goes by the server it was held on. The ids still
+  to go are kept in `api-deletions.json` from before the client hears of it.
+  **A look that finds nothing is no proof**: a process that ends writes the
+  whole transcript again (verified on CLI 2.1.354), one closed within its
+  first second has no pidfile yet, and a directory that cannot be read is not
+  one without it (`transfer::find_transcripts`, never `transcripts_of`): an id
+  leaves the list only after a minute of finding nothing. One somebody went on
+  with (its lines' `entrypoint`) stays, and *Continue* on a client's
+  conversation is always a fork. With only the main server, `GET /api/bridge`
+  stays as it was:
   `autostart` and `savedDefaults` appear only while it is on.
   Whether a tool call is dangerous is decided server-side for every channel
   (`pending::classify_dangerous`: writes to `.claude/`, any account's config
@@ -1051,7 +1067,8 @@ their proxy, `view`), each changed on the computer that keeps it.
   after its files move, renames what it takes into the undo directory, and
   keeps that copy unless the user chose `undo: false`; with the last copy of a
   conversation go its temporary files. Nothing writes to a config directory in the
-  background, ever. One exception runs without a user action:
+  background, ever — but what the clients of an API server with `deleteFiles`
+  delete (the desktop's standing choice, above). One exception runs without a user action:
   the plan-usage helper (`claude/usage.rs`), a short-lived `claude -p` that gets
   `initialize` and `get_usage` and never a message. It runs while a dashboard is
   connected (or for a Refresh) when no owned session can answer, and while it

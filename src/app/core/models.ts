@@ -2197,6 +2197,9 @@ export interface BridgeDefaults {
   /** Where the server can be reached from (unset: this computer); opened
    * beyond it from the desktop only. */
   access?: 'local' | 'lan' | 'all';
+  /** What a client deletes goes for good, its transcript and pictures too;
+   * turned on from the desktop only. */
+  deleteFiles?: boolean;
 }
 
 /** A conversation the bridge is running. */
