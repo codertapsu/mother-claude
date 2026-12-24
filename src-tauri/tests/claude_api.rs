@@ -1604,10 +1604,18 @@ async fn a_server_can_start_when_mother_claude_opens() {
     assert_eq!(file["main"]["keyHint"], "…y-42");
 }
 
-/// A free loopback port (bound, then let go).
+/// A free port below those systems hand out by themselves: one of theirs may
+/// be another program's by the time the server binds it.
 async fn free_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap().port()
+    loop {
+        let port = 20_000 + (uuid::Uuid::new_v4().as_u128() % 10_000) as u16;
+        if tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return port;
+        }
+    }
 }
 
 /// Beyond this computer (`access`): the desktop opens a server to the local
