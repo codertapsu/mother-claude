@@ -55,7 +55,10 @@ on its own — the token deleted, Claude Code's sign-in signed out — and lets
 go of the processes that hold it (ready ones at once, each open conversation
 once it is idle). The token stays valid at Anthropic for its year: the time
 only bounds this server's use of it. Only that binary calls
-`headless::enable`; the desktop never reads the record.
+`headless::enable`; the desktop never reads the record. Claude
+Code's temporary files are in the volume with its data there
+(`CLAUDE_CODE_TMPDIR`), and only that binary clears those of conversations
+that are gone, once a day (`claude::temp::clear_orphans`).
 
 ## The one hard invariant: owned vs foreign sessions
 

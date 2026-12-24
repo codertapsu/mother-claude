@@ -614,6 +614,13 @@ impl Store {
             .collect()
     }
 
+    /// Whether a process of this run is a conversation's, or will be: it is
+    /// open or about to, or a ready one waits under its id.
+    pub fn holds(&self, id: &str) -> bool {
+        self.with(id, |c| c.open || c.busy).unwrap_or(false)
+            || self.spares.parked_ids().iter().any(|parked| parked == id)
+    }
+
     /// Every conversation under `root` this process knows (loaded clients).
     pub fn ids_under(&self, root: &Path) -> Vec<String> {
         lock(&self.convs)

@@ -62,7 +62,11 @@ RUN useradd -m -u 10001 -s /bin/bash mc && mkdir -p /home/mc/work && chown -R mc
 USER mc
 WORKDIR /home/mc
 # Loopback only: a tunnel or a proxy on the host reaches it, nothing else.
+# Claude Code's temporary files (its copies of the pictures it is sent) lie in
+# the volume with its data: a delete finds them after an update too, and none
+# stay behind in the container before.
 ENV HOME=/home/mc \
+    CLAUDE_CODE_TMPDIR=/home/mc/tmp \
     MOTHER_CLAUDE_HOST=127.0.0.1 \
     MOTHER_CLAUDE_SIDECAR_PATH=/opt/mother-claude/sidecar/dist/agent-bridge.js \
     MOTHER_CLAUDE_BRIDGE_HOST_PATH=/opt/mother-claude/sidecar/dist/bridge-host.js \

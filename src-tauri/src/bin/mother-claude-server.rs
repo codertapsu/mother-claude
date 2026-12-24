@@ -111,6 +111,7 @@ fn serve() -> Outcome {
         );
         headless::watch(st.clone());
         st.claude_temp.enable_for_real();
+        tokio::spawn(claude::temp::mind(st.clone()));
         let exit_state = st.clone();
         let result = tokio::select! {
             r = server::serve(st) => r.map_err(|e| e.to_string()),

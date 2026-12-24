@@ -92,6 +92,12 @@ own clean-up of old conversations never runs on such a server. `status` says
 what is still being deleted, and `status --check` fails when that takes more
 than an hour.
 
+Claude Code's temporary files are in the volume too (`/home/mc/tmp`), so
+deleting a conversation finds its pictures after an update as well. What is
+left there of a conversation that is gone goes once a day. An image from
+before v0.24.0 had them in the container instead (`/tmp`): they go with that
+container, which stays as `<name>-previous` until the deploy after.
+
 `KEEP_READY` keeps one process ready at all times for the clients in that
 folder (`X-Client-Id: xiangqi-solver/…`), with their latest settings, and
 starts it again after every restart; `IDLE_CLOSE` keeps their idle

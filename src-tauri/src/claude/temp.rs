@@ -20,9 +20,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
+use std::time::{Duration, SystemTime};
 
-use super::transfer::{entries, kind_of};
+use super::transfer::{entries, find_transcripts, kind_of};
 use super::{paths, ClaudeHome};
+use crate::state::AppState;
 
 /// The variable that puts Claude Code's temporary files elsewhere: in its
 /// environment, or in the user's settings.
@@ -240,6 +242,96 @@ fn tidy(folder: &Path) {
     }
 }
 
+/// When anything of a folder, two levels down, last changed.
+fn last_change(dir: &Path, depth: usize) -> Option<SystemTime> {
+    let own = std::fs::symlink_metadata(dir).ok()?.modified().ok();
+    let within = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let within = within.filter_map(|e| match e.file_type().ok()?.is_dir() {
+        true if depth > 0 => last_change(&e.path(), depth - 1),
+        _ => e.metadata().ok()?.modified().ok(),
+    });
+    within.chain(own).max()
+}
+
+/// What every conversation has in `roots`, with its id. What cannot be read
+/// is left out.
+fn all(roots: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut projects = Vec::new();
+    let list = |dir: &PathBuf| entries(dir).unwrap_or_default();
+    for e in roots.iter().filter(|r| is_ours(r)).flat_map(list) {
+        let (name, kind) = (e.file_name(), e.file_type());
+        if kind.as_ref().is_ok_and(|k| k.is_dir()) {
+            projects.push(e.path());
+        } else if kind.is_ok_and(|k| k.is_file()) {
+            out.extend(named_after(&name).map(|id| (e.path(), id.to_string())));
+        }
+    }
+    for e in projects.iter().flat_map(list) {
+        let id = e.file_name().to_string_lossy().into_owned();
+        if super::ids::is_session_id(&id) && e.file_type().is_ok_and(|k| k.is_dir()) {
+            out.push((e.path(), id));
+        }
+    }
+    out
+}
+
+/// Removes for good what is left of conversations no directory of `homes` has
+/// any more, once nothing changed in it for `quiet`; how many went. Never of
+/// one `in_use` names, and nothing at all while a directory cannot be read:
+/// its conversations would look gone. For a server that is Claude Code's only
+/// user there (`mother-claude-server`), never a person's computer.
+pub fn clear_orphans(
+    roots: &[PathBuf],
+    homes: &[ClaudeHome],
+    quiet: Duration,
+    in_use: &dyn Fn(&str) -> bool,
+) -> usize {
+    let before = SystemTime::now().checked_sub(quiet);
+    let gone = |id: &str| {
+        homes
+            .iter()
+            .all(|h| find_transcripts(h, id).is_ok_and(|t| t.is_empty()))
+    };
+    let mut cleared = 0;
+    for (path, id) in all(roots) {
+        let old = last_change(&path, 2).is_some_and(|at| Some(at) < before);
+        if !old || in_use(&id) || !gone(&id) {
+            continue;
+        }
+        match remove(&path) {
+            Ok(()) => cleared += 1,
+            Err(e) => tracing::warn!(error = %e, "old temporary files stay"),
+        }
+    }
+    cleared
+}
+
+/// On a server that is Claude Code's only user there: its folder for them is
+/// made (`CLAUDE_CODE_TMPDIR`: with its data, so that a delete finds them
+/// after an update too), and once a day what is left there of conversations
+/// that are gone goes ([`clear_orphans`]).
+pub async fn mind(state: AppState) {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    if let Some(dir) = std::env::var_os(TMPDIR_ENV).map(PathBuf::from) {
+        if let Err(e) = make_private(&dir) {
+            tracing::warn!(error = %e, "no folder for Claude Code's temporary files");
+        }
+    }
+    loop {
+        let st = state.clone();
+        let look = move || {
+            let homes: Vec<ClaudeHome> = st.accounts.homes().into_iter().map(|(_, h)| h).collect();
+            let open = |id: &str| super::transfer::ops::is_live(&st, id) || st.bridge.api.holds(id);
+            clear_orphans(&st.claude_temp.roots(&homes), &homes, DAY, &open)
+        };
+        if let Ok(n @ 1..) = tokio::task::spawn_blocking(look).await {
+            tracing::info!(files = n, "old temporary files removed");
+        }
+        tokio::time::sleep(DAY).await;
+    }
+}
+
 /// Where this run's deletes look for them.
 #[derive(Debug, Default)]
 pub struct Temp {
@@ -362,6 +454,37 @@ mod tests {
         let tmp = std::env::temp_dir().join(folder_name());
         assert!(without.contains(&tmp));
         assert_eq!(folder_name() == "claude", cfg!(windows));
+    }
+
+    #[test]
+    fn what_outlived_its_conversation_is_cleared_once_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::with_base(dir.path().join("home"));
+        let root = dir.path().join("root");
+        const OPEN: &str = "33333333-2222-4333-8444-555555555555";
+        let own = |id: &str| root.join("-shop-p1").join(id);
+        let loose = |id: &str| root.join(format!("cache-break-state-{id}.json"));
+        for id in [ID, OTHER, OPEN] {
+            write(&own(id).join("images/1.jpg"), "a board");
+            write(&loose(id), "{}");
+        }
+        write(&root.join("-shop-p1/not-a-conversation/x"), "");
+        write(&home.projects_dir().join(format!("p/{OTHER}.jsonl")), "{}");
+        let roots = [root.clone()];
+        let missing = ClaudeHome::with_base(dir.path().join("a disk that is not connected"));
+        let homes = [home, missing];
+        let open = |id: &str| id == OPEN;
+        let clear = |homes: &[ClaudeHome], ms| {
+            clear_orphans(&roots, homes, Duration::from_millis(ms), &open)
+        };
+        assert_eq!(clear(&homes[..1], 3_600_000), 0, "in use a moment ago");
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(clear(&homes, 1), 0, "one of them may have it");
+        assert_eq!(clear(&homes[..1], 1), 2);
+        assert!(!own(ID).exists() && !loose(ID).exists());
+        assert!(own(OTHER).join("images/1.jpg").is_file(), "it is there");
+        assert!(own(OPEN).exists() && loose(OPEN).exists(), "it is open");
+        assert!(root.join("-shop-p1/not-a-conversation/x").is_file());
     }
 
     #[cfg(unix)]
