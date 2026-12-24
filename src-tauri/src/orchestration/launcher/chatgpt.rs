@@ -21,27 +21,28 @@ fn is_gone(e: &ApiError) -> bool {
     )
 }
 
-/// The conversation a role goes on in: its last one, or a copy of it.
+/// The conversation a role goes on in: its last one, or a copy of it. It
+/// runs as the role does now, whatever it ran with before, from the moment
+/// Codex has it open again.
 async fn go_on(
     state: &AppState,
     id: &str,
     name: &str,
+    told: String,
     choice: &ModelChoice,
 ) -> Result<Option<String>, ApiError> {
-    let id = match threads::open_again(state, id).await {
-        Ok(()) => id.to_string(),
-        Err(e) if e.code == "chatgpt_open_elsewhere" => {
-            let copy = threads::copy(state, id).await?;
-            let _ = threads::rename(state, &copy, name).await;
-            copy
-        }
-        Err(e) if is_gone(&e) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    // As the role is now, whatever it ran with before.
     let model = Some(choice.model.as_str()).filter(|m| *m != CHATGPTS_OWN);
-    threads::set_up(state, &id, model, choice.effort.as_deref(), Access::Read).await?;
-    Ok(Some(id))
+    threads::set_up(state, id, model, choice.effort.as_deref(), Access::Read).await?;
+    match threads::open_again(state, id).await {
+        Ok(()) => Ok(Some(id.to_string())),
+        Err(e) if e.code == "chatgpt_open_elsewhere" => {
+            let copy = threads::copy_for_role(state, id, told).await?;
+            let _ = threads::rename(state, &copy, name).await;
+            Ok(Some(copy))
+        }
+        Err(e) if is_gone(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Launch a role ChatGPT runs, for `task` when given: opened first, since
@@ -79,8 +80,11 @@ pub(super) async fn launch(
         .session_id
         .as_deref()
         .filter(|id| !slot.foreign && !fresh && state.chatgpt.threads.has(id));
+    let told = super::charter(team, role);
     let went_on = match before {
-        Some(id) => go_on(state, id, &name, choice).await.map_err(fail)?,
+        Some(id) => go_on(state, id, &name, told.clone(), choice)
+            .await
+            .map_err(fail)?,
         None => None,
     };
     let resumed = went_on.is_some();
@@ -95,7 +99,6 @@ pub(super) async fn launch(
                 name: Some(name),
                 ..Default::default()
             };
-            let told = super::charter(team, role);
             threads::open_for_role(state, start, told)
                 .await
                 .map_err(fail)?

@@ -118,6 +118,54 @@ impl Team {
     fn calls(&self, method: &str) -> usize {
         self.codex.called().iter().filter(|m| *m == method).count()
     }
+
+    /// The writer at work on a first task, then between turns.
+    async fn works(&self) -> String {
+        let task = self.task("A post", "Write it. [say On it.]").await;
+        self.until(task, "claimed", |t| t["claimedBy"].is_string())
+            .await;
+        let id = self.session();
+        self.quiet(&id).await;
+        id
+    }
+
+    async fn quiet(&self, id: &str) {
+        for _ in 0..200 {
+            if runner::quiet(&self.m.st, id).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it is still at work: {:?}", self.m.st.pending.all());
+    }
+
+    /// The user writes to a conversation, which does what stands there.
+    async fn say(&self, id: &str, text: &str) {
+        let path = format!("/sessions/{id}/message");
+        let (s, v) = self
+            .m
+            .call("POST", &path, Some(json!({ "text": text })))
+            .await;
+        assert!(s.is_success(), "{v}");
+    }
+
+    /// … and is done with it, which nobody was asked about.
+    async fn unasked(&self, id: &str, text: &str) {
+        let before = self.calls("turn/start");
+        self.say(id, text).await;
+        for _ in 0..200 {
+            if self.calls("turn/start") > before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        self.quiet(id).await;
+    }
+
+    /// The last thing the conversation was told.
+    fn last_told(&self) -> String {
+        self.told().pop().unwrap_or_default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -232,4 +280,141 @@ async fn a_role_of_chatgpts_waits_for_chatgpt_and_never_becomes_claudes() {
         (s, &v["error"]["code"]),
         (StatusCode::CONFLICT, &json!("not_supported"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_it_changes_passes_its_teams_guard() {
+    let t = team(json!({})).await;
+    let id = t.works().await;
+    let at = |file: &str| t.project.join(file).to_string_lossy().into_owned();
+
+    // Its own files: written, and nobody is asked.
+    t.unasked(&id, &format!("[askpatch {}]", at("copy/post.md")))
+        .await;
+    assert!(t.project.join("copy/post.md").is_file());
+    assert!(t.m.audited("team.guard.deny").is_empty());
+
+    // Another's: refused, with the reason, which it hears with the refusal.
+    let refused = |n: usize| {
+        let lines = t.m.audited("team.guard.deny");
+        assert_eq!(lines.len(), n, "{lines:?}");
+        lines[n - 1]["detail"].clone()
+    };
+    t.unasked(&id, &format!("[askpatch {}]", at("notes.md")))
+        .await;
+    assert!(!t.project.join("notes.md").exists());
+    let why = t.last_told();
+    assert!(
+        why.contains("the Writer role may change only copy/**") && why.contains("notes.md"),
+        "{why}"
+    );
+    let line = refused(1);
+    assert_eq!(line["target"], json!(at("notes.md")));
+    assert_eq!(
+        (&line["role"], &line["tool"]),
+        (&json!("writer"), &json!("change"))
+    );
+    let answers = |last: &str| {
+        let out = t.codex.log("in");
+        let said = out.iter().rfind(|m| m["result"]["decision"].is_string());
+        assert_eq!(said.unwrap()["result"]["decision"], last);
+        let at = out
+            .iter()
+            .rposition(|m| m["result"]["decision"].is_string());
+        let told = out.iter().rposition(|m| m["method"] == "turn/steer");
+        assert!(told < at, "why comes before the no");
+    };
+    answers("decline");
+
+    // One of several, or one end of a move, refuses the whole change.
+    let both = format!("[askpatch {},{}]", at("copy/b.md"), at("notes.md"));
+    t.unasked(&id, &both).await;
+    assert!(!t.project.join("copy/b.md").exists());
+    let why = t.last_told();
+    assert!(why.contains("None of the files was changed"), "{why}");
+    let moved = format!("[askmove {},{}]", at("copy/post.md"), at("notes.md"));
+    t.unasked(&id, &moved).await;
+    refused(3);
+
+    // Nor a place it could change what it likes in, nor a command that
+    // writes there.
+    t.unasked(&id, &format!("[access {}]", at("copy"))).await;
+    let why = t.last_told();
+    assert!(why.contains("checked file by file"), "{why}");
+    assert_eq!(refused(4)["tool"], "access");
+    t.unasked(&id, "[run touch notes.md]").await;
+    let line = refused(5);
+    assert_eq!(
+        (&line["tool"], &line["target"]),
+        (&json!("command"), &json!(at("notes.md")))
+    );
+    assert_eq!(t.role().await["guardDenials"], 5);
+
+    // What goes further than its work is the user's: a command, a file that
+    // is dangerous to change.
+    for (does, dangerous) in [
+        ("[run ls -la]".to_string(), false),
+        (
+            format!("[askpatch {}]", at("copy/.git/hooks/pre-commit")),
+            true,
+        ),
+    ] {
+        t.say(&id, &does).await;
+        let card = t.m.card().await;
+        assert_eq!(card["sessionId"], json!(id), "{card}");
+        assert_eq!(card["dangerous"] == true, dangerous, "{card}");
+        t.m.answer(&card, json!({ "decision": "deny" })).await;
+        t.quiet(&id).await;
+    }
+    // … and so is everything while they paused what is allowed unasked.
+    t.m.st.rules.set_paused(true);
+    t.say(&id, &format!("[askpatch {}]", at("copy/c.md"))).await;
+    let card = t.m.card().await;
+    assert_eq!(card["toolName"], "Edit");
+    t.m.answer(&card, json!({ "decision": "allow" })).await;
+    t.quiet(&id).await;
+    assert!(t.project.join("copy/c.md").is_file());
+    t.m.st.rules.set_paused(false);
+    refused(5);
+
+    // It keeps asking: its access is not anybody's to widen while it is a
+    // role. Once its team is stopped it is a conversation like any other.
+    let path = format!("/sessions/{id}/access");
+    let body = json!({ "access": "folder" });
+    let (s, v) = t.m.call("POST", &path, Some(body.clone())).await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("role_session")),
+        "{v}"
+    );
+    let (s, v) =
+        t.m.call("POST", &format!("/teams/{}/stop", t.id), None)
+            .await;
+    assert!(s.is_success(), "{v}");
+    let (s, v) = t.m.call("POST", &path, Some(body)).await;
+    assert!(s.is_success(), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_without_paths_of_its_own_works_in_its_folder() {
+    let t = team(json!({ "paths": [] })).await;
+    let id = t.works().await;
+    let at = |file: &str| t.project.join(file).to_string_lossy().into_owned();
+    t.unasked(&id, &format!("[askpatch {}]", at("anywhere/post.md")))
+        .await;
+    assert!(t.project.join("anywhere/post.md").is_file());
+    // Outside it, and through a link that leads there, the user decides.
+    let out = t.m.folder("elsewhere");
+    std::os::unix::fs::symlink(&out, t.project.join("link")).unwrap();
+    for file in [
+        out.join("a.md").to_string_lossy().into_owned(),
+        at("link/a.md"),
+    ] {
+        t.say(&id, &format!("[askpatch {file}]")).await;
+        let card = t.m.card().await;
+        assert_eq!(card["input"]["file_path"], json!(file), "{card}");
+        t.m.answer(&card, json!({ "decision": "deny" })).await;
+        t.quiet(&id).await;
+    }
+    assert!(!out.join("a.md").exists());
 }

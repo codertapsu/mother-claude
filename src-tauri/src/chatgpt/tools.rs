@@ -201,7 +201,7 @@ pub async fn caller(state: &AppState, token: &str, peer: Option<SocketAddr>) -> 
     let Some(id) = owner.filter(|id| state.chatgpt.threads.has(id)) else {
         return Some(nobody);
     };
-    let role = state.teams.owned_role(&id).is_some();
+    let role = crate::orchestration::runner::is_role(state, &id);
     Some(Caller {
         role,
         cwd: state.chatgpt.threads.cwd_of(&id),

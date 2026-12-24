@@ -7,8 +7,13 @@
 //! actions treat it as they treat Claude's. Nothing is allowed because it
 //! could not be asked: a question nobody answers, or that this build does not
 //! know, is refused.
+//!
+//! A conversation that is a role of a team asks its team's guard first
+//! ([`guard::chatgpt_asks`]): what is not the role's to change is refused
+//! with the reason, its own files are changed without a card.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -17,6 +22,7 @@ use super::rpc::Asked;
 use crate::claude::model::{
     NoticeLevel, PendingItem, PendingKind, PendingSource, Question, QuestionOption,
 };
+use crate::orchestration::guard::{self, Answer, Asks};
 use crate::pending::{self, Decision, WaitEnd};
 use crate::server::ws;
 use crate::state::AppState;
@@ -30,6 +36,8 @@ const NAMED_MAX: usize = 5;
 /// Changed lines one card shows, over all its files; it says how many more
 /// there are.
 const LINES_MAX: usize = 2000;
+/// How long a refusal waits for its reason to be told first.
+const TELL_WAIT: Duration = Duration::from_secs(10);
 
 /// Why changing these files is dangerous, the first reason found.
 fn danger_of(paths: &[String], cwd: Option<&str>) -> Option<String> {
@@ -519,6 +527,57 @@ fn reply_of(reply: &Reply, decision: &Decision) -> Value {
     }
 }
 
+/// What the guard of its team says to what a role asks, before anybody is
+/// ([`Answer::Ask`]: a person answers it, as in any other conversation).
+fn guarded(
+    state: &AppState,
+    id: &str,
+    method: &str,
+    params: &Value,
+    item: &PendingItem,
+    cwd: Option<&str>,
+) -> Answer {
+    let input = item.input.as_ref().unwrap_or(&Value::Null);
+    let places = |at: &str| -> Vec<String> {
+        let named = input.pointer(at).and_then(Value::as_array);
+        let named = named.into_iter().flatten().filter_map(Value::as_str);
+        named.map(str::to_string).collect()
+    };
+    let asks = |asks: Asks<'_>, folder| guard::chatgpt_asks(state, id, asks, folder);
+    match (method, item.tool_name.as_deref()) {
+        ("item/fileChange/requestApproval", _) => {
+            if let Some(root) = text(params, "grantRoot") {
+                let write = [root.to_string()];
+                return asks(Asks::Access { write: &write }, cwd);
+            }
+            let (files, dangerous) = (places("/files"), item.dangerous);
+            let files = &files;
+            asks(Asks::Changes { files, dangerous }, cwd)
+        }
+        // (Not one that only wants to reach a site.)
+        ("item/commandExecution/requestApproval", Some("Bash")) => {
+            let command = text(input, "command").unwrap_or("");
+            let more = &places("/access/write");
+            let folder = text(input, "cwd").or(cwd);
+            asks(Asks::Command { command, more }, folder)
+        }
+        ("item/permissions/requestApproval", _) => {
+            let write = &places("/write");
+            asks(Asks::Access { write }, cwd)
+        }
+        _ => Answer::Ask,
+    }
+}
+
+/// A no's reason as the conversation reads it: an agent's question is asked
+/// about there by what it was for.
+fn why_not(agent: Option<&str>, why: &str) -> String {
+    match agent {
+        Some(what) => format!("About what an agent of yours asked (“{what}”): {why}"),
+        None => why.to_string(),
+    }
+}
+
 /// Codex asks something about a conversation, or an agent of one does. On
 /// the reader: the card waits in a task of its own.
 pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) {
@@ -538,10 +597,10 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
             }
             known => known,
         };
-        let made = owner.as_deref().and_then(|id| {
-            let cwd = threads.cwd_of(id);
-            item_for(&method, &params, id, running.as_ref(), cwd.as_deref())
-        });
+        let cwd = owner.as_deref().and_then(|id| threads.cwd_of(id));
+        let made = owner
+            .as_deref()
+            .and_then(|id| item_for(&method, &params, id, running.as_ref(), cwd.as_deref()));
         let Some((mut item, reply)) = made else {
             tracing::debug!(
                 method,
@@ -560,6 +619,25 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
             item.agent_id = Some(thread);
             let what = item.detail.as_deref().unwrap_or(&item.title);
             agent = Some(clip(what.lines().next().unwrap_or(""), 200));
+        }
+        let verdict = guarded(&state, &id, &method, &params, &item, cwd.as_deref());
+        if verdict != Answer::Ask {
+            let mut decision = Decision::allow();
+            if let Answer::Deny(why) = verdict {
+                // Codex takes a no without a reason, so the reason goes in
+                // before it: ChatGPT reads the two together.
+                let why = why_not(agent.as_deref(), &why);
+                let told = super::threads::send(&state, true, &id, &why, &[]);
+                if !matches!(tokio::time::timeout(TELL_WAIT, told).await, Ok(Ok(_))) {
+                    tracing::debug!(session = %id, "why the guard refused was not told");
+                }
+                decision = Decision::deny(None);
+            }
+            if threads.cards.take(&asked) {
+                let answer = reply_of(&reply, &decision);
+                state.chatgpt.rpc.answer(&asked, answer).await;
+            }
+            return;
         }
         let (guard, rx) = pending::raise(&state, item).await;
         if !threads.cards.put(&asked, guard.id()) {
@@ -595,12 +673,8 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
             }
         } else if let Some(why) = decision.message.filter(|m| !m.trim().is_empty()) {
             // Codex takes a no without a reason: the reason is a message to
-            // the conversation, with the right of who wrote it. An agent's
-            // is asked about there by what it is for.
-            let why = match agent {
-                Some(what) => format!("About what an agent of yours asked (“{what}”): {why}"),
-                None => why,
-            };
+            // the conversation, with the right of who wrote it.
+            let why = why_not(agent.as_deref(), &why);
             super::threads::send(&state, decision.may_dangerous, &id, &why, &[])
                 .await
                 .map(|_| ())

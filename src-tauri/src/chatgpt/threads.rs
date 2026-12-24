@@ -922,12 +922,18 @@ pub(super) async fn add(state: &AppState, kept: Kept) {
 /// This is what to do with one the ChatGPT app has open.
 pub async fn copy(state: &AppState, id: &str) -> ApiResult<String> {
     let (state, id) = (state.clone(), id.to_string());
-    to_its_end(async move { fork(&state, &id).await }).await
+    to_its_end(async move { fork(&state, &id, None).await }).await
 }
 
-async fn fork(state: &AppState, id: &str) -> ApiResult<String> {
+/// The same for a role of a team, told again what the role is (`role`).
+pub async fn copy_for_role(state: &AppState, id: &str, role: String) -> ApiResult<String> {
+    let (state, id) = (state.clone(), id.to_string());
+    to_its_end(async move { fork(&state, &id, Some(&role)).await }).await
+}
+
+async fn fork(state: &AppState, id: &str, role: Option<&str>) -> ApiResult<String> {
     let kept = state.chatgpt.threads.get(id).ok_or_else(|| no_such(id))?;
-    let (process, answer, new) = open_new(state, &kept, None, |params| {
+    let (process, answer, new) = open_new(state, &kept, role, |params| {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);
         ("thread/fork", open_error)

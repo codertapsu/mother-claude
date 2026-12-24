@@ -21,6 +21,12 @@ fn chatgpts(state: &AppState, id: &str) -> bool {
     state.chatgpt.threads.has(id)
 }
 
+/// Whether session `id` is a role's, of a running team here or of one on a
+/// paired computer that this one runs it for.
+pub(crate) fn is_role(state: &AppState, id: &str) -> bool {
+    state.teams.owned_role(id).is_some() || state.machines.work.roles.of_session(id).is_some()
+}
+
 /// Whether session `id` is up: it can be told something.
 pub(crate) fn is_up(state: &AppState, id: &str) -> bool {
     state.control.controls(id) || state.chatgpt.threads.busy(id).is_some()

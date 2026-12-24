@@ -28,7 +28,9 @@
 //! in every permission mode — `can_use_tool` alone is never asked in
 //! `acceptEdits` for an edit (verified, docs/TEAMS.md "Spike") — and
 //! `can_use_tool` checks again; foreign sessions that took a role go through
-//! the plugin's `PreToolUse` decide hook. Every denial is audited
+//! the plugin's `PreToolUse` decide hook; a role ChatGPT runs changes
+//! nothing by itself, so what it would change is asked, and answered here
+//! first ([`chatgpt_asks`], `chatgpt::approvals`). Every denial is audited
 //! (`team.guard.deny`: session, role, tool, target — never the content or
 //! the command) and told to the desktop.
 
@@ -944,6 +946,8 @@ pub fn write_targets(cmd: &str, cwd: Option<&Parts>, home: Option<&Parts>, ps: b
 
 /// How a refusal starts when it is the team's limit, not the role's.
 const TEAM_OWNS: &str = "this team owns";
+/// Links that lead to a link followed for one path.
+const LINKS_MAX: usize = 16;
 
 /// Why a path is outside a rule, or `None` when the rule allows it. Inside
 /// the role's base its globs decide (wherever the base is, a temp folder
@@ -1001,7 +1005,8 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
 }
 
 /// This machine's form of a path with its symlinks resolved, where it (or
-/// a folder above it) exists.
+/// a folder above it) exists. A link to something that is not there yet is
+/// followed too: a write through it makes that.
 fn resolved_here(p: &Parts) -> Option<Parts> {
     if p.windows != cfg!(windows) {
         return None;
@@ -1009,6 +1014,7 @@ fn resolved_here(p: &Parts) -> Option<Parts> {
     let display = p.display();
     let mut existing = std::path::PathBuf::from(&display);
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut links = 0;
     loop {
         if let Ok(real) = crate::claude::paths::canonicalize(&existing) {
             let mut out = real;
@@ -1016,6 +1022,15 @@ fn resolved_here(p: &Parts) -> Option<Parts> {
                 out.push(part);
             }
             return Parts::absolute(&out.to_string_lossy());
+        }
+        if let Ok(to) = std::fs::read_link(&existing) {
+            links += 1;
+            if links > LINKS_MAX {
+                return None;
+            }
+            // (An absolute one stands for itself.)
+            existing = existing.parent()?.join(to);
+            continue;
         }
         let name = existing.file_name()?.to_os_string();
         let parent = existing.parent()?.to_path_buf();
@@ -1147,25 +1162,20 @@ fn home_dir() -> Option<String> {
     crate::claude::user_home_dir().map(|h| h.to_string_lossy().into_owned())
 }
 
-/// Decide a call of session `session`; a denial is audited and told to the
-/// desktop. The model's message, or `None` to let it through.
-pub fn decide(
-    state: &AppState,
-    session: &str,
-    tool: &str,
-    input: &Value,
-    cwd: Option<&str>,
-) -> Option<String> {
-    // A role session of a team here, or one this computer runs for another
-    // computer's team (its globs relative to its worktree here).
-    let hosted = crate::machines::work::roles::guard_rule(state, session);
-    let rule = match hosted.clone() {
-        Some(r) => r,
-        None => state.teams.guard_rule(session)?,
-    };
-    let denial = check(&rule, tool, input, cwd, home_dir().as_deref())?;
-    let text = message(&rule, tool, &denial);
-    if hosted.is_some() {
+/// The rule session `session` is held to: as a role of a team here, or as
+/// one this computer runs for another computer's team (`true`; its globs
+/// relative to its folder here).
+fn rule_of(state: &AppState, session: &str) -> Option<(Rule, bool)> {
+    match crate::machines::work::roles::guard_rule(state, session) {
+        Some(rule) => Some((rule, true)),
+        None => Some((state.teams.guard_rule(session)?, false)),
+    }
+}
+
+/// Count a denial, audit it and tell the desktop.
+fn note(state: &AppState, session: &str, held: &(Rule, bool), tool: &str, denial: &Denial) {
+    let (rule, hosted) = held;
+    if *hosted {
         crate::machines::work::roles::note_denial(state, session);
     } else {
         state.teams.note_denial(&rule.team, &rule.role);
@@ -1199,7 +1209,148 @@ pub fn decide(
         Some(session),
     );
     tracing::info!(session = %session, role = %rule.role, tool = %tool, "team guard denied a call");
-    Some(text)
+}
+
+/// Decide a call of session `session`; a denial is audited and told to the
+/// desktop. The model's message, or `None` to let it through.
+pub fn decide(
+    state: &AppState,
+    session: &str,
+    tool: &str,
+    input: &Value,
+    cwd: Option<&str>,
+) -> Option<String> {
+    let held = rule_of(state, session)?;
+    let denial = check(&held.0, tool, input, cwd, home_dir().as_deref())?;
+    note(state, session, &held, tool, &denial);
+    Some(message(&held.0, tool, &denial))
+}
+
+/// What a role ChatGPT runs asks for: by itself it changes nothing.
+#[derive(Debug, Clone, Copy)]
+pub enum Asks<'a> {
+    /// To change files, all at once; `dangerous`: one of them is.
+    Changes {
+        files: &'a [String],
+        dangerous: bool,
+    },
+    /// To run a command outside its sandbox, which may change files in
+    /// `more` besides.
+    Command {
+        command: &'a str,
+        more: &'a [String],
+    },
+    /// To change what it likes in these places for a while.
+    Access { write: &'a [String] },
+}
+
+/// What the guard says to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// A person decides, as in any conversation.
+    Ask,
+    /// It is the role's work: nobody is asked.
+    Allow,
+    /// Why not, as the model reads it.
+    Deny(String),
+}
+
+/// Answer what conversation `session` asks for, which works in `folder`,
+/// when it is a role of a team (docs/TEAMS.md "Who runs a role"): any other
+/// asks a person.
+///
+/// * Files outside its paths are refused, and with one of them the whole
+///   change: ChatGPT makes it whole or not at all.
+/// * Files in its own folder are its work, which nobody is asked about, as
+///   for a Claude role that accepts its edits.
+/// * What goes further is a person's: a file outside that folder, one that
+///   is dangerous to change, every command — and all of it while they
+///   paused what is allowed without asking.
+/// * A role whose paths are limited gets no place to change files in by
+///   itself: nobody would check them.
+pub fn chatgpt_asks(
+    state: &AppState,
+    session: &str,
+    asks: Asks<'_>,
+    folder: Option<&str>,
+) -> Answer {
+    if !super::runner::is_role(state, session) {
+        return Answer::Ask;
+    }
+    let held = rule_of(state, session);
+    let home = home_dir();
+    let stops = |tool: &str, input: Value| {
+        let (rule, _) = held.as_ref()?;
+        check(rule, tool, &input, folder, home.as_deref())
+    };
+    // A place is the role's when whatever is in it is.
+    let not_its = |place: &String| {
+        let inside = Path::new(place).join("any").join("file");
+        stops("Edit", json!({ "file_path": inside.to_string_lossy() })).map(|d| Denial {
+            reason: match held.as_ref().is_some_and(|(rule, _)| rule.read_only) {
+                true => d.reason,
+                false => format!("it could change files in {place}, which are not all the role's"),
+            },
+            target: place.clone(),
+        })
+    };
+    let (what, denial) = match asks {
+        Asks::Changes { files, .. } => {
+            let no = |file: &String| stops("Edit", json!({ "file_path": file }));
+            ("change", files.iter().find_map(no))
+        }
+        Asks::Command { command, more } => {
+            let shell = if cfg!(windows) { "PowerShell" } else { "Bash" };
+            let no = stops(shell, json!({ "command": command }));
+            ("command", no.or_else(|| more.iter().find_map(not_its)))
+        }
+        Asks::Access { write } => {
+            let one_by_one = |place: &String| Denial {
+                reason: "a role's changes are checked file by file, so it gets no folder to \
+                         change by itself: make the change itself, or ask to run the one command \
+                         that needs it"
+                    .into(),
+                target: place.clone(),
+            };
+            let limited = held.is_some();
+            let no = write.first().filter(|_| limited).map(one_by_one);
+            ("access", no)
+        }
+    };
+    if let (Some(held), Some(denial)) = (&held, &denial) {
+        note(state, session, held, what, denial);
+        let mut text = message(&held.0, what, denial);
+        if matches!(asks, Asks::Changes { files, .. } if files.len() > 1) {
+            text.push_str(" None of the files was changed: ask for the others without it.");
+        }
+        return Answer::Deny(text);
+    }
+    match asks {
+        Asks::Changes { files, dangerous } => {
+            let own = |file: &String| folder.is_some_and(|f| is_inside(f, file));
+            let its_work = !files.is_empty() && files.iter().all(own) && !dangerous;
+            match its_work && !state.rules.paused() {
+                true => Answer::Allow,
+                false => Answer::Ask,
+            }
+        }
+        _ => Answer::Ask,
+    }
+}
+
+/// Whether `path` (a relative one starts in `folder`) is in `folder`: by
+/// where their links lead on this computer, else as the two are written.
+fn is_inside(folder: &str, path: &str) -> bool {
+    let Some(base) = Parts::absolute(folder) else {
+        return false;
+    };
+    let Some(file) = resolve(path, Some(&base), None) else {
+        return false;
+    };
+    match (resolved_here(&base), resolved_here(&file)) {
+        (Some(base), Some(file)) => file.below(&base).is_some(),
+        _ => file.below(&base).is_some(),
+    }
 }
 
 /// An owned session's `hook_callback` (registered by [`initialize_hooks`]):
@@ -1410,6 +1561,55 @@ mod tests {
         );
         assert!(resolve("~bob/x", Some(&cwd), Some(&home)).is_none());
         assert!(resolve("x", None, None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_where_its_links_lead_also_one_not_there_yet() {
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let (app, out) = (dir.path().join("app"), dir.path().join("out"));
+        for folder in [app.join("copy"), out.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, app.join(at)).unwrap();
+        link("../out", "away");
+        // To a file nobody made yet: a write through it makes that one.
+        link("../../out/new.md", "copy/new.md");
+        link("post.md", "copy/alias.md");
+        link("loop-b", "loop-a");
+        link("loop-a", "loop-b");
+        let own = |file: &str| {
+            let at = app.join(file);
+            is_inside(app.to_str().unwrap(), at.to_str().unwrap())
+        };
+        for file in ["a.md", "copy/deep/er/a.md", "copy/alias.md"] {
+            assert!(own(file), "{file}");
+        }
+        for file in ["away/a.md", "copy/new.md", "../out/a.md", "../app2/a.md"] {
+            assert!(!own(file), "{file}");
+        }
+        assert!(is_inside(app.to_str().unwrap(), "copy/a.md"), "in it");
+        assert!(!is_inside(app.to_str().unwrap(), "../out/a.md"));
+        // By another name of the same folder.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&app, &alias).unwrap();
+        assert!(is_inside(
+            alias.to_str().unwrap(),
+            app.join("copy/a.md").to_str().unwrap()
+        ));
+        // The guard sees it the same way.
+        let r = rule(app.to_str().unwrap(), &["copy/**"]);
+        let edit = |file: &str| {
+            let input = json!({ "file_path": app.join(file).to_string_lossy() });
+            check(&r, "Edit", &input, None, None)
+        };
+        assert!(edit("copy/a.md").is_none());
+        let no = edit("copy/new.md").expect("it leads out");
+        assert!(
+            no.reason.contains("through a symbolic link"),
+            "{}",
+            no.reason
+        );
     }
 
     #[test]

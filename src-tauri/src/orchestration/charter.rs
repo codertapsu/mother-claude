@@ -1049,8 +1049,9 @@ impl Charter<'_> {
         }
         format!(
             "- ChatGPT runs {}: writing, pictures and a second look suit it. It changes files \
-             one at a time, in its own paths, and can run nothing that changes any: no builds, \
-             no tests that write, no commits. What it finished is in its folder as it left it.\n",
+             only in its own paths, and can run nothing that changes any: no builds, no tests \
+             that write, no commits. What it finished is in its folder as it left it: where the \
+             project is in git, commit it once you accept it.\n",
             and_list(theirs)
         )
     }

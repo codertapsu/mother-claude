@@ -366,6 +366,14 @@ pub async fn post_access(
             "Only a ChatGPT conversation has this setting: change a Claude session's mode.",
         ));
     }
+    // It asks before each change, which is how its team's guard sees it.
+    if crate::orchestration::runner::is_role(&state, &id) {
+        return Err(ApiError::conflict(
+            "role_session",
+            "This conversation is a role of a team: its team's guard decides what it may \
+             change. Stop the team to use it for something else.",
+        ));
+    }
     gate_access(&ctx, body.access)?;
     threads::set_access(&state, &id, body.access).await?;
     audit(
