@@ -81,6 +81,7 @@ const FACTS: &[&str] = &[
     "owned",
     "session",
     "computer",
+    "minutes",
 ];
 
 /// What an event is about.

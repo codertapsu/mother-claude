@@ -90,6 +90,7 @@ function defaultSettings(): CapacitySettings {
     haikuClassifier: false,
     billing: {},
     needsReminderMinutes: 60,
+    unansweredMinutes: 10,
   };
 }
 
@@ -703,6 +704,12 @@ function invalidSettings(s: CapacitySettings): [string, string] | null {
     return [
       'needsReminderMinutes',
       'A reminder comes at most a day (1,440 minutes) after, or never (0).',
+    ];
+  }
+  if (!int(s.unansweredMinutes ?? 0, 0, 24 * 60)) {
+    return [
+      'unansweredMinutes',
+      "A role's question waits at most a day (1,440 minutes) for you, or as long as it takes (0).",
     ];
   }
   return null;

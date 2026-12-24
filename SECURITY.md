@@ -490,6 +490,11 @@ This is what a team adds.
   ([Running commands](#running-commands)): a scrubbed environment, no input,
   its whole process tree ended at its time limit. Its log is kept with the
   team (0600).
+- **A question nobody answers is a no.** Claude Code asks about some calls
+  even where permission prompts are off, such as `rm -rf` on a path from a
+  variable. For a role that runs so, the card waits the time you set (10
+  minutes, or as long as it takes); then the role is told no, never yes, and
+  goes on without it. It is audited (`team.unanswered`), without the command.
 - **The git commands a task opens with** bring a role's worktree to the
   team's newest code and need no approval: exactly the commands Mother
   Claude wrote into the task, to the letter, in the foreground, by the

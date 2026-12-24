@@ -10,6 +10,7 @@ import {
   DEFAULT_NEEDS_REMINDER_MINUTES,
   NEEDS_REMINDER_CHOICES,
   SettingsPatch,
+  UNANSWERED_CHOICES,
   pctLabel,
 } from '../../core/capacity';
 import { fill, tr } from '../../core/i18n/i18n';
@@ -271,6 +272,35 @@ export function readPct(v: string | number, field: string, message: string): num
       }
     </div>
 
+    @if (unanswered(); as u) {
+      <h2>{{ 'A question nobody answers' | t }}</h2>
+      <div class="card stack unanswered">
+        <p class="small">
+          {{
+            'Claude Code asks about some commands even where permission prompts are off, such as deleting a folder named by a variable. A role that runs without prompts would wait for you, and its team with it. After this long it hears no, with the reason, and goes on another way. Roles with permission prompts wait for you as ever.'
+              | t
+          }}
+        </p>
+        @if (view().canManage) {
+          <label class="field">
+            <span class="field-label">{{ 'Go on without me' | t }}</span>
+            <select
+              name="unanswered"
+              [ngModel]="u.minutes"
+              (ngModelChange)="setUnanswered($event)"
+              [disabled]="saving()"
+            >
+              @for (m of u.choices; track m) {
+                <option [ngValue]="m">{{ reminderLabel(m) }}</option>
+              }
+            </select>
+          </label>
+        } @else {
+          <p class="muted small">{{ reminderLabel(u.minutes) }}</p>
+        }
+      </div>
+    }
+
     @if (others()) {
       <h2>{{ 'Your other computers' | t }}</h2>
       <div class="card">
@@ -441,6 +471,7 @@ export function readPct(v: string | number, field: string, message: string): num
         padding-bottom: 0;
       }
       .billing select,
+      .unanswered select,
       .reminder select {
         width: auto;
         max-width: 14rem;
@@ -507,6 +538,20 @@ export class CapacitySettingsComponent {
   protected readonly reminderChoices = computed(() =>
     [...new Set([...NEEDS_REMINDER_CHOICES, this.reminder()])].sort((a, b) => a - b),
   );
+
+  /** After how many minutes a role that runs without prompts goes on when
+   * nobody answers it, with the choices; null: an older server, where it
+   * waits. */
+  protected readonly unanswered = computed(() => {
+    const minutes = this.s().unansweredMinutes;
+    if (minutes === undefined) return null;
+    const choices = [...new Set([...UNANSWERED_CHOICES, minutes])].sort((a, b) => a - b);
+    return { minutes, choices };
+  });
+
+  protected setUnanswered(minutes: number): void {
+    void this.send({ unansweredMinutes: minutes });
+  }
 
   protected reminderLabel(minutes: number): string {
     if (minutes <= 0) return tr('Never');

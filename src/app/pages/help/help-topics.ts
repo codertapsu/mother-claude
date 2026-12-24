@@ -3791,6 +3791,7 @@ const TOPICS: HelpTopicSource[] = [
           "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
           'Your phone gets a notification when each one begins, and one reminder if it still waits after the time you chose under **What still needs you** in **Teams › Capacity › Settings** (an hour unless you change it).',
           'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
+          'Claude Code asks about some commands even when a role runs without permission prompts, such as deleting a folder named by a variable. When nobody answers for 10 minutes, the role hears no and goes on another way, so the team does not wait all night. Change the time under **A question nobody answers** in **Teams › Capacity › Settings**.',
         ],
       },
       {

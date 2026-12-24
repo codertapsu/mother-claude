@@ -78,6 +78,9 @@ describe('activity', () => {
       'ran the gate of a task: it ran out of time',
     );
     expect(say(ev({ action: 'guard.deny' }))).toBe('was refused a write outside its paths');
+    const alone = ev({ action: 'unanswered', facts: { minutes: 10, tool: 'Bash' } });
+    expect(say(alone)).toBe('got no answer in 10 minutes and went on without it');
+    expect(activityDetail(alone)).toBe('Bash');
     expect(say(ev({ kind: 'message', action: 'message', to: 'all' }))).toBe('wrote to every role');
     expect(say(ev({ kind: 'message', action: 'message', to: 'lead' }))).toBe('wrote to Lead');
     expect(say(ev({ kind: 'task', action: 'taken over' }))).toBe('took a task over');

@@ -16464,6 +16464,206 @@ async fn the_git_commands_a_task_opens_with_need_no_card() {
     assert_eq!(bash(&dev, format!("in {at} {given}")).await, denied);
 }
 
+/// A role that runs without permission prompts, asked by Claude Code all the
+/// same (docs/TEAMS.md "A question nobody answers"): once nobody answered in
+/// the time the user set it hears no, with Claude Code's reason, and goes on;
+/// a card of a role with prompts waits as ever, and so does its own when the
+/// user set it so.
+#[tokio::test]
+async fn a_question_nobody_answers_holds_no_role_without_prompts() {
+    let f = boot().await;
+    repository(&f.project);
+    let role = |id: &str, mode: &str| {
+        json!({ "id": id, "title": id, "autostart": true, "model": "sonnet",
+                "permissionMode": mode })
+    };
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "unasked",
+                "name": "Unasked",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    role("free", "bypassPermissions"),
+                    role("asking", "default"),
+                ],
+                "integration": { "review": false, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "unasked" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    tick_until(&f.st, "both roles run", || {
+        ["free", "asking"].iter().all(|r| {
+            let s = f.role_session(&team_id, r);
+            s.is_some_and(|s| f.st.control.state(&s).is_some())
+        })
+    })
+    .await;
+    let free = f.role_session(&team_id, "free").unwrap();
+    let asking = f.role_session(&team_id, "asking").unwrap();
+    let send = |session: &str| {
+        let (st, session) = (f.st.clone(), session.to_string());
+        async move {
+            let rm = "bash rm -rf \"$S\"";
+            mother_claude_lib::claude::owned::send(&st, &session, rm, &[])
+                .await
+                .unwrap();
+        }
+    };
+    // The card of `session`, once it is up.
+    let card = |session: &str| {
+        let (st, session) = (f.st.clone(), session.to_string());
+        async move {
+            for _ in 0..500 {
+                if let Some(c) = st.pending.list(&session).first() {
+                    return c.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no card on {session}");
+        }
+    };
+    let ended = |n: usize| {
+        let f = &f;
+        async move {
+            for _ in 0..500 {
+                if f.logged("bash").len() >= n {
+                    let last = f.log().into_iter().rev().find(|l| l.get("bash").is_some());
+                    return last.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the call never ended");
+        }
+    };
+    let answer = |session: &str, id: &str, decision: &'static str| {
+        let (path, body) = (
+            format!("/sessions/{session}/respond"),
+            json!({ "requestId": id, "decision": decision }),
+        );
+        let f = &f;
+        async move { f.call("POST", &path, &f.desktop(), Some(body)).await.0 }
+    };
+
+    // Ten minutes, as the card says; somebody who answers in time decides.
+    send(&free).await;
+    let c = card(&free).await;
+    let left = c.declines_at.expect("it says when") - c.created_at;
+    assert!((9 * 60_000..=10 * 60_000).contains(&left), "{left}");
+    assert_eq!(answer(&free, &c.id, "allow").await, StatusCode::OK);
+    assert_eq!(ended(1).await["behavior"], "allow");
+
+    // Nobody does.
+    f.st.teams
+        .unanswered_after_for_test(Duration::from_millis(400));
+    send(&free).await;
+    card(&free).await;
+    let said = ended(2).await;
+    assert_eq!(said["behavior"], "deny");
+    let message = said["message"].as_str().unwrap();
+    assert!(
+        message.contains("Nobody answered in 10 minutes")
+            && message.contains("guard the value with ${NAME:?}"),
+        "{message}"
+    );
+    assert!(f.st.pending.list(&free).is_empty(), "its card is gone");
+    let audited = f.st.devices.audit.recent(100);
+    let line = audited
+        .iter()
+        .find(|e| e.action == "team.unanswered")
+        .and_then(|e| e.detail.clone())
+        .expect("audited");
+    assert_eq!(
+        (&line["team"], &line["role"], &line["tool"]),
+        (&json!(team_id), &json!("free"), &json!("Bash"))
+    );
+    assert!(!line.to_string().contains("rm -rf"), "{line}");
+    let (status, events) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/activity?kind=team"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    let of_it = |e: &&Value| e["action"] == "unanswered";
+    let e = events["events"].as_array().unwrap().iter().find(of_it);
+    let e = e.unwrap_or_else(|| panic!("{events}"));
+    assert_eq!(
+        (&e["role"], &e["facts"]["tool"]),
+        (&json!("free"), &json!("Bash"))
+    );
+
+    // One whose user chose to be asked waits for them, …
+    send(&asking).await;
+    let c = card(&asking).await;
+    assert_eq!(c.declines_at, None);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(f.st.pending.list(&asking).len(), 1, "it waits");
+    assert_eq!(answer(&asking, &c.id, "deny").await, StatusCode::OK);
+    ended(3).await;
+    // … and so does the other, set so.
+    let (status, v) = f
+        .call(
+            "PUT",
+            "/capacity/settings",
+            &f.desktop(),
+            Some(json!({ "unansweredMinutes": 0 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["unansweredMinutes"], 0);
+    send(&free).await;
+    let c = card(&free).await;
+    assert_eq!(c.declines_at, None);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(f.st.pending.list(&free).len(), 1, "it waits");
+    assert_eq!(answer(&free, &c.id, "deny").await, StatusCode::OK);
+    assert_eq!(ended(4).await["behavior"], "deny");
+
+    // Its prompts switched on again: its user wants to be asked.
+    let (status, v) = f
+        .call(
+            "PUT",
+            "/capacity/settings",
+            &f.desktop(),
+            Some(json!({ "unansweredMinutes": 10 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = f
+        .call(
+            "POST",
+            &format!("/sessions/{free}/mode"),
+            &f.desktop(),
+            Some(json!({ "mode": "default" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    send(&free).await;
+    let c = card(&free).await;
+    assert_eq!(c.declines_at, None);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(f.st.pending.list(&free).len(), 1, "it waits");
+    assert_eq!(answer(&free, &c.id, "deny").await, StatusCode::OK);
+    ended(5).await;
+}
+
 /// A running team's template, as `GET /teams/{id}/template` gives it.
 async fn team_template(f: &Fixture, team: &str) -> Value {
     let (s, t) = f

@@ -1028,6 +1028,9 @@ pub struct Teams {
     /// Nudges the launcher's loop (a board change, a start request).
     pub(crate) wake: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) started: AtomicBool,
+    /// How long a role's unanswered card waits instead of the minutes the
+    /// user set, in tests ([`Self::unanswered_after_for_test`]).
+    unanswered_after: Mutex<Option<std::time::Duration>>,
 }
 
 impl Teams {
@@ -1061,7 +1064,26 @@ impl Teams {
             reminders: Mutex::default(),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             started: AtomicBool::new(false),
+            unanswered_after: Mutex::default(),
         }
+    }
+
+    /// How long the card of a role that runs without permission prompts
+    /// waits for an answer (`unanswered`): `minutes`.
+    pub(crate) fn unanswered_wait(&self, minutes: u32) -> std::time::Duration {
+        let named = *self
+            .unanswered_after
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        named.unwrap_or_else(|| std::time::Duration::from_secs(u64::from(minutes) * 60))
+    }
+
+    /// A test does not wait minutes for nobody.
+    pub fn unanswered_after_for_test(&self, after: std::time::Duration) {
+        *self
+            .unanswered_after
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(after);
     }
 
     /// Held from the last look whether a new team's folders are free until

@@ -388,6 +388,7 @@ through the plan's windows; anything else is not known (no cap passed).
 | `budgets` | see above | `projectDailyUsd`, `projects`, `taskUsd`, `sessionUsd` (5), `roles`, `nearPct` (80) |
 | `alerts` | desktop and push | |
 | `needsReminderMinutes` | 60 | how long a team's need waits before its one reminder push (0 never, at most 1,440; docs/TEAMS.md "What needs you") |
+| `unansweredMinutes` | 10 | how long what Claude Code asks a role that runs without permission prompts all the same waits for you, before the role is told no (0: as long as it takes, at most 1,440; docs/TEAMS.md "A question nobody answers") |
 | `spreadTeams` | false | new teams spread their workers over the user's computers unless their start says otherwise (docs/TEAMS.md "Where a role runs") |
 | `haikuClassifier` | false | desktop only |
 | `billing` | {} | account → `perToken` / `plan`; desktop only |

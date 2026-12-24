@@ -244,6 +244,42 @@ describe('CapacitySettingsComponent', () => {
     expect(el.querySelector('select[name="needsReminder"]')).toBeNull();
     expect(text(el.querySelector('.reminder .muted'))).toBe('After an hour');
   });
+
+  it('sets how long a role without prompts waits for an answer', async () => {
+    const after = view();
+    after.settings.unansweredMinutes = 0;
+    backend.routes.set('/capacity/settings', () => ({ status: 200, body: after }));
+    const fixture = TestBed.createComponent(CapacitySettingsComponent);
+    const now = view();
+    now.settings.unansweredMinutes = 20;
+    fixture.componentRef.setInput('view', now);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const select = el.querySelector('select[name="unanswered"]') as HTMLSelectElement;
+    expect([...select.options].map((o) => text(o))).toEqual([
+      'Never',
+      'After 5 minutes',
+      'After 10 minutes',
+      'After 20 minutes',
+      'After 30 minutes',
+      'After an hour',
+      'After 4 hours',
+    ]);
+    await flush();
+    fixture.detectChanges();
+    expect(text(select.selectedOptions[0])).toBe('After 20 minutes');
+    select.value = select.options[0].value;
+    select.dispatchEvent(new Event('change'));
+    await flush();
+    expect(backend.bodyOf('PUT /capacity/settings')).toEqual({ unansweredMinutes: 0 });
+
+    // An older server lets it wait and has no such setting.
+    const old = view();
+    delete old.settings.unansweredMinutes;
+    fixture.componentRef.setInput('view', old);
+    fixture.detectChanges();
+    expect(el.querySelector('.unanswered')).toBeNull();
+  });
 });
 
 describe('CapacityBudgetsComponent', () => {

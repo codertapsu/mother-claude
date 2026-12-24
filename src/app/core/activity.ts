@@ -332,6 +332,10 @@ export function activityText(e: ActivityEvent, roleTitle: (id: string) => string
         ? tr('was refused a write to {file}', { file })
         : tr('was refused a write outside its paths');
     }
+    case 'unanswered':
+      return tr('got no answer in {n} minutes and went on without it', {
+        n: num(e.facts['minutes']) ?? '?',
+      });
   }
   return own(TEAM_ACTIONS, e.action)?.({ role, computer }) ?? e.action;
 }
@@ -348,7 +352,7 @@ export function activityDetail(e: ActivityEvent): string {
   const exit = num(e.facts['exit']);
   if (e.action === 'gate' && exit !== undefined) return tr('exit code {n}', { n: exit });
   const tool = word(e.facts['tool']);
-  if (e.action === 'guard.deny' && tool) return tool;
+  if ((e.action === 'guard.deny' || e.action === 'unanswered') && tool) return tool;
   return '';
 }
 
@@ -367,7 +371,7 @@ export function activityIcon(e: ActivityEvent): IconName {
   }
   if (e.action.startsWith('routine.')) return 'clock';
   if (e.action.startsWith('remote.')) return 'monitor';
-  if (e.action === 'guard.deny') return 'shield';
+  if (e.action === 'guard.deny' || e.action === 'unanswered') return 'shield';
   if (e.action.startsWith('gate')) return 'shield';
   if (e.action === 'pause') return 'pause';
   if (e.action === 'stop' || e.action === 'role.stop') return 'stop';

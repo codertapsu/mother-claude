@@ -59,7 +59,7 @@ import { SessionTalkActionComponent } from './session-talk-action.component';
 import { SheetComponent } from './sheet.component';
 import { TimeAgoComponent } from './time-ago.component';
 import { ToolPreviewComponent } from './tool-preview.component';
-import { sessionName, surfaceLabel } from './util';
+import { pastClock, sessionName, surfaceLabel } from './util';
 
 /** What the card emits once an answer landed (or someone else was first). */
 export interface PendingResolution {
@@ -260,6 +260,9 @@ export class PendingCardComponent {
     if (r) return resolutionText(r, this.mctx()?.name());
     return tr('Answered elsewhere');
   });
+
+  /** When it is told no unless somebody answers, as a time of day. */
+  protected readonly declines = computed(() => pastClock(this.full()?.declinesAt));
 
   protected readonly canAct = computed(
     () => this.item().answerable && (this.full()?.source ?? this.item().source) !== 'observed',

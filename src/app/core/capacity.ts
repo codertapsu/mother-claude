@@ -194,6 +194,10 @@ export interface CapacitySettings {
   /** After how many minutes a team's need still waiting is pushed once
    * more (0: never; at most a day). An older server sends none: an hour. */
   needsReminderMinutes?: number;
+  /** After how many minutes without an answer a role that runs without
+   * permission prompts is told no when Claude Code asks all the same (0: it
+   * waits; at most a day). An older server sends none: it waits. */
+  unansweredMinutes?: number;
   /** New teams spread their workers over the user's computers. */
   spreadTeams?: boolean;
 }
@@ -203,6 +207,10 @@ export const DEFAULT_NEEDS_REMINDER_MINUTES = 60;
 
 /** The choices the reminder's setting offers, in minutes (0: never). */
 export const NEEDS_REMINDER_CHOICES: readonly number[] = [0, 15, 30, 60, 120, 240, 480, 1440];
+
+/** The choices for a role's question nobody answers, in minutes (0: it
+ * waits). */
+export const UNANSWERED_CHOICES: readonly number[] = [0, 5, 10, 30, 60, 240];
 
 export interface ClassifierStats {
   calls: number;
@@ -257,6 +265,7 @@ export interface SettingsPatch {
   haikuClassifier?: boolean;
   billing?: Record<string, Billing>;
   needsReminderMinutes?: number;
+  unansweredMinutes?: number;
   spreadTeams?: boolean;
 }
 

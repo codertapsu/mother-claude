@@ -1301,6 +1301,33 @@ the task it is on (*Asked for its result*), how long it has sat quiet with
 work of its own (from two minutes) and how long it has given no sign of
 life in its turn (from five).
 
+### A question nobody answers
+
+Claude Code asks its user about some calls whatever the permission mode:
+its own safety checks. `rm -rf "$S"` is one, since an empty `S` could make
+it delete far more; no saved permission answers those (verified on CLI
+2.1.358). For a role in `bypassPermissions` or `dontAsk` that card is one
+its user chose not to be asked, and may not see for hours: at night it
+would hold the role, and everybody who waits for its work.
+
+So the card of a role that **runs without permission prompts** waits
+`unansweredMinutes` (`scheduler.json`: 10 by default, 0 as long as it
+takes, at most 1,440; Teams › Capacity › Settings › *A question nobody
+answers*; `ManageData`), and then the role hears *no*: that nobody
+answered, that nothing ran, Claude Code's own reason (`decision_reason`,
+which often names a way that asks nobody, such as a path written out),
+and to go on that way or to leave it and say so in its report — never
+around the check (`orchestration::unanswered`). The card says when
+(`declinesAt`); you may answer it until then. The desktop is told, the
+team's activity shows it, and the audit keeps the role and the tool, never
+the command (`team.unanswered`).
+
+Only a tool's permission of such a role: a question, a plan, and what
+Mother Claude itself asks about wait as they always did, and so does every
+card of a role with permission prompts, whose user chose to be asked. A
+role on another computer follows that computer's setting. The checklists
+tell every role how to delete without being asked.
+
 ## The board
 
 | Status | Means | Who moves it there |

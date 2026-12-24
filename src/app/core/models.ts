@@ -562,6 +562,9 @@ export interface PendingItem {
   dangerousReason?: string;
   answerable: boolean;
   createdAt: number;
+  /** When it is told no unless somebody answers before (epoch ms): a team's
+   * role that runs without permission prompts, asked all the same. */
+  declinesAt?: number;
   /** `input` was capped (4 KB) in this copy; `GET /sessions/{id}` has it all. */
   inputTruncated?: boolean;
   /** A permission Mother Claude can remember the answer to (*Allow for…*). */

@@ -28,6 +28,9 @@ do what it says, show that it works, and report what you did.
   pass, and run it again.
 - Keep the change small enough to review. When it grows beyond what the
   packet meant, stop and say so: ask, or finish with your concerns.
+- Delete a folder by its path written out. `rm -rf "$DIR"` waits for your
+  user's answer even where permission prompts are off, and so do you;
+  `rm -rf "${DIR:?}"` does not.
 
 ## Check it
 

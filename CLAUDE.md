@@ -204,7 +204,13 @@ moves of its own still waiting after their reminder, or silent 30 in a
 turn (`teams::silent_since`: its stream's last work, never while a card
 or a pause holds it; elsewhere as long as its computer says, `silentMs`,
 a span), told to the phone once (`launcher::note_stall`,
-`PushKind::RoleStalled`). **A task's acceptance criteria are answered
+`PushKind::RoleStalled`). **A question nobody answers**
+(`orchestration::unanswered`): what Claude Code asks a role that runs
+without permission prompts all the same (its safety checks: `rm -rf` on a
+path from a variable) waits `scheduler.json` `unansweredMinutes` (10, 0 as
+long as it takes, `ManageData`; `PendingItem.declinesAt`), then the role
+hears no with Claude Code's reason and goes on — never a question, a plan,
+what Mother Claude asks itself, or a card of a role with prompts. **A task's acceptance criteria are answered
 one by one** (`task_done` `acceptance`: passed, failed, blocked, notRun,
 the finisher's claim): `done` needs each passed, but only from a finisher
 whose conversation was told (`charter::knows_acceptance`, its slot's

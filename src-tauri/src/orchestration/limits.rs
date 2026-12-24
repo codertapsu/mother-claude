@@ -46,6 +46,12 @@ pub const DEFAULT_NEAR_PCT: f64 = 80.0;
 pub const DEFAULT_NEEDS_REMINDER_MINUTES: u32 = 60;
 /// The longest a need waits for its reminder: a day.
 pub const NEEDS_REMINDER_MAX: u32 = 24 * 60;
+/// What a role that runs without permission prompts is asked about all the
+/// same is answered with a no after this many minutes without an answer
+/// (docs/TEAMS.md "A question nobody answers").
+pub const DEFAULT_UNANSWERED_MINUTES: u32 = 10;
+/// The longest such a question waits: a day (0: as any card does).
+pub const UNANSWERED_MAX: u32 = 24 * 60;
 /// The most entries one map of the settings holds.
 const MAP_MAX: usize = 200;
 /// The largest budget accepted, in USD.
@@ -142,6 +148,10 @@ pub struct Limits {
     /// What still needs the user after this many minutes gets one more
     /// push, once (`orchestration::needs::Reminders`); 0: never.
     pub needs_reminder_minutes: u32,
+    /// What Claude Code asks a role that runs without permission prompts all
+    /// the same is told no after this many minutes without an answer
+    /// (`orchestration::unanswered`); 0: it waits as any card does.
+    pub unanswered_minutes: u32,
     /// A new team spreads its workers over the user's computers unless its
     /// start says otherwise (docs/TEAMS.md "Where a role runs").
     pub spread_teams: bool,
@@ -166,6 +176,7 @@ impl Default for Limits {
             haiku_classifier: false,
             billing: BTreeMap::new(),
             needs_reminder_minutes: DEFAULT_NEEDS_REMINDER_MINUTES,
+            unanswered_minutes: DEFAULT_UNANSWERED_MINUTES,
             spread_teams: false,
             extra: BTreeMap::new(),
         }
@@ -222,7 +233,7 @@ fn take_map<V: DeserializeOwned>(
     }
 }
 
-const KNOWN: [&str; 14] = [
+const KNOWN: [&str; 15] = [
     "userCap",
     "projectCap",
     "projectCaps",
@@ -236,6 +247,7 @@ const KNOWN: [&str; 14] = [
     "haikuClassifier",
     "billing",
     "needsReminderMinutes",
+    "unansweredMinutes",
     "spreadTeams",
 ];
 
@@ -281,6 +293,7 @@ impl Limits {
         take(obj, "haikuClassifier", &mut out.haiku_classifier);
         take_map(obj, "billing", &mut out.billing);
         take(obj, "needsReminderMinutes", &mut out.needs_reminder_minutes);
+        take(obj, "unansweredMinutes", &mut out.unanswered_minutes);
         take(obj, "spreadTeams", &mut out.spread_teams);
         out.extra = obj
             .iter()
@@ -341,6 +354,9 @@ impl Limits {
             .retain(|k, _| crate::claude::accounts::is_valid_id(k));
         if self.needs_reminder_minutes > NEEDS_REMINDER_MAX {
             self.needs_reminder_minutes = d.needs_reminder_minutes;
+        }
+        if self.unanswered_minutes > UNANSWERED_MAX {
+            self.unanswered_minutes = d.unanswered_minutes;
         }
     }
 
@@ -461,6 +477,13 @@ impl Limits {
                 "A reminder comes at most a day (1,440 minutes) after, or never (0).",
             ));
         }
+        if self.unanswered_minutes > UNANSWERED_MAX {
+            return Err(Invalid::new(
+                "unansweredMinutes",
+                "A role's question waits at most a day (1,440 minutes) for you, or as long as \
+                 it takes (0).",
+            ));
+        }
         Ok(())
     }
 
@@ -564,7 +587,7 @@ fn check_types(patch: &Map<String, Value>) -> Result<(), Invalid> {
             "sessionMb" => check::<Option<u64>>(v, k)?,
             "leadOnlyPct" | "stopPct" | "opusGatePct" => check::<f64>(v, k)?,
             "haikuClassifier" | "spreadTeams" => check::<bool>(v, k)?,
-            "needsReminderMinutes" => check::<u32>(v, k)?,
+            "needsReminderMinutes" | "unansweredMinutes" => check::<u32>(v, k)?,
             "billing" => check::<BTreeMap<String, Billing>>(v, k)?,
             "alerts" => {
                 let o = v
@@ -797,6 +820,27 @@ mod tests {
         assert_eq!(read(json!("x")).needs_reminder_minutes, 60);
         assert_eq!(read(json!(99_999)).needs_reminder_minutes, 60);
         assert!(read(json!(30)).extra.is_empty());
+    }
+
+    #[test]
+    fn a_roles_question_waits_ten_minutes_by_default() {
+        let d = Limits::default();
+        assert_eq!(d.unanswered_minutes, 10);
+        let as_any_card = d.patched(&json!({ "unansweredMinutes": 0 })).unwrap();
+        assert_eq!(as_any_card.unanswered_minutes, 0);
+        assert_eq!(
+            serde_json::to_value(&as_any_card).unwrap()["unansweredMinutes"],
+            0
+        );
+        for bad in [json!(1441), json!(-1), json!("10"), json!(null)] {
+            let e = d.patched(&json!({ "unansweredMinutes": bad })).unwrap_err();
+            assert_eq!(e.field, "unansweredMinutes", "{bad}");
+        }
+        let read = |v: Value| Limits::from_value(&json!({ "unansweredMinutes": v }));
+        assert_eq!(read(json!(45)).unanswered_minutes, 45);
+        assert_eq!(read(json!(99_999)).unanswered_minutes, 10);
+        assert_eq!(read(json!([])).unanswered_minutes, 10);
+        assert!(read(json!(45)).extra.is_empty());
     }
 
     #[test]

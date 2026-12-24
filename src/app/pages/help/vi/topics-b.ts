@@ -877,6 +877,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Trên trang của một nhóm, nút trả lời ngay tại đó; trên thẻ **Nhóm**, nút mở trang của nhóm tại mục tiêu, tác vụ hoặc đề nghị đó. Thẻ của mỗi nhóm cho biết có bao nhiêu mục là của nó, chẳng hạn **2 cần bạn**.',
           'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu, và một lời nhắc nếu nó vẫn còn chờ sau khoảng thời gian bạn chọn ở **Những gì vẫn cần bạn** trong **Nhóm › Công suất › Cài đặt** (một giờ, trừ khi bạn đổi).',
           'Danh sách được tính từ bảng tác vụ và nhóm mỗi lần được đọc: nó vẫn còn sau khi khởi động lại và giống nhau trên mọi thiết bị. Một nhóm đã dừng không cần gì.',
+          'Claude Code vẫn hỏi về một số lệnh ngay cả khi một vai trò chạy không hỏi quyền, ví dụ xóa một thư mục được ghi bằng biến. Khi không ai trả lời trong 10 phút, vai trò nhận câu trả lời không và làm theo cách khác, để cả nhóm không phải chờ suốt đêm. Đổi thời gian này ở **Câu hỏi không ai trả lời** trong **Nhóm › Công suất › Cài đặt**.',
         ],
       },
       {

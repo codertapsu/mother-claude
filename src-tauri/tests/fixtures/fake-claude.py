@@ -925,9 +925,15 @@ def run_turn(msg):
         if said is None or ask_too:
             request = can_use_tool("Bash", tool_input)
             request["tool_use_id"] = tid
+            if 'rm -rf "$' in rest:
+                # What Claude Code asks about whatever the permission mode.
+                request["decision_reason_type"] = "safetyCheck"
+                request["decision_reason"] = ("Dangerous rm operation on possibly-empty variable path. "
+                                              "Pass a literal path, or guard the value with ${NAME:?}.")
             _, resp = ask(request)
             behavior = (resp or {}).get("behavior")
-        log({"bash": tool_input["command"], "hook": said, "behavior": behavior})
+        log({"bash": tool_input["command"], "hook": said, "behavior": behavior,
+             "message": (resp or {}).get("message") if said is None or ask_too else None})
         result("bash " + str(behavior), answered)
     elif text.startswith("edit-ask "):
         path = text[len("edit-ask "):].strip()

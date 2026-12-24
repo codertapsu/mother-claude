@@ -316,6 +316,15 @@
     </p>
   }
 
+  @if (declines(); as at) {
+    <p class="muted small declines">
+      {{
+        'If nobody answers by {time}, it hears no and goes on another way: it runs without permission prompts, and its team would wait.'
+          | t: { time: at }
+      }}
+    </p>
+  }
+
   @if (canAct() && full()) {
     @switch (item().kind) {
       @case ('question') {

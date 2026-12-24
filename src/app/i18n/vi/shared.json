@@ -437,6 +437,7 @@
   "Other… type your own answer": "Khác… nhập câu trả lời của bạn",
   "Other answer to: {question}": "Câu trả lời khác cho: {question}",
   "Choose…": "Chọn…",
+  "If nobody answers by {time}, it hears no and goes on another way: it runs without permission prompts, and its team would wait.": "Nếu không ai trả lời trước {time}, nó nhận câu trả lời không và làm theo cách khác: nó chạy không hỏi quyền, và cả nhóm sẽ phải chờ.",
   "Marked dangerous: {why}": "Được đánh dấu nguy hiểm: {why}",
   "Marked dangerous: approving it can run without further checks or change settings beyond this request.": "Được đánh dấu nguy hiểm: cho phép có thể khiến nó chạy mà không cần kiểm tra thêm, hoặc thay đổi cài đặt vượt ra ngoài yêu cầu này.",
   "Send answers": "Gửi các câu trả lời",

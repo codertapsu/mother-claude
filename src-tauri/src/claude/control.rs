@@ -2706,9 +2706,16 @@ async fn handle_cli_request(
             Some(protocol::control_success(&rid, out))
         }
         ("can_use_tool", Some(cancel)) => {
-            let item = protocol::item_from_can_use_tool(&h.id, &req);
+            let mut item = protocol::item_from_can_use_tool(&h.id, &req);
             let tool_use_id = req.get("tool_use_id").cloned();
-            match ask_human(state, h, &rid, item.clone(), cancel).await {
+            // A role that runs without permission prompts, asked all the
+            // same: its team does not wait for ever for somebody.
+            let patience = crate::orchestration::unanswered::patience(state, &item);
+            let wait = patience.as_ref().map_or(PROMPT_TIMEOUT, |p| p.wait);
+            item.declines_at = patience
+                .as_ref()
+                .map(|p| crate::claude::registry::now_ms() + p.wait.as_millis() as i64);
+            match ask_human(state, h, &rid, item.clone(), cancel, wait).await {
                 Some(Outcome::Decided(d)) => {
                     let mut out = pending::permission_result(&item, &d);
                     if let Some(t) = tool_use_id.filter(|t| !t.is_null()) {
@@ -2716,10 +2723,17 @@ async fn handle_cli_request(
                     }
                     Some(protocol::control_success(&rid, out))
                 }
-                Some(Outcome::TimedOut) => Some(protocol::control_success(
-                    &rid,
-                    json!({ "behavior": "deny", "message": "Nobody answered in time." }),
-                )),
+                Some(Outcome::TimedOut) => {
+                    let reason = req.get("decision_reason").and_then(Value::as_str);
+                    let message = match &patience {
+                        Some(p) => p.gave_up(state, &item, reason),
+                        None => "Nobody answered in time.".to_string(),
+                    };
+                    Some(protocol::control_success(
+                        &rid,
+                        json!({ "behavior": "deny", "message": message }),
+                    ))
+                }
                 Some(Outcome::Gone) => Some(protocol::control_success(
                     &rid,
                     json!({ "behavior": "deny", "message": "The request was withdrawn in Mother Claude." }),
@@ -2738,7 +2752,7 @@ async fn handle_cli_request(
                 ))
             } else {
                 let item = protocol::item_from_elicitation(&h.id, &req);
-                match ask_human(state, h, &rid, item.clone(), cancel).await {
+                match ask_human(state, h, &rid, item.clone(), cancel, PROMPT_TIMEOUT).await {
                     Some(Outcome::Decided(d)) => Some(protocol::control_success(
                         &rid,
                         pending::elicitation_result(&d),
@@ -2768,7 +2782,8 @@ async fn handle_cli_request(
     }
 }
 
-/// Raise a pending item for CLI request `rid` and wait for a human.
+/// Raise a pending item for CLI request `rid` and wait for a human, at most
+/// `wait`.
 /// `cancel_rx` is the slot [`dispatch`] registered in `incoming` before this
 /// handler was spawned. `None` when the process is gone.
 async fn ask_human(
@@ -2777,6 +2792,7 @@ async fn ask_human(
     rid: &str,
     item: pending::PendingItem,
     mut cancel_rx: oneshot::Receiver<()>,
+    wait: Duration,
 ) -> Option<Outcome> {
     // Cancelled (or the process exited) before this task first ran: no card.
     let already = !matches!(
@@ -2790,7 +2806,7 @@ async fn ask_human(
     let (guard, rx) = pending::raise(state, item).await;
     let pending_id = guard.id().to_string();
     let outcome = tokio::select! {
-        d = tokio::time::timeout(PROMPT_TIMEOUT, rx) => match d {
+        d = tokio::time::timeout(wait, rx) => match d {
             Ok(Ok(d)) => Outcome::Decided(d),
             Ok(Err(_)) => Outcome::Gone,
             Err(_) => Outcome::TimedOut,

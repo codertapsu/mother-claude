@@ -963,6 +963,10 @@ pub struct PendingItem {
     pub dangerous_reason: Option<String>,
     pub answerable: bool,
     pub created_at: i64,
+    /// When it is answered with a no unless somebody answers it before
+    /// (epoch ms; `orchestration::unanswered`). Absent: it waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declines_at: Option<i64>,
     /// What Mother Claude can remember of an answer to it (`pending::rules`,
     /// docs/PERMISSIONS.md): absent when nothing can be.
     #[serde(skip_serializing_if = "Option::is_none")]

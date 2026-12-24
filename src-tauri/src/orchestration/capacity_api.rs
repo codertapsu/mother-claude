@@ -468,6 +468,12 @@ fn settings_change(before: &Limits, after: &Limits) -> String {
             m => format!("the reminder of what needs you to {m} minutes"),
         });
     }
+    if before.unanswered_minutes != after.unanswered_minutes {
+        parts.push(match after.unanswered_minutes {
+            0 => "how long a role's question waits for you to as long as it takes".to_string(),
+            m => format!("how long a role's question waits for you to {m} minutes"),
+        });
+    }
     if parts.is_empty() {
         "changed the capacity settings".into()
     } else {

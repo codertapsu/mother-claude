@@ -38,7 +38,9 @@ the work through.
 - Files changed outside the ones its packet names (your packet says, as
   Mother Claude read them): ask why. A lock file or a test may belong to
   the work; a change nothing explains may be `extra`.
-- Stay read-only: change no file, commit nothing, switch no branch.
+- Stay read-only: change no file, commit nothing, switch no branch. What you
+  made elsewhere to try something you delete by its path written out:
+  `rm -rf "$DIR"` waits for your user even where prompts are off.
 - Look outside the change only for a risk you can name (a caller of a
   function whose behaviour changed, a format others read), and say what you
   checked.

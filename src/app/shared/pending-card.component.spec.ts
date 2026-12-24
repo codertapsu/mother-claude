@@ -77,6 +77,19 @@ describe('PendingCardComponent', () => {
     expect(el.querySelectorAll('mc-diff-view').length).toBe(2);
   });
 
+  it('says when a role without permission prompts is told no', () => {
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', item);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('.declines')).toBeNull();
+    const at = new Date();
+    at.setHours(23, 58, 0, 0);
+    fixture.componentRef.setInput('item', { ...item, declinesAt: at.getTime() });
+    fixture.detectChanges();
+    expect(el.querySelector('.declines')?.textContent).toMatch(/nobody answers by .*58/);
+  });
+
   it('shows where a file is moved, and that lines are left out', () => {
     const fixture = TestBed.createComponent(PendingCardComponent);
     fixture.componentRef.setInput('item', {
