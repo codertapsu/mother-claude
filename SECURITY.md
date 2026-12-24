@@ -506,10 +506,11 @@ This is what a team adds.
   given on, and an approval that names the plan that was read — as the app's
   do — are refused once that has changed.
 - **Sessions a team may ask.** You name them as you start it: its roles then
-  read them and ask them without a card, also between Claude and ChatGPT, which
-  the start says. Nothing else about them is allowed by that, and one that runs
-  without permission prompts is asked so only when whoever named it has the
-  dangerous right.
+  read what they said and ask them without a card, also between Claude and
+  ChatGPT, which the start says. Nothing else about them is allowed by that —
+  what their tools did and returned is a card —, and one that runs without
+  permission prompts is asked so only when whoever named it has the dangerous
+  right.
 - **A team that works for another.** The lead of the leading team approves
   its plans, answers its questions and judges its work, and changes nothing
   else of it. You start each team, and say which one it works for and what it
@@ -550,8 +551,8 @@ brings, as a child process and speaks to it over its own pipe.
   does Claude's, with the same grants. A paired computer that may drive the
   sessions here (**Drive**) may also start conversations with the ChatGPT
   here and have it make a picture, on the plan signed in here: a picture is
-  drawn in a conversation that can read and change nothing, and is written
-  to the audit log with that computer's name.
+  drawn in a conversation that has no tool to read a file, run a command or
+  change anything, and is written to the audit log with that computer's name.
 - **What it may do** is Codex's own sandbox: read only, its folder, or full
   access. Full access takes the dangerous right and counts everywhere as a
   session without permission prompts. A turn keeps the access it began with,
@@ -565,7 +566,14 @@ brings, as a child process and speaks to it over its own pipe.
 - **Mother Claude's tools** reach it by a secret of each conversation's own
   that opens `/mcp` and nothing else. It has the session and browser tools,
   by the same cards, site rules and Stop. It cannot run commands on your
-  other computers and takes no part in teams.
+  other computers.
+- **As a role of a team** (never the lead) it only reads, and asks for each
+  change it wants to make: the team's guard lets the files of its own paths
+  through and refuses the rest; whatever is outside its folder, dangerous or a
+  command that changes something is a card of yours. It has a worker's tools on
+  the team's board, only while it is a role. The start says that what it reads
+  goes to OpenAI and whose plan it uses, and no role becomes ChatGPT's without
+  the start saying so.
 - **What goes between Claude and ChatGPT is asked**: the card says whose
   words go to which company, and a saved permission covers it only when it
   says so. ChatGPT asks before it sees which sessions there are, and gets

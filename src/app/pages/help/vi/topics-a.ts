@@ -1221,7 +1221,7 @@ const TOPICS: HelpTopicSource[] = [
           'Một phiên Claude có thể hỏi nó và nhờ nó tạo hình ảnh, như trên máy có ChatGPT. Hình được lưu vào chính dự án của phiên đó, và thẻ cho biết ChatGPT của máy nào tạo hình.',
           'Việc này dùng gói ChatGPT đang đăng nhập trên máy đó. **Tài khoản** cho biết đó là máy nào và gói đã dùng bao nhiêu.',
           'Cần quyền **Điều khiển** mà máy đó cấp cho máy này trong **Máy tính**.',
-          'ChatGPT của chính máy này luôn được dùng trước. ChatGPT của máy khác được dùng khi máy này không có, chưa đăng nhập hoặc đã dùng hết gói.',
+          'ChatGPT của chính máy này được dùng trước khi nó sẵn sàng. Nếu không, máy có ChatGPT còn nhiều gói nhất sẽ được dùng; khi không máy nào dùng được, bạn sẽ thấy mỗi máy thiếu gì.',
         ],
         links: [
           { label: 'Mở Máy tính', path: '/computers' },

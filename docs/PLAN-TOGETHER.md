@@ -244,6 +244,17 @@ starts, and the start shows it first (change 3).
 **M5** (2026-12-24). As written. A role is placed once, as it first starts, and stays where its
 conversation is (change 4).
 
+**M6** (2026-12-24). The review: four readers, none of whom had written it, read everything since
+v0.23.0, one step each, and found 57 faults; the steps' own tests found two more. Many show only
+when something else happens at the same moment: a plan that runs out in a task, a computer that turns
+a role down, a session paused while a team asks it. All are fixed but one: a session on a paired
+computer that is a role of a team *there* can be named among the ones a team may ask, since that
+computer's list does not say it is one. It then answers as any session does. The fixes were as large as
+a step, so a fifth reader read them, and found twelve more, two of them serious: a role that waited on
+another computer kept the team's loop running without a break, and a task could stay with a session
+that was gone. Those are fixed too. What changed for whoever uses it is changes 5 to 10. The trial and
+the release wait for the person's word.
+
 ## Changes to this plan
 
 1. **One capability, `chatgptShared`**, instead of `chatgptPictures` (M2). It says that a computer
@@ -258,3 +269,21 @@ conversation is (change 4).
 4. **"Room" counts the limit on role sessions a computer's user set** (M5), besides memory and idle
    processors: that limit is what holds a team back first, so a computer that is at it has no room
    for a role, however idle it is.
+5. **A picture is drawn with no tool that runs a command or looks at a file** (M2, after the review).
+   Codex's read-only sandbox still lets a conversation read the whole disk, and a description can
+   come from another computer or from a page a session read. The two features that would are switched
+   off for that conversation (tried with the real Codex).
+6. **A ChatGPT role whose plan runs out gives its place back** (M3, after the review) instead of
+   holding it until there is room: others can work meanwhile. It keeps its task, unless the lead
+   gives that away, and goes on in the same conversation. When one has waited ten minutes the lead is
+   told too, so that a goal does not hang on one picture.
+7. **What a ChatGPT role changed is kept by Mother Claude** (M3, after the review), as a commit on no
+   branch, since such a role commits nothing: the lead and a reviewer read what the task did, apart
+   from everything else in the folder.
+8. **A start never gives a role to ChatGPT without having said so** (M4, after the review): one that
+   says nobody for such a role is answered `409 confirm_assistants`.
+9. **Sessions a team may ask are read and asked, not looked into** (M4, after the review): what their
+   tools did is a card, and one a plan limit has paused is not woken by a question.
+10. **A computer that turns a role down leaves it to the next one** (M5, after the review), at once and
+   without a trace; a role can be kept on the team's computer though the team spreads; and work goes
+   to another computer beside the loop, which a large project's first transfer had held up.

@@ -44,7 +44,14 @@ interpreter alone (`python`, `node`, `npx` — name what it runs:
   calls dangerous; a task that would run in `bypassPermissions` or
   `dontAsk`). Its card says it can't be remembered. A message or question
   for a session that runs in one is dangerous too, but a permission for
-  talking to other sessions that says so covers it (below).
+  talking to other sessions that says so covers it (below). A path counts
+  as what the disk makes of it: `.Claude/` is `.claude/` where case does not
+  matter, a name with invisible characters or a dot at its end is the one
+  without, and a link counts as where it leads, also to something not there
+  yet. Of Mother Claude's data, two things are not dangerous: the folder a
+  session itself works in there (a task's or a role's, sent by another
+  computer), and reading the pictures another computer's ChatGPT made for
+  this one.
 - Questions, plans and elicitation forms: a permission only answers a
   permission request.
 - Browser actions keep their own standing grants (docs/BROWSER.md).
@@ -105,7 +112,9 @@ other sessions from that session (any of its places, or one between it
 and another) answers that prompt too (`rules::session_tool_ask`; the one for
 `image_create` only when it says `crossing`), and its
 card's **Allow for…** saves this kind; Mother Claude's own card for the
-call then decides the rest.
+call then decides the rest. In a role whose team may ask some of your
+sessions, that prompt is answered for `session_ask` and `session_read`: which
+ones they are, the call itself is checked for.
 
 ## Commands and tasks on another computer
 
@@ -140,6 +149,10 @@ A team's own steps are not permissions (docs/TEAMS.md):
   without a card: being in the team is the consent. A role that runs
   without permission prompts takes a message only from someone with the
   dangerous right.
+- **Sessions the team may ask** (docs/TEAMS.md): naming one, at the start or
+  later, is the consent for its roles to ask it and to read what it said. What
+  its tools did and returned, a message to it and any other session are cards
+  as ever, and so is everything while the permissions are paused.
 - **A goal's plan, a review's verdict and a goal's final verdict** are the
   team's own: states on the board, given by the lead, a role that reviews
   or you (on the goal's or the task's sheet), never a card, and no

@@ -530,18 +530,29 @@ writer's thread too. **A team may ask sessions the user already has**
 or with `PUT /api/teams/{id}/sources`, `ManageData`): naming one is the
 consent for its roles to read it and ask it (`approve::team_may_ask`:
 `session_read` and `session_ask` alone, no card, also between Claude and
-ChatGPT, which the start says) — not while permissions are paused, and one
+ChatGPT, which the start says) — not while permissions are paused, never
+what its tools did (`include_tools`), not one a limit's pause holds
+(`session_paused`: a question would end it), and one
 without permission prompts only when whoever named it has the dangerous
 right (`Source.ungated`). It is never started, stopped, paused or given a
-task by the team, and is never a member. A role on another computer hears
+task by the team, and is never a member. A change keeps the ones that stay
+as they were named. A role on another computer hears
 of those on its lead's computer and on its own, never a third's
-(`sources::for_computer`). **Where a role runs** when nobody named its
+(`sources::for_computer`), and of a change at once (`lead::tell_sources`). **Where a role runs** when nobody named its
 computer (`Team::open_to`: it says what one must have, or its team spreads,
 `Team.spread`, at the start or `PUT /api/teams/{id}/spread`; new teams as
-`scheduler.json` `spreadTeams` says, off by default) is chosen once, as it
+`scheduler.json` `spreadTeams` says, off by default; turning it on for a
+running team needs the dangerous right) is chosen once, as it
 first starts (`launcher::place`, `RoleSlot.placed`: why), and it stays there:
-never the lead, never a role whose folder is on a computer, and ChatGPT's go
-where ChatGPT is. `Team::runs_elsewhere` is true of one only once it was
+never the lead, never a role whose folder is on a computer or that was kept
+here (`RoleDef.stays`), and ChatGPT's go where ChatGPT is. One the chosen
+computer turns down goes to the next in the same start
+(`place::turned_down`, not asked again for a minute); it is tied to none it
+never worked on. Only room is looked for elsewhere: a budget, a plan's or a
+project's limit makes it wait here (`capacity::consider`, `slot_bound`). The
+loop starts roles elsewhere beside its pass (`tick::tick_beside`: a start that
+only waits never wakes it), and a task held by a session that is no role's any
+more goes back to the board (`tick::release_orphans`). `Team::runs_elsewhere` is true of one only once it was
 given a computer, so ask `open_to` for what may be. A role may name another
 computer (`machine`: a
 paired computer's name or id, `os:windows|macos|linux`; never the lead):
@@ -1030,7 +1041,9 @@ their proxy, `view`), each changed on the computer that keeps it.
   (`pending::classify_dangerous`: writes to `.claude/`, any account's config
   directory (the app's registry publishes them, `accounts::
   publish_config_dirs`), Codex's settings (`.codex/`), `.mcp.json`, shell
-  startup files, git hooks, launch agents, our data dir, …); a channel's own
+  startup files, git hooks, launch agents, our data dir but the folder the
+  session itself works in there, …; a path is what the disk makes of it,
+  `danger::as_read`, a link where it leads, `paths::leads_to`); a channel's own
   flag can only raise it.
 - Single broadcast bus (`tokio::sync::broadcast`) fans events to webview + all
   WS clients. Backpressure-aware.
@@ -1186,7 +1199,9 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   the server in that conversation's own settings with a secret of its own
   (`mcg_…`, memory only, never in a log, frame, error, answer, audit line or
   file), which opens `/mcp` alone, as that conversation, and only on a
-  connection our Codex holds. It is offered the tools meant for it
+  connection our Codex holds. Codex asks for the tools once, as the
+  conversation opens: one opened for a role gets a role's list from then on
+  (`tools::secret_for`), and each call is judged by what it is now. It is offered the tools meant for it
   (`tools::offers`: `session_*`, `browser_*`, `mc_*`, `image_save`), never
   `machine_*` or `image_create`, and `team_*`/`task_*` only while it is a role
   of a team, a worker's (`tools::offers_role`).
@@ -1244,9 +1259,9 @@ Invariants:
   `chatgptShared`): conversations as ever, and pictures (`POST
   /peer/chatgpt/picture`, drawn here, the bytes saved there, an audit line
   here with that computer's name). `elsewhere::find` says where ChatGPT is
-  used from a computer: the one named, else its own, else the paired one
-  that is ready with the most of its plan left — never one that is off,
-  signed out, used up or not allowed, and the card names it. Pictures an
+  used from a computer: the one named, else its own when it is ready, else the
+  paired one that is ready with the most of its plan left — never one that is
+  off, signed out, used up or not allowed, and the card names it. Pictures an
   answer there made come here for a week (`elsewhere::bring`, `<app
   data>/pictures/`).
 - **A conversation about no project** works in one folder (`chatgpt::home`:
@@ -1281,7 +1296,8 @@ Invariants:
   find, ask and start each other through the `session_*` tools, and a Claude
   session has ChatGPT make a picture with `image_create` (`draw.rs`: a
   conversation kept nowhere, read-only, without the person's servers, plugins
-  and apps; saved into the session's own folder, never over a file, and only
+  and apps and without a tool that runs a command or looks at a file; saved into
+  the session's own folder, never over a file, and only
   where a team's role may write). Both only while ChatGPT is on.
 - **It runs roles of a team** (`RoleDef.assistant`, docs/TEAMS.md "Who runs a
   role"; `launcher/chatgpt.rs`), never the lead: a conversation in the role's
@@ -1300,10 +1316,17 @@ Invariants:
   and never assumed: an older one would start Claude Code), where the role then
   stays (`RoleSlot.remote`). It waits for ChatGPT's plan and never becomes
   Claude's; Claude's plan, memory and dollar budgets say nothing about it, and
-  its work has no price (`TaskOutcome.assistant`). A template may leave a role to
+  its work has no price (`TaskOutcome.assistant`). Once its plan is used up it
+  gives its place back between turns, keeps its task (the lead may give that
+  away) and goes on in the same conversation later (`tick::gives_up_place`). It commits nothing: what its
+  task changed is read from what stands in its folder at the task's start and end
+  (`machines::code::keep`, `refs/mother-claude/work/<team>/<role>`, gone with the
+  team), and the lead commits it. A template may leave a role to
   ChatGPT where a computer has it, else Claude (`RoleDef.prefers`): settled once,
-  as its team starts or it joins one (`RoleDef::settle`), after the start sheet
-  showed whom it goes to; a running team's role never has it.
+  as its team starts or it joins one (`RoleDef::settle`, by what its start would
+  ask: `place::chatgpt_can`), after the start sheet showed whom it goes to — a
+  start that says nobody for a role ChatGPT would run is `409
+  confirm_assistants`; a running team's role never has it.
 - **`image_save`** puts a picture its conversation made into its folder, a change
   of a file as any other; Claude's sessions are not offered it.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
@@ -1468,7 +1491,9 @@ developed on `main`, as the rest of the app is. Invariants:
   machine, the setup): a user who never pairs makes no new network traffic.
   Relays (`machines.json` settings): public (n0's, the default), custom (an
   `iroh-relay`; a peer is then dialled as key + that relay and no n0 service
-  is asked), none (the local network only).
+  is asked), none (the local network only). Tests' computers meet on the
+  loopback alone (`transport::in_process`); a Wi-Fi that drops meanwhile can
+  still hold one up, so run it again before looking for a fault.
 - **Which of a paired computer's sessions show here is this computer's
   choice** (`PeerRecord::sessions` in `machines.json`: `all` but the ones
   `stopped`, or only the ones `chosen`; read field by field). The
@@ -1611,7 +1636,9 @@ developed on `main`, as the rest of the app is. Invariants:
   <name>`, nothing checked out), filled by what the work brings — never a
   folder of the user's. `repos::sweep` removes one nobody used for 30 days,
   and the oldest over 10 GiB, with the runs' folders made of it, never one a
-  run, task or role still uses.
+  run, task or role still uses. A shallow clone does not travel
+  (`CodeError::Shallow`), all of a project's Git LFS files do, and a role keeps
+  the repository it began on (`host::checkout_for`).
 - **Revoke everywhere only removes trust** (`machines::revocation`):
   revoked here, then every paired computer is asked (`/peer/revoke`, any
   paired computer); kept in `machines.json` (`revocations`) until each took

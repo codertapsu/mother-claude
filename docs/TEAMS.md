@@ -556,16 +556,23 @@ a second look. How ChatGPT runs beside Claude: [CHATGPT.md](CHATGPT.md).
 
 **ChatGPT where there is one.** A template may leave it open
 (`RoleDef.prefers: "chatgpt"`, with no `assistant`; in the editor *ChatGPT where
-a computer has it, else Claude*): the role is ChatGPT's when this computer or a
-paired one that runs roles for it has a ChatGPT that is ready as the team starts
-(also when its plan is used up for now: the role then waits for it), else
-Claude's with the model, effort and permission mode the template gives it
-(`RoleDef::settle`, `elsewhere::for_roles`). It is settled once: the team's own
-copy says who runs each role, and it changes only as any role does (*Changing a
-running team*, where a role that joins is settled the same way). The start sheet
-shows whom each role goes to before the team starts and sends that; a start that
-names nobody (`overrides.<role>.assistant`) leaves it to the server. Never the
-lead, and never in a role its lead asks for.
+a computer has it, else Claude*): the role is ChatGPT's when a ChatGPT that is
+ready as the team starts could run *this* role (also when its plan is used up
+for now: the role then waits for it), else Claude's with the model, effort and
+permission mode the template gives it (`RoleDef::settle`,
+`launcher::place::chatgpt_can`: by what the role's start asks, so by its
+computer, its folder and what that computer lets this one do). It is settled
+once: the team's own copy says who runs each role, and it changes only as any
+role does (*Changing a running team*, where a role that joins is settled the same
+way). The start sheet asks the server whom each role goes to (`POST
+/api/teams/assistants`), shows it and sends it. A start that says nobody for a
+role ChatGPT would run — an older page's, a script's — is `409
+confirm_assistants` with those `roles`: what they read would go to OpenAI, and
+nobody was shown that. Never the lead, and never in a role its lead asks for.
+
+**Given to Claude instead**, such a role edits its own files without a card
+(`acceptEdits`) unless its template says otherwise, as it did when ChatGPT ran
+it: the guard holds it to its paths either way.
 
 **What it is.** A conversation of the user's own ChatGPT in the role's folder,
 named like the role's session. Everything a role does is the same: tasks from the
@@ -591,19 +598,32 @@ folder, one that is dangerous to change, and every command are a card of the
 user's. An ask for a whole folder to write in is refused to a role that has
 paths, since nobody would see what it changes there. `image_save` puts a picture
 it made into its folder by the same rule. While the user pauses what is allowed
-without asking, all of it is a card.
+without asking, all of it is a card. A conversation you gave more access while
+its team was stopped is back to reading as the team goes on, and one you opened
+again meanwhile is closed: it was offered none of a role's tools. It starts as the
+role when there is work for it, in the same conversation (`runner::held_again`).
+
+**What it changed** is read though it commits nothing: at each task's start and
+end Mother Claude keeps what stands in the role's folder as a commit of its own
+(`machines::code::keep`; `refs/mother-claude/work/<team>/<role>` in the
+project's repository, on no branch, gone with the team). The lead, a reviewer and
+*What a task changed* see from it what this task did, apart from what the role
+did before and from what others wrote in the same folder outside its paths. The
+lead commits those files before it accepts the task; its charter says so.
 
 **What it is told.** Its charter, as the instructions its conversation begins
 with, after the user's own instructions for ChatGPT. Codex takes no other
 instructions for a conversation later, so a changed charter goes in as a message.
 Its tools are the worker's (`mcp::WORKER_TOOLS`): `task_*`, `team_send`,
 `team_status`, `team_roles`, `team_playbook`; besides them `session_*`,
-`browser_*` and `image_save`.
+`browser_*` and `image_save`. Codex asks for the list once, as a conversation
+opens (verified on 0.180.0-alpha.5), so one that is opened for a role is offered
+the role's from its first moment.
 
 **Where it runs.** On the computer that has ChatGPT: this one when its own is
 ready, else the paired computer whose ChatGPT is ready with the most of its plan
 left, which takes that computer's **Run** and **Drive** permissions
-(`launcher::chatgpt::place`, [A role on another computer](#a-role-on-another-computer)).
+(`launcher/place.rs`, [Where a role runs](#where-a-role-runs)).
 There it works on a copy of the project at the team's code, and what it changed
 comes back as its task's branch. A role stays on the computer its conversation is
 on; a template or a start may name one. A computer whose Mother Claude does not
@@ -611,12 +631,17 @@ list `teamChatGpt` is never asked: it would start Claude Code instead.
 
 **What it waits for.** A place, as any worker. Not Claude's 5-hour window, the
 memory left or a budget in dollars, which say nothing about it. While ChatGPT is
-off, signed out or its plan is used up it waits with that reason and never
-becomes Claude's. One whose plan runs out in the middle of a task is left alone
-(not asked for its result, not a stall) and told to go on once there is room.
+off, signed out or its plan is used up it waits with that reason, which names each
+computer that was looked at and what it lacks, and it never becomes Claude's. One
+whose plan runs out in the middle of a task gives its place back at the end of
+its turn: its conversation is closed, and once there is room it goes on with its
+task in the same one, unless the lead gave that to another role meanwhile. When
+one has waited ten minutes, your phone hears it once and so does the lead, with
+the task that waits: a goal is not left hanging on one picture.
 
 **Pausing.** A paused team tells it to stop between two steps, as it tells a
-session started elsewhere; *now* interrupts its turn.
+session started elsewhere; *now* interrupts its turn, and what that turn had not
+read yet is kept and handed over as the team goes on.
 
 **What it costs.** Its tasks are recorded as *on the ChatGPT plan* and have no
 price: neither the reports' dollars nor what the router learns count them.
@@ -624,6 +649,8 @@ price: neither the reports' dollars nor what the router learns count them.
 **What leaves for OpenAI.** Everything it reads: its tasks, what other roles
 write to it, the project's files. The start sheet says so and names whose plan it
 uses; starting the team is the consent, so nothing inside the team asks again.
+A team of Claude's alone says so too when one of the sessions it may ask is
+ChatGPT's.
 Its conversation's access is the team's while it is a role: `POST
 /api/sessions/{id}/access` answers `409 role_session`.
 
@@ -638,23 +665,30 @@ the start sheet, `sources: [{session, machine?}]` on `POST /api/teams`; at most
 * **Asked, never a member.** A role reads what it said (`session_read`) and asks
   it (`session_ask`). The team never starts, stops, pauses or gives it a task,
   and it goes on working for you as before. A question to one that ended
-  continues it, as your own message does.
+  continues it, as your own message does. One that is paused is not asked, so
+  that no question ends its pause: near a limit of your plan the role reads that
+  it waits (`session_paused`), and one you paused by hand takes nothing at all.
 * **Naming it is the consent.** No card for each question or reading, also where
-  the words go between Claude and ChatGPT: the start sheet says that what it
-  answers reaches ChatGPT when a role is ChatGPT's. Everything else stays a card
-  — a message to it, any other session, a start — and so do its questions while
-  you pause what is allowed without asking. One that runs without permission
-  prompts is asked without a card only when whoever named it has the dangerous
-  right (`Source.ungated`); on another computer that computer's permissions hold
-  as ever.
+  the words go between Claude and ChatGPT: the start sheet says so when one side
+  is ChatGPT's. Everything else stays a card — what its tools did and returned
+  (`include_tools`), a message to it, any other session, a start — and so do its
+  questions while you pause what is allowed without asking. One that runs without
+  permission prompts is marked where you choose it, and asked without a card only
+  when whoever named it has the dangerous right (`Source.ungated`); on another
+  computer that computer's permissions hold as ever. Claude Code's own prompt for
+  the two tools is answered the same way (`pending::raise`).
 * **What a role is told.** Its charter names each: its name, project and
   computer, and that it works for you, not for the team: ask it for facts, give
   it no task.
 * **A role on another computer** hears of the sessions on its lead's computer and
   on its own; a third computer's it asks for with a card.
-* **Changing them** (*May ask* on the team's page, `PUT /api/teams/{id}/sources`)
-  holds at once, and the roles that run are told. Taking one out turns its
-  questions into cards again.
+* **Changing them** (*May ask* on the team's page,
+  `PUT /api/teams/{id}/sources`) holds at once, also for a role on another
+  computer (one that is off hears of it as soon as it is back), and the roles
+  that run are told. Taking one out turns its questions into cards again. The
+  ones that stay are as they were named: another device's change takes no right
+  from them, and one whose computer is off neither blocks the change nor is lost
+  by it.
 
 **A campaign from a session you already have.** Say one of your sessions works on
 a product, and you want posts about it with pictures, to publish yourself:
@@ -1999,17 +2033,19 @@ playbook says when. The packet lists them and says how they are checked.
   desktop, a download elsewhere). The desktop also shows it in Finder or
   File Explorer, a file Mother Claude does not show too (`POST
   …/deliverables/{k}/reveal`): where its role's folder has it now, in the
-  role's worktree while that work waits to be merged. Mother Claude opens
-  none.
+  role's worktree while that work waits to be merged. Work no folder here has
+  yet, as a role's on another computer before the lead merges it, is saved
+  instead: never the file as it was before. Mother Claude opens none.
 
 ### A goal's results
 
 A goal's sheet lists every file its tasks delivered in one place
 (*Results*), each with its role and task, read and taken as above: a
 campaign's posts and pictures, a report's chapters. Only what Mother
-Claude's check found is there, of a file delivered again the newest, and
-one whose task is not done yet says *not accepted yet*. The first six are
-open. It is read from the board at each look and kept nowhere.
+Claude's check found is there, of a file delivered again the newest (one of
+a task that failed or was cancelled takes no other's place), and one whose
+task is not done yet says *not accepted yet*. The first six are open. It is
+read from the board at each look and kept nowhere.
 
 ### Review stages
 
@@ -2295,8 +2331,9 @@ None: this computer, as the gate.
   choose_computer` with the list); when none is, `422 machine_unknown`. It
   need not be on. It is settled again when the team is resumed and when its
   checks change (`checkMachines` there too); the computer a check had stays
-  while it is still what the check names. The team shows where each runs
-  and why nothing can run there now (`checkMachines`).
+  while it is still what the check names, and one chosen for what it has
+  (`has:docker`) while the check asks for just that. The team shows where
+  each runs and why nothing can run there now (`checkMachines`).
 * **Confirmed with its computer.** As soon as one check names a computer,
   what you confirm is every command *with the computer it runs on*:
   `acceptCommand` is the SHA-256 of that list, and `409 confirm_command`
@@ -2888,7 +2925,9 @@ desktop; the team page counts them.
   (`C:\…`, `C:/…`, `\\server\share\…`, `\\?\…`) without regard to case or
   separator, a Mac's exactly; on this machine's own paths the
   symlink-resolved form must pass too (a link to something not there yet
-  counts as where it leads).
+  counts as where it leads, up to 64 links).
+* **As long as the role's session runs**: stopping a team ends its sessions
+  first, and the guard lets go of them once they are closed.
 * **Shell commands**: redirections (`>`, `>>`, `&>`, `2>`), `tee`, `cp`/`mv`/
   `install`/`rsync` destinations, `rm`, `rmdir`, `touch`, `mkdir`,
   `truncate`, `chmod`/`chown`, `ln`, `sed -i`, `perl -i`, `dd of=`,
@@ -2953,6 +2992,7 @@ always does.
 | `machine` | Where |
 |---|---|
 | none | the team's computer |
+| this computer (`""` at the start, `RoleDef.stays`) | the team's computer, also when the team spreads |
 | `DESKTOP-PC`, `os:windows` | that paired computer, or a paired one of that system: *A role on another computer* |
 | `any`, `has:docker`, `os:windows has:docker` | the one with the most room now that has it, the team's own too ([MACHINES.md](MACHINES.md#where-there-is-room)) |
 
@@ -2961,19 +3001,44 @@ always does.
 that names no computer. The sheet remembers it for each template. Teams › Capacity
 › *Settings* sets what new teams do (`spreadTeams` in `scheduler.json`, off by
 default: work never moves by itself). *Its workers run* on the team's page
-changes it later (`PUT /api/teams/{id}/spread`), for the workers that have not
+changes it later (`PUT /api/teams/{id}/spread`; turning it on takes the dangerous
+right, as giving one role another computer does), for the workers that have not
 started yet.
 
 **Chosen once** (`launcher/place.rs`), as the role first starts, and then it stays:
-a role is where its conversation is. Its card says where and why. While no
-computer can take it, it waits with what each lacks, and is looked at again at the
-next pass. A role of ChatGPT's goes where ChatGPT is instead (*Who runs a role*).
+a role is where its conversation is. Its card says where and why. A role of
+ChatGPT's goes where ChatGPT is instead (*Who runs a role*).
+
+**Turned down** by the computer that was chosen — it says *not now*, its sign-in is
+missing, the code could not get there — the role goes to the next one in the same
+start, and that computer is not asked again for a minute. Only when none takes it
+does it wait, with what each of them said, until the next pass. It is tied to no
+computer it never worked on, and one whose computer is no longer paired, so that
+its conversation is gone with it, is placed anew, what it held back on the board.
+What is on its way to a computer already counts there, as does what got there or
+began here in the last half minute, so that several starts at once do not all go to
+the same one. A start on another computer runs beside the loop: a project's first
+way there may take minutes, and no other team waits for it. A team that is stopped
+meanwhile starts nothing there.
+
+**Only room is found elsewhere.** The project's own limit on role sessions and its
+daily budget (Teams › Capacity) hold a worker back wherever Mother Claude would
+have it run, and a plan that is nearly used up on the computer that has the most
+room holds it back there: it waits, and is not sent to one that knows nothing of
+them.
 
 **What the choice means for its work.** Here it runs as its template says, in the
 folder or in its worktree. On another computer it works on a copy at the team's
 code, and each finished task comes back as a branch the lead merges, so the lead
-of such a team is told so from the start and the board follows those merges. A
-folder that is in no git repository cannot travel: its roles stay here.
+of such a team is told so from the start and the board follows those merges (and
+Mother Claude's gate runs on what comes back, also once the team spreads no
+more).
+
+**What keeps a role here**, whatever room there is elsewhere: a folder that is in no
+git repository, is a part of one (a role there would work at its top, and its paths
+would mean other files) or is a shallow clone; other folders of its team it uses,
+which are here; and an account of its own no other computer has by that name — it
+never runs under another one unasked.
 
 A check may ask the same way (`Check.machine: "has:docker"`): the computer is
 settled and confirmed as the team starts, this one when it has it, and kept until
@@ -3020,17 +3085,20 @@ launcher stay on the computer that started it.
   the role waits here with its reasons (*on DESKTOP-PC: 3 role sessions run
   already…*). A refusal — Machines off on either computer, offline, no Run
   permission, *Claude Code tools* off there — is the
-  role's last error on the team page, tried again a minute later.
+  role's last error on the team page, tried again a minute later. (A role
+  Mother Claude chose the computer for goes to the next one instead: *Where
+  a role runs*.)
 * **Running it.** This computer looks at it every few seconds (what its
   session does feeds the team's view and the loop: hand it the next task,
   idle stop, give its place there to a team that waits for it), the board's
   notices and the next task's packet go to its
   session there through the peer link, and stop, idle stop and resume come
   from this launcher. A resume continues its conversation there (`--resume`,
-  in its worktree) when that computer has it. Its worktree is kept between
-  starts, the files git ignores in it too, and set to **each task's code
-  before the task is handed over — also while its session runs** (*Where a
-  task's code comes from*). **A worktree that was only half set** — a file
+  in its worktree) when that computer has it, on the repository it began on:
+  a clone of the project that appears there later changes nothing for it. Its
+  worktree is kept between starts, the files git ignores in it too, and set to
+  **each task's code before the task is handed over — also while its session
+  runs** (*Where a task's code comes from*). **A worktree that was only half set** — a file
   in use, a
   full disk, that computer going down in the middle — is never worked in:
   the next start gets the code again and sets it anew (`halfSet` in the
@@ -3722,7 +3790,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET /api/team-templates/{id}/revisions`, `…/revisions/{n}`; `POST …/revisions/{n}/restore` | any authenticated caller reads a template's earlier versions; bringing one back is `ManageData`, checked as a save (`422 invalid_template`, `409 builtin_template`, `404 template_not_found`/`revision_not_found`: *Templates*) |
 | `GET /api/team-template-proposals`, `DELETE …/{id}` | any authenticated caller reads what sessions proposed; dismissing one is `ManageData` (`404 proposal_not_found`); saving one is `POST /api/team-templates {template, proposal}` (*A session proposes a template*) |
-| `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; a stop (`confirmLinks`) and a removal (`?confirmLinks=true`) that touch another team are `409 confirm_links` first (*Teams that work for a team*); starting or resuming a team with a role without permission prompts needs the dangerous right. Where checks name a computer, `checkMachines` (start, resume, `…/settings`) says which where several fit (`409 choose_computer`, `422 machine_unknown`, `machine_mismatch`, `check_unknown`: *Checks on other computers*) |
+| `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; a stop (`confirmLinks`) and a removal (`?confirmLinks=true`) that touch another team are `409 confirm_links` first (*Teams that work for a team*); starting or resuming a team with a role without permission prompts needs the dangerous right; a start that does not say who runs a role ChatGPT would run is `409 confirm_assistants` with its `roles` (*Who runs a role*). Where checks name a computer, `checkMachines` (start, resume, `…/settings`) says which where several fit (`409 choose_computer`, `422 machine_unknown`, `machine_mismatch`, `check_unknown`: *Checks on other computers*) |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right; starting and taking are `409 team_paused` while the team is paused |
 | `…/pause` (`POST {now?, confirmed?}`), `…/unpause` (`POST`) | any authenticated caller, as a session's *Pause* and *Resume*: `409 confirm_pause` (with `roles`) until `confirmed` while work runs in its sessions, `409 team_stopped`; `409 not_paused` (*Pausing a team*) |
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
@@ -3740,7 +3808,8 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
 | `…/tasks/{n}/deliverables/{k}/reveal` (`POST`) | the desktop only: that file selected in the file manager (`409 not_delivered` when no folder here has it) |
 | `…/sources` (`PUT {sources: [{session, machine?}]}`) | `ManageData`: the sessions the team may ask, all of them (*Sessions a team may ask*); `422 too_many_sessions`, `session_is_role`, `not_supported`, `unknown_session` |
-| `…/spread` (`PUT {spread}`) | `ManageData`: whether the workers that have not started yet go where there is room (*Where a role runs*) |
+| `…/spread` (`PUT {spread}`) | `ManageData`, and the dangerous right to turn it on: whether the workers that have not started yet go where there is room (*Where a role runs*) |
+| `POST /api/teams/assistants` (`{template, project, folders?, overrides?}`) | any authenticated caller: whom each role that is ChatGPT's where a computer has it would go to (*Who runs a role*); nothing starts |
 | `…/tasks/{n}/gate` (`GET ?check=`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log, or a check's on another computer (`404 gate_not_run`), and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/goals/{n}/gate` (`GET ?check=`, `DELETE`) | any authenticated caller reads and cancels the checks on a goal's whole change, as a task's (`404 gate_not_run`, `409 gate_not_running`) |
 | `…/tasks/{n}/gate/skip`, `…/goals/{n}/gate/skip` (`POST {machine}`) | any authenticated caller, as cancelling: the checks go on without a computer that keeps them waiting, no pass and said for good (`409 gate_not_waiting`); no session can |

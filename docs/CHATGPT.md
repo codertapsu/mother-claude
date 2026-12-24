@@ -75,7 +75,9 @@ and the ChatGPT app can go on with it.
 *Accounts* and *Accounts › Usage* show who is signed in, the plan and its
 windows (5 hours, weekly, and a model's own when it has one), read through
 Codex when somebody looks and what is known is older than a minute, and kept
-current by running conversations. The ChatGPT app uses the same plan.
+current by running conversations. The ChatGPT app uses the same plan. **Used up**
+(`usedUp`) is one of the plan's own two windows at its end, until it resets: a
+window of one model's keeps nothing else waiting.
 
 **Signing in** is Codex's own: it opens OpenAI's page in the default browser
 and waits for it on this computer. Mother Claude opens only an `https` link to
@@ -85,7 +87,7 @@ app out too.
 
 | Route | Who | Does |
 |---|---|---|
-| `GET /api/chatgpt` | anyone signed in | whether it is there and turned on, the account, the plan's windows, `error` |
+| `GET /api/chatgpt` | anyone signed in | whether it is there and turned on, the account, the plan's windows, `usedUp`, `error` |
 | `PUT /api/chatgpt {enabled}` | the desktop | turn it on or off (`409 chatgpt_unavailable` with why) |
 | `POST /api/chatgpt/refresh` | anyone signed in | look for Codex and read the account now |
 | `POST /api/chatgpt/sign-in` · `DELETE` | the desktop | start or stop signing in |
@@ -175,7 +177,9 @@ and waits on after the conversation's own turn. *Close it here* stops them too.
 Each is served from the file Codex names (only inside its own folder of
 pictures) or from the conversation itself, only PNG, JPEG, GIF or WebP by its
 first bytes. *Save to the project* writes it into `pictures/` of the
-conversation's folder, never through a link and never over a file.
+conversation's folder, never through a link and never over a file. Only what
+that tool made counts as a picture it made: one the person sent, or a screenshot
+it took of a page, is neither handed to whoever asked nor saved by `image_save`.
 
 **Letting go.** Mother Claude lets go of a conversation 10 minutes after its
 last turn, or at once with *Close it here*. After a day without a message it
@@ -224,14 +228,19 @@ with the conversation, when ChatGPT is turned off, and with Mother Claude.
 | `mc_ping`, `mc_session` | |
 
 What the tools are for is said in the conversation's instructions, after the
-person's own (`developer_instructions` in Codex's settings stay).
+person's own (`developer_instructions` in Codex's settings stay). Codex asks for
+their list once, as the conversation opens (verified on 0.180.0-alpha.5): what a
+conversation may call later is looked at with each call.
 
 **Sessions of both kinds** find, read, message, ask and start each other
 ([MCP.md](MCP.md) "Sessions working together"). `session_start {assistant:
 "chatgpt"}` starts a conversation that works in its folder (never with full
 access). Without a computer it starts where ChatGPT is; without a
 folder or project, in the calling session's own project there, else in the
-folder for conversations about none. `session_ask` waits for the turn that took
+folder for conversations about none. A folder named without a computer is one of
+this computer's: another one starts in the same project there (by the named
+folders of *Computers*), or it is refused before anybody is asked
+(`folder_not_there`). `session_ask` waits for the turn that took
 the question to end, as for an owned session's, and answers with the files of
 the pictures it made (`pictures`).
 
@@ -247,15 +256,17 @@ itself.
 
 **Pictures for Claude** (`image_create {prompt, references?, folder?, name?}`,
 `chatgpt/draw.rs`, `mcp/sessions/picture.rs`): ChatGPT makes one picture in a
-conversation that is kept nowhere, with Codex's read-only sandbox and none of
-the person's servers, plugins or apps, and Mother Claude saves it into the
-calling session's folder (`pictures/` unless asked otherwise), never over a file
-and never outside. References are files the session could upload to a page: its
-own project's, never one that usually holds secrets, and pictures by their first
-bytes. A role of a team saves only where its role may write. The tool is listed
-only while ChatGPT is turned on here or can be used on another computer ("From
-your other computers"). Codex keeps the picture in its own folder too.
-A picture nobody waits for any more is stopped.
+conversation that is kept nowhere, with Codex's read-only sandbox, none of its
+tools that run a command or look at a file (`shell_tool`, `unified_exec`,
+`view_image`) and none of the person's servers, plugins or apps — so that a
+description, whoever wrote it, cannot have it read this computer's files. Mother
+Claude saves it into the calling session's folder (`pictures/` unless asked
+otherwise), never over a file and never outside. References are files the
+session could upload to a page: its own project's, never one that usually holds
+secrets, and pictures by their first bytes. A role of a team saves only where
+its role may write. The tool is listed only while ChatGPT is turned on here or
+can be used on another computer ("From your other computers"). Codex keeps the
+picture in its own folder too. A picture nobody waits for any more is stopped.
 
 **Its own pictures as files** (`image_save {name?, folder?, which?, replace?}`,
 `mcp/sessions/picture.rs`). A picture ChatGPT makes is in its conversation and in
@@ -263,7 +274,8 @@ Codex's folder; this puts it into the conversation's folder, for the project or
 for another session: the newest unless `which` says another, never over a file
 unless `replace` does. It is a change of a file like any other: a conversation
 that works in its folder saves without asking, one that only reads there asks on
-a card, and a team's guard answers for a role.
+a card, and a team's guard answers for a role — each about the very name it is
+saved under, a free one when the one asked for is taken.
 
 **In a team** ([TEAMS.md](TEAMS.md#who-runs-a-role)) ChatGPT can run any role but
 the lead: its conversation changes only its role's own files, and has a worker's
@@ -287,9 +299,12 @@ permission it gives the other one ([MACHINES.md](MACHINES.md)), which starting
 a conversation there takes too. The plan used is the one signed in there.
 
 **Which one** (`elsewhere::find`): the computer somebody names; else this one's
-own; else the paired computer whose ChatGPT is ready and whose plan has the most
-left. Never one that is off, signed out, used up or not allowed, and the card
-says which it is. What is known of another computer's ChatGPT is what it says it
+own, when it is ready; else the paired computer whose ChatGPT is ready and whose
+plan has the most left; else this one's own that has not said yet whether it is.
+One that is turned on here but too old, signed out or not answering stands in
+nobody's way. Never one that is off, signed out, used up or not allowed: the card
+says which it is, and when there is none, the answer says what each of them
+lacks. What is known of another computer's ChatGPT is what it says it
 has ([MACHINES.md](MACHINES.md#what-each-computer-has)): asking starts nothing
 there.
 
@@ -298,13 +313,15 @@ conversation kept nowhere, and comes back as bytes: it is saved into the calling
 session's folder on this computer (`POST /peer/chatgpt/picture {prompt,
 references}`, the capability `chatgptShared`, 30 MB at most). There it leaves an
 audit line with the asking computer's name (`chatgpt.picture`, the description
-only as its SHA-256); nothing is written into a folder there but Codex's own.
+only as its SHA-256), also when nobody waited for it to the end; nothing is
+written into a folder there but Codex's own.
 
 **The pictures of an answer.** What a conversation there made for `session_ask`
 or a `session_start` that waited is fetched too: into Mother Claude's data folder
-here (`pictures/<computer>/<conversation>/`, kept a week), as a local answer
-names files in Codex's folder. Whoever asked copies what it keeps into its
-project.
+here (`pictures/<computer>/<conversation>/`, kept a week, and no longer than the
+pairing), as a local answer names files in Codex's folder. Whoever asked copies
+what it keeps into its project: reading them there is asked about no more than
+any file.
 
 **On the screens.** *New session* offers ChatGPT when any of the computers has it
 and picks that computer until the person picks one; *Accounts* names the computer
@@ -318,8 +335,9 @@ chose on *Accounts* (`PUT /api/chatgpt {folder}`, kept in `chatgpt.json`; an emp
 one is the first again). It is made when the first conversation starts, never
 inside a config directory or Mother Claude's data folder, and nothing of ours
 removes anything from it. `POST /api/sessions {assistant: "chatgpt"}` without a
-`cwd` starts there, for whoever may start one: Claude Code's trust is not asked
-for, as the folder is the desktop's choice and not the caller's.
+`cwd` starts there, for whoever may start one, while ChatGPT is turned on:
+Claude Code's trust is not asked for, as the folder is the desktop's choice and
+not the caller's.
 
 **ChatGPT in the menu** (`#/chatgpt`, shown while one of the computers uses it)
 starts one with its first message; the conversations there are, on every

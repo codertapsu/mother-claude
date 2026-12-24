@@ -298,7 +298,7 @@ Claude chooses one (`machines/choice.rs`).
 | Written | Means |
 |---|---|
 | `any` | any of your computers, this one too |
-| `has:docker` | one that has Docker, running; `has:` takes the programs of *What each computer has*, and `chatgpt` |
+| `has:docker` | one that has Docker, running; `has:` takes the programs of *What each computer has*, also by another usual name (`has:rust`), and `chatgpt` |
 | `os:windows has:docker` | both: a Windows computer that has it |
 
 `os:windows` alone keeps its meaning for a role: a *paired* Windows computer.
@@ -311,8 +311,10 @@ that was not heard for longer is asked first.
 **Which one**: the one with the most room now, and this one when it has as much.
 Room is how many more sessions fit: by its free memory, by an idle processor for
 each and, for a role, by the limit on role sessions its user set there (*Teams ›
-Capacity*). What was sent to a computer in the last half minute counts there
-already, so a team that starts at once does not land on one of them.
+Capacity*). What was sent to a computer, or began here, in the last half minute
+counts there already, so a team that starts at once does not land on one of them.
+A role that the chosen one turns down after all goes to the next in the same start
+([TEAMS.md](TEAMS.md#where-a-role-runs)).
 
 **It says why**, on the approval card, in the answer, on the role's card and in
 *Teams › Capacity*: *DESKTOP-PC has the most room now (12 more fit there, 2
@@ -325,7 +327,9 @@ nothing goes to a computer that is off or did not allow it.
 - **A command or a task**: `machine_run` and `machine_task` take the same words
   for `machine`. You approve it on the computer that was chosen, and a permission
   you saved for that computer covers it as ever. Where this computer has as much
-  room, the session is told to do it here itself.
+  room, the session is told to do it here itself. A task of a session under one of
+  your other Claude accounts goes only to a computer that has an account by that
+  name, unless the session names the computer.
 
 ### A project that travels with the work
 
@@ -334,15 +338,20 @@ with the work — the commits it is built on and the changes of the session or t
 task, as always — into a repository of Mother Claude's own there
 (`<app data>/machines/work/repos/`), and the work folder is made from that. The
 next work sends only what is new. Nothing is made in a folder of yours, and once
-you clone the project there, that checkout is used instead.
+you clone the project there, that checkout is used instead (a team's role that
+works there already stays on the repository it began on).
 
-The first time takes the whole history, so a large project takes a while. Files
-git ignores do not travel: a build there installs its own dependencies.
+The first time takes the whole history and, where the project keeps large files
+in Git LFS, all of those this computer has, so a large project takes a while. A
+shallow clone (`git clone --depth`) lacks a part of its history and cannot
+travel: get the rest first (`git fetch --unshallow`). Files git ignores do not
+travel: a build there installs its own dependencies.
 
 It goes with its work: when nothing used it for 30 days, or sooner, the one used
-longest ago first, while all of them take more than 10 GB. Never while a run, a
-task or a role still has its folder made of it. A computer whose disk is nearly
-full takes none.
+longest ago first, while all of them take more than 10 GB. Mother Claude looks
+when it starts and once a day. Never while a run, a task or a role still has its
+folder made of it, or when something used it within the hour. A computer whose
+disk is nearly full takes none.
 
 ## Moving a session to another computer
 
