@@ -8,6 +8,7 @@ import { PendingPair } from './core/models';
 import { NoticeService } from './core/notice.service';
 import { AttentionService } from './core/attention.service';
 import { AuthService } from './core/auth.service';
+import { ChatGptPlacesService } from './core/chatgpt-places.service';
 import { ConfigService } from './core/config.service';
 import { PermissionsService } from './core/permissions.service';
 import { sessionStorageGet, storageGet, storageSet } from './core/platform';
@@ -93,6 +94,7 @@ export class AppComponent {
   /** Started here: the language follows the desktop's system name too. */
   private readonly i18n = inject(I18nService);
   protected readonly attention = inject(AttentionService);
+  private readonly chatGpt = inject(ChatGptPlacesService);
   /** Devices waiting to pair (desktop): the dialog's queue follows it. */
   private readonly pairs = inject(PairRequestsService);
   /** What the map's badges show. */
@@ -144,8 +146,9 @@ export class AppComponent {
 
   // The map (core/nav.ts): the sidebar's groups, the phone's bar and its
   // More tab.
-  protected readonly sidebar = computed(() => sidebarGroups(this.isDesktop()));
-  protected readonly bar = barPlaces();
+  private readonly has = computed(() => ({ chatgpt: this.chatGpt.any() }));
+  protected readonly sidebar = computed(() => sidebarGroups(this.isDesktop(), this.has()));
+  protected readonly bar = computed(() => barPlaces(this.has()));
   protected readonly helpEntry = HELP_ENTRY;
   protected readonly moreEntry = MORE_ENTRY;
   protected readonly moreActive = computed(() => moreActive(this.section()));
@@ -203,7 +206,10 @@ export class AppComponent {
     // for the Computers dot too), once this device is paired.
     effect(() => {
       if (this.ready() && this.auth.state() === 'paired') {
-        untracked(() => this.attention.start());
+        untracked(() => {
+          this.attention.start();
+          this.chatGpt.follow();
+        });
       }
     });
 

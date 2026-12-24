@@ -1,0 +1,111 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+
+import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
+import { setActiveMock } from '../../core/mock/mock-api';
+import { PEER_ID, pairedMachines, remoteSession } from '../../core/mock/remote.testing';
+import { RealtimeService } from '../../core/realtime.service';
+import { ChatGptPageComponent } from './chatgpt-page.component';
+
+@Component({ template: '' })
+class BlankComponent {}
+
+/** The ChatGPT page: say it, and the conversation starts. */
+describe('ChatGptPageComponent', () => {
+  let backend: FakeBackend;
+  let fixture: ComponentFixture<ChatGptPageComponent>;
+
+  beforeEach(() => {
+    backend = new FakeBackend();
+    useFakeServer(backend, [
+      provideRouter([
+        { path: 'session/:id', component: BlankComponent },
+        { path: 'session/:id/on/:machine', component: BlankComponent },
+      ]),
+    ]);
+    asDesktop();
+  });
+
+  afterEach(() => {
+    fixture?.destroy();
+    setActiveMock(null);
+  });
+
+  const chatGpt = (state: string) =>
+    backend.routes.set('/chatgpt', () => ({
+      status: 200,
+      body: {
+        enabled: state === 'ready',
+        state,
+        minVersion: '0.180.0',
+        refreshing: false,
+        ...(state === 'ready' ? { account: { plan: 'plus' }, folder: '/Users/me/MC' } : {}),
+      },
+    }));
+  const text = (el: Element | null | undefined) =>
+    (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) {
+      await flush();
+      fixture.detectChanges();
+    }
+  };
+  const render = async () => {
+    fixture = TestBed.createComponent(ChatGptPageComponent);
+    fixture.detectChanges();
+    await settle();
+    return fixture.nativeElement as HTMLElement;
+  };
+  const say = async (el: HTMLElement, words: string) => {
+    const box = el.querySelector('textarea')!;
+    box.value = words;
+    box.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+    await settle();
+  };
+
+  it('starts one here at once, about no project', async () => {
+    chatGpt('ready');
+    backend.routes.set('/sessions', () => ({ status: 201, body: { id: 'gpt-1' } }));
+    const el = await render();
+    expect(text(el.querySelector('.on'))).toBe('On this computer · ChatGPT Plus');
+    expect(el.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
+    await say(el, 'Name my app');
+    expect(backend.bodyOf('POST /sessions')).toEqual({
+      cwd: '',
+      prompt: 'Name my app',
+      assistant: 'chatgpt',
+    });
+    expect(TestBed.inject(Router).url).toBe('/session/gpt-1');
+  });
+
+  it('starts it on the computer that has ChatGPT', async () => {
+    chatGpt('missing');
+    pairedMachines();
+    const chatgpt = { state: 'ready', plan: 'plus', usedUp: false };
+    backend.routes.set('/machines/resources', () => ({
+      status: 200,
+      body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt } }] },
+    }));
+    const proxy = `/machines/${PEER_ID}/proxy`;
+    backend.routes.set(`${proxy}/sessions`, () => ({ status: 201, body: { id: 'gpt-2' } }));
+    const el = await render();
+    expect(text(el.querySelector('.on'))).toBe('On DESKTOP-PC · ChatGPT Plus');
+    await say(el, 'Name my app');
+    expect(backend.bodyOf(`POST ${proxy}/sessions`)).toMatchObject({ assistant: 'chatgpt' });
+    expect(TestBed.inject(Router).url).toBe(`/session/gpt-2/on/${PEER_ID}`);
+  });
+
+  it('says what it takes where there is none, and lists only its own conversations', async () => {
+    chatGpt('missing');
+    const sessions = [remoteSession('claude-1'), remoteSession('gpt-1', { assistant: 'chatgpt' })];
+    const realtime = TestBed.inject(RealtimeService);
+    Object.defineProperty(realtime, 'sessions', { value: signal(sessions) });
+    const el = await render();
+    expect(el.querySelector('form')).toBeNull();
+    expect(text(el.querySelector('mc-chatgpt-card'))).toContain('ChatGPT is not on this');
+    expect(el.querySelectorAll('mc-session-card')).toHaveLength(1);
+  });
+});

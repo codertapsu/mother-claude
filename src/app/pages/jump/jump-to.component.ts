@@ -18,6 +18,7 @@ import { AuthService } from '../../core/auth.service';
 import { DataProject, normalizeDataProjects } from '../../core/delete-data';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { JumpItem, JumpKind, JumpService, rankJump, sessionKey } from '../../core/jump';
 import { osLabel } from '../../core/machines';
 import { MachinesService } from '../../core/machines.service';
@@ -310,6 +311,7 @@ export class JumpToComponent {
   private readonly realtime = inject(RealtimeService);
   private readonly remote = inject(RemoteSessionsService);
   private readonly machines = inject(MachinesService);
+  private readonly chatGpt = inject(ChatGptPlacesService);
   private readonly projectSettings = inject(ProjectSettingsService);
 
   private readonly dlg = viewChild.required<ElementRef<HTMLDialogElement>>('dlg');
@@ -540,7 +542,7 @@ export class JumpToComponent {
       words: [label, within, PAGE_WORDS[path] ?? ''].join(' '),
       target: { kind: 'link', commands: [path] },
     });
-    for (const p of sidebarPlaces(desktop)) {
+    for (const p of sidebarPlaces(desktop, { chatgpt: this.chatGpt.any() })) {
       out.push(page(p.path, p.label, '', p.icon));
       for (const t of p.tabs ?? []) {
         if (t.path !== p.path) out.push(page(t.path, t.label, p.label, p.icon));

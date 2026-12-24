@@ -94,6 +94,16 @@ describe('the map (core/nav.ts)', () => {
       ],
       ['Manage', ['Accounts', 'Backups', 'Permissions', 'Plugins', 'Settings']],
     ]);
+    // ChatGPT joins the work where there is one to use, on a phone too.
+    const has = { chatgpt: true };
+    expect(sidebarGroups(true, has)[0].places.map((p) => p.label)).toEqual([
+      'Sessions',
+      'Inbox',
+      'Teams',
+      'ChatGPT',
+    ]);
+    expect(barPlaces(has).map((p) => p.id)).toEqual(['sessions', 'inbox', 'teams', 'chatgpt']);
+    expect(barPlaces().map((p) => p.id)).toEqual(['sessions', 'inbox', 'teams']);
     // A phone's leave out the desktop's own place (the plugin's).
     expect(groups(false)[1]).toEqual([
       'Connections',

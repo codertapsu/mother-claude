@@ -66,6 +66,7 @@ describe('HelpComponent', () => {
       ['sessions', 'sessions'],
       ['inbox', 'sessions'],
       ['teams', 'teams'],
+      ['chatgpt', 'sessions'],
       ['computers', 'machines'],
       ['devices', 'settings'],
       ['elsewhere', 'settings'],

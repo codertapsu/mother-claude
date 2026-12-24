@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 
@@ -13,6 +13,8 @@ import {
 } from '../../core/mock/fake-server.testing';
 import { buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
+import { remoteSession } from '../../core/mock/remote.testing';
+import { RealtimeService } from '../../core/realtime.service';
 import { ChatGptAppSheetComponent } from './chatgpt-app-sheet.component';
 import { NewSessionComponent } from './new-session.component';
 
@@ -176,6 +178,32 @@ describe('NewSessionComponent with ChatGPT', () => {
       access: 'read',
     });
     expect(went).toHaveBeenCalledWith(['/session', 'gpt-1']);
+  });
+
+  it('tells ChatGPT which session to ask, and starts beside it', async () => {
+    setUp({ assistant: 'chatgpt', about: 'claude-1' });
+    const session = remoteSession('claude-1', { title: 'Shop', cwd: '/Users/me/dev/shop' });
+    vi.spyOn(TestBed.inject(RealtimeService), 'session').mockReturnValue(signal(session));
+    const el = await render();
+    expect(text(el.querySelector('.about'))).toContain('About the session “Shop”');
+    write(el, 'Write a post on what is new');
+    fixture.detectChanges();
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    start(el).click();
+    await flush();
+    const sent = backend.bodyOf('POST /sessions') as { cwd: string; prompt: string };
+    expect(sent.cwd).toBe('/Users/me/dev/shop');
+    expect(sent.prompt).toContain('the Claude session “Shop” (id claude-1)');
+    expect(sent.prompt).toMatch(/session_ask .*\n\nWrite a post on what is new$/s);
+    // It can be taken out again: only the words go.
+    el.querySelector<HTMLButtonElement>('.about button')!.click();
+    fixture.detectChanges();
+    expect(el.querySelector('.about')).toBeNull();
+    start(el).click();
+    await flush();
+    expect((backend.bodyOf('POST /sessions') as { prompt: string }).prompt).toBe(
+      'Write a post on what is new',
+    );
   });
 
   it('says what it needs while it is not ready, and starts nothing', async () => {

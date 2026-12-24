@@ -66,6 +66,10 @@ export class ChatGptPlacesService {
     return there && !there.usedUp ? there : (here ?? there ?? null);
   });
 
+  /** There is a ChatGPT to use or to finish setting up: turned on here, or
+   * ready on another computer. */
+  readonly any = computed(() => !!this.own.view()?.enabled || this.elsewhere().length > 0);
+
   private readonly followed = signal(false);
 
   constructor() {

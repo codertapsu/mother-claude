@@ -12,6 +12,7 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
 import { DEFAULT_ACCOUNT } from '../../core/accounts';
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { AccountsService } from '../../core/accounts.service';
 import { ListDetailService } from '../../core/list-detail';
 import { ProjectSettingsService, projectRef } from '../../core/project-settings';
@@ -204,6 +205,12 @@ import { SessionContext } from './session-context';
           <!-- Where it goes on: here, on another account or computer. -->
           @if (continueGroup()) {
             <h2 class="group">{{ 'Continue' | t }}</h2>
+            @if (chatGptOffered()) {
+              <button class="item" type="button" data-act="chatgpt" (click)="workWithChatGpt()">
+                <mc-icon name="chat" [size]="18" />
+                <span>{{ 'Work with ChatGPT on this…' | t }}</span>
+              </button>
+            }
             @if (continueHereOffered()) {
               <button class="item" type="button" (click)="openContinueHere()">
                 <mc-icon name="play" [size]="18" />
@@ -806,6 +813,7 @@ export class SessionHeaderComponent {
   /** The delete dialog with this conversation (null: closed). */
   protected readonly deleteStart = signal<DeleteStart | null>(null);
 
+  private readonly chatGptPlaces = inject(ChatGptPlacesService);
   protected readonly menu = signal(false);
   private readonly pins = inject(PinsService);
   /** Pinned to the top of Sessions. */
@@ -866,10 +874,16 @@ export class SessionHeaderComponent {
   protected readonly continueHereLabel = computed(() =>
     this.ctx.session()?.live ? tr('Continue here, as a new session') : tr('Continue here'),
   );
+  /** A ChatGPT conversation can start that asks this session: one of
+   * Claude's, and there is a ChatGPT to use. */
+  protected readonly chatGptOffered = computed(
+    () => !!this.ctx.session() && !this.ctx.chatGpt() && !!this.chatGptPlaces.best(),
+  );
   /** The menu's Continue group has something in it. */
   protected readonly continueGroup = computed(
     () =>
       this.ctx.chatGpt() ||
+      this.chatGptOffered() ||
       this.continueHereOffered() ||
       this.bringBackOffered() ||
       this.switchOffered() ||
@@ -1054,6 +1068,15 @@ export class SessionHeaderComponent {
     if (this.machine) return;
     void this.storage.ensureLoaded();
     if (!this.push.prefs()) void this.push.loadPrefs();
+  }
+
+  /** *Work with ChatGPT on this…*: New session, with ChatGPT, told which
+   * session to ask. */
+  protected workWithChatGpt(): void {
+    this.menu.set(false);
+    void this.router.navigate(['/new'], {
+      queryParams: { assistant: 'chatgpt', about: this.ctx.id(), on: this.machine?.id },
+    });
   }
 
   /** Pin it to the top of Sessions, or unpin it. */

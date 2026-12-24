@@ -85,5 +85,19 @@
   "You use the ChatGPT on {name}: conversations start there, and your Claude sessions here can ask it and have it make pictures.": "Bạn dùng ChatGPT trên {name}: các cuộc trò chuyện bắt đầu ở đó, và các phiên Claude ở đây có thể hỏi nó và nhờ nó tạo hình ảnh.",
   "Talk to ChatGPT": "Trò chuyện với ChatGPT",
   "Its ChatGPT plan": "Gói ChatGPT của máy đó",
-  "Conversations about no project work in {folder}.": "Các cuộc trò chuyện không thuộc dự án nào làm việc trong {folder}."
+  "Conversations about no project work in {folder}.": "Các cuộc trò chuyện không thuộc dự án nào làm việc trong {folder}.",
+  "Writing, pictures, a second opinion. It can ask your Claude sessions for what it needs to know.": "Viết, hình ảnh, thêm một ý kiến. Nó có thể hỏi các phiên Claude của bạn những gì nó cần biết.",
+  "New conversation": "Cuộc trò chuyện mới",
+  "What do you want ChatGPT to do?": "Bạn muốn ChatGPT làm gì?",
+  "This ChatGPT plan is used up for now: Accounts says until when.": "Gói ChatGPT này tạm thời đã dùng hết: trang Tài khoản cho biết đến khi nào.",
+  "Choose a project, model or pictures…": "Chọn dự án, mô hình hoặc hình ảnh…",
+  "No conversations yet": "Chưa có cuộc trò chuyện nào",
+  "Could not start the conversation: {error}": "Không thể bắt đầu cuộc trò chuyện: {error}",
+  "Work with ChatGPT on this…": "Cùng ChatGPT làm việc này…",
+  "About the session “{name}”: ChatGPT is told to ask it for what it needs to know.": "Về phiên “{name}”: ChatGPT được dặn hỏi phiên này những gì nó cần biết.",
+  "Not about this session": "Không phải về phiên này",
+  "This is about the Claude session “{name}” (id {id}) on the computer {computer}.": "Việc này là về phiên Claude “{name}” (id {id}) trên máy tính {computer}.",
+  "This is about the Claude session “{name}” (id {id}).": "Việc này là về phiên Claude “{name}” (id {id}).",
+  "Ask it with session_ask for what you need to know about its project.": "Hãy dùng session_ask để hỏi phiên đó những gì bạn cần biết về dự án của nó.",
+  "ChatGPT": "ChatGPT"
 }

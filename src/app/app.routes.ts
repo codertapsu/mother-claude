@@ -87,6 +87,12 @@ const pages: Routes = [
       import('./pages/list-detail/list-detail.component').then((m) => m.ListDetailComponent),
     children: work,
   },
+  // ChatGPT, on whichever computer has it (docs/CHATGPT.md).
+  {
+    path: 'chatgpt',
+    loadComponent: () =>
+      import('./pages/chatgpt/chatgpt-page.component').then((m) => m.ChatGptPageComponent),
+  },
   {
     path: 'new',
     loadComponent: () =>

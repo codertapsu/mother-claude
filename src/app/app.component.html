@@ -181,7 +181,7 @@
 
     <!-- Phone: bottom tabs -->
     <nav class="tabbar" [attr.aria-label]="'Primary' | t">
-      @for (item of bar; track item.id) {
+      @for (item of bar(); track item.id) {
         <a
           [routerLink]="item.path"
           [class.active]="isCurrent(item)"

@@ -128,7 +128,10 @@ describe('AppComponent: the navigation, from the map', () => {
     // The plugin for sessions started elsewhere is the desktop app's.
     asDesktop();
     await settle();
-    expect(sideLinks().map((a) => text(a))).toEqual(PLACES.map((p) => p.label));
+    // (ChatGPT, only where there is one to use.)
+    expect(sideLinks().map((a) => text(a))).toEqual(
+      PLACES.filter((p) => !p.needs).map((p) => p.label),
+    );
     expect(sideLinks()[5].getAttribute('href')).toBe('/elsewhere');
     expect(text(nav.querySelectorAll('.nav-group')[1])).toContain('Sessions started elsewhere');
   });

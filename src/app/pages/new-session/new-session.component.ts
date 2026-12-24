@@ -24,6 +24,7 @@ import { grantedByPeer } from '../../core/machines';
 import { MachinesService } from '../../core/machines.service';
 import { AccountView, ImageAttachment, ProjectInfo } from '../../core/models';
 import { HostOs, folderExample } from '../../core/paths';
+import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
 import { accountErrorText, cannotRunReason } from '../../shared/accounts';
 import { ChatGptOptionsComponent } from '../../shared/chatgpt-options.component';
@@ -32,7 +33,7 @@ import { MAX_IMAGES, prepareImage } from '../../shared/images';
 import { LaunchOptionsComponent } from '../../shared/launch-options.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
 import { RelativeTimePipe } from '../../shared/time.pipes';
-import { shortPath } from '../../shared/util';
+import { sessionName, shortPath } from '../../shared/util';
 import { ChatGptCardComponent } from '../accounts/chatgpt-card.component';
 import { ChatGptAppSheetComponent } from './chatgpt-app-sheet.component';
 
@@ -53,6 +54,12 @@ interface Where {
   ready: boolean;
 }
 
+/** What was written on the ChatGPT page before *Choose a project…*. */
+function wordsBrought(): string {
+  const words = (history.state as { words?: unknown } | null)?.words;
+  return typeof words === 'string' ? words : '';
+}
+
 /**
  * Start an owned session: pick a project (recent projects from the server;
  * the desktop may also type any path), the Claude account (while there are
@@ -71,6 +78,10 @@ interface Where {
  * starts on the computer that has it unless another is picked, and may be
  * about no project. *Go on with a conversation from the ChatGPT app…* brings
  * one of the app's in.
+ *
+ * *Work with ChatGPT on this…* on a session's page opens it with
+ * `?about=<session>` (`&on=<computer>` for another computer's): the first
+ * message then says which session to ask, and by which tool.
  */
 @Component({
   selector: 'mc-new-session',
@@ -311,6 +322,23 @@ interface Where {
             "
           ></textarea>
         </label>
+        @if (chatGpt() && about(); as s) {
+          <p class="about small">
+            <mc-icon name="sessions" [size]="14" />
+            <span>{{
+              'About the session “{name}”: ChatGPT is told to ask it for what it needs to know.'
+                | t: { name: s.name }
+            }}</span>
+            <button
+              type="button"
+              class="btn ghost icon-only small"
+              [attr.aria-label]="'Not about this session' | t"
+              (click)="aboutNone.set(true)"
+            >
+              <mc-icon name="x" [size]="14" />
+            </button>
+          </p>
+        }
 
         <div class="attach">
           <label class="btn">
@@ -497,6 +525,17 @@ interface Where {
         cursor: default;
         opacity: 0.6;
       }
+      .about {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        margin: 0.5rem 0 0;
+        color: var(--muted);
+      }
+      .about span {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
       .attach {
         display: flex;
         align-items: center;
@@ -565,9 +604,11 @@ interface Where {
   ],
 })
 export class NewSessionComponent {
+  private readonly params = inject(ActivatedRoute).snapshot.queryParamMap;
   private api = inject(ApiService);
   private auth = inject(AuthService);
   private router = inject(Router);
+  private realtime = inject(RealtimeService);
   private machines = inject(MachinesService);
   private scopes = inject(MachineScopes);
   protected readonly accounts = inject(AccountsService);
@@ -599,9 +640,7 @@ export class NewSessionComponent {
     });
   });
   /** The computer picked ('' = this one). */
-  protected readonly where = signal(
-    inject(ActivatedRoute).snapshot.queryParamMap.get('machine') ?? '',
-  );
+  protected readonly where = signal(this.params.get('machine') ?? '');
   /** The other computer it starts on, when one is picked and can. */
   protected readonly target = computed(
     () => this.wheres().find((w) => w.id === this.where() && w.ready) ?? null,
@@ -619,9 +658,7 @@ export class NewSessionComponent {
   );
   protected readonly chatGptReady = computed(() => this.chatGptService().ready());
   /** Who was chosen (`?assistant=chatgpt` chooses ChatGPT). */
-  private readonly picked = signal(
-    inject(ActivatedRoute).snapshot.queryParamMap.get('assistant') ?? 'claude',
-  );
+  private readonly picked = signal(this.params.get('assistant') ?? 'claude');
   /** It is a ChatGPT conversation that starts: also while it cannot, which
    * the page says instead of starting Claude in its place. */
   protected readonly chatGpt = computed(() => this.picked() === 'chatgpt');
@@ -664,7 +701,23 @@ export class NewSessionComponent {
   protected readonly cwd = signal('');
   /** The person said which project (or that there is none). */
   private projectSaid = false;
-  protected readonly prompt = signal('');
+  /** Words written on the ChatGPT page come along. */
+  protected readonly prompt = signal(wordsBrought());
+  /** The person took the session it is about out again. */
+  protected readonly aboutNone = signal(false);
+  /** The session it is about: its id, name and folder, and its computer. */
+  protected readonly about = computed(() => {
+    const id = this.params.get('about') ?? '';
+    const machine = this.params.get('on') ?? '';
+    if (!id || this.aboutNone()) return null;
+    const realtime = machine ? this.scopes.get(machine, RealtimeService) : this.realtime;
+    const s = realtime.session(id)();
+    if (!s) return null;
+    const v = this.machines.view();
+    const peer = v?.peers.find((p) => p.id === machine);
+    const computer = machine ? (peer?.name ?? '') : (v?.self.name ?? '');
+    return { id, machine, computer, name: sessionName(s), cwd: s.cwd };
+  });
   protected readonly images = signal<Attachment[]>([]);
   protected readonly starting = signal(false);
   protected readonly error = signal('');
@@ -752,13 +805,16 @@ export class NewSessionComponent {
         this.sentThere.set(!!to);
       });
     });
-    // Until the person says where it works: in the only project there is —
-    // but ChatGPT in none, where it has a folder for that.
+    // Until the person says where it works: in the project of the session it
+    // is about, on that computer; else in the only one there is — but
+    // ChatGPT in none, where it has a folder for that.
     effect(() => {
+      const s = this.chatGpt() ? this.about() : null;
+      const same = !!s && (this.target()?.id ?? '') === s.machine;
       const [only, more] = this.projects();
       const path = only && !more && !this.freeFolder() ? only.path : '';
       untracked(() => {
-        if (!this.projectSaid) this.cwd.set(path);
+        if (!this.projectSaid) this.cwd.set(same ? s.cwd : path);
       });
     });
     // Whether ChatGPT is there, on whichever computer it starts.
@@ -851,7 +907,7 @@ export class NewSessionComponent {
     // Only while several accounts exist: the request is unchanged otherwise.
     const account = this.accounts.multi() && !machine && !chatGpt ? this.account() : '';
     try {
-      const prompt = this.prompt().trim();
+      const prompt = this.message();
       const images = this.images().map(({ mediaType, data }) => ({ mediaType, data }));
       const res = await api.spawnSession({
         cwd,
@@ -882,6 +938,19 @@ export class NewSessionComponent {
     } finally {
       this.starting.set(false);
     }
+  }
+
+  /** The first message: with ChatGPT about a session, saying which one to
+   * ask. */
+  private message(): string {
+    const words = this.prompt().trim();
+    const s = this.chatGpt() ? this.about() : null;
+    if (!s) return words;
+    const which = s.computer
+      ? tr('This is about the Claude session “{name}” (id {id}) on the computer {computer}.', s)
+      : tr('This is about the Claude session “{name}” (id {id}).', s);
+    const ask = tr('Ask it with session_ask for what you need to know about its project.');
+    return `${which} ${ask}\n\n${words}`;
   }
 
   /** The projects of this computer (`machine` ''), or another's. */

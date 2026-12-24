@@ -2,7 +2,8 @@ import type { IconName } from '../shared/icon.component';
 
 /**
  * The app's map (docs/UI-REDESIGN.md §6.1, §10.1, §11): the places in
- * three groups — **Work**: Sessions, Inbox, Teams; **Connections**:
+ * three groups — **Work**: Sessions, Inbox, Teams, and ChatGPT where one of
+ * the user's computers uses it; **Connections**:
  * Computers, Phone & devices, Sessions started elsewhere, Browser, HTTP
  * API; **Manage**: Accounts, Backups, Permissions, Plugins, Settings — with
  * their tabs, Settings' own pages, and Help. The desktop sidebar, the phone's bottom
@@ -37,6 +38,8 @@ export interface NavEntry {
   badge?: NavBadge;
   /** Only the desktop app lists it. */
   desktopOnly?: boolean;
+  /** Listed only while there is something to use there ({@link NavHas}). */
+  needs?: keyof NavHas;
   /** The Help topic that explains it (`/help/<topic>`). */
   help?: string;
   /**
@@ -45,6 +48,12 @@ export interface NavEntry {
    * page has a title of its own, {@link PAGE_TITLES}).
    */
   sections: readonly string[];
+}
+
+/** What of the optional there is to use now. */
+export interface NavHas {
+  /** ChatGPT is turned on here, or ready on a paired computer. */
+  chatgpt?: boolean;
 }
 
 /** A tab of a place (`mc-hub-tabs`): one of its pages. */
@@ -144,6 +153,16 @@ export const PLACES: readonly NavPlace[] = [
       { path: '/teams/templates', label: 'Templates' },
       { path: '/teams/capacity', label: 'Capacity' },
     ],
+  },
+  {
+    id: 'chatgpt',
+    path: '/chatgpt',
+    label: 'ChatGPT',
+    icon: 'chat',
+    group: 'work',
+    help: 'chatgpt',
+    needs: 'chatgpt',
+    sections: ['chatgpt'],
   },
   {
     id: 'computers',
@@ -349,21 +368,23 @@ export function sectionOf(url: string): string {
 
 /** The sidebar's groups in order, each with the places of it this client
  * may open (a group with none is left out). */
-export function sidebarGroups(desktop: boolean): NavGroupPlaces[] {
+export function sidebarGroups(desktop: boolean, has: NavHas = {}): NavGroupPlaces[] {
   return NAV_GROUPS.map((g) => ({
     ...g,
-    places: PLACES.filter((p) => p.group === g.id && (!p.desktopOnly || desktop)),
+    places: PLACES.filter(
+      (p) => p.group === g.id && (!p.desktopOnly || desktop) && (!p.needs || !!has[p.needs]),
+    ),
   })).filter((g) => g.places.length > 0);
 }
 
 /** The sidebar's places, in order: what this client may open. */
-export function sidebarPlaces(desktop: boolean): NavPlace[] {
-  return sidebarGroups(desktop).flatMap((g) => g.places);
+export function sidebarPlaces(desktop: boolean, has: NavHas = {}): NavPlace[] {
+  return sidebarGroups(desktop, has).flatMap((g) => g.places);
 }
 
 /** The tabs of the phone's bottom bar before More: the work. */
-export function barPlaces(): NavPlace[] {
-  return PLACES.filter((p) => p.group === 'work');
+export function barPlaces(has: NavHas = {}): NavPlace[] {
+  return sidebarPlaces(false, has).filter((p) => p.group === 'work');
 }
 
 /** More's groups: the sidebar's after the work, in the same order. */
