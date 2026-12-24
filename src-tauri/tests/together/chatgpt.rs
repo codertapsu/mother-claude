@@ -288,6 +288,24 @@ async fn a_conversation_starts_where_chatgpt_is() {
     assert_eq!(kept["cwd"], json!(elsewhere), "{kept:#}");
     assert!(elsewhere.is_dir(), "made for the first one");
 
+    // A folder of this computer's is that computer's folder of the same
+    // project; one it has nothing for is said before anybody is asked.
+    let named = json!({ "assistant": "chatgpt", "prompt": "[say Here.]", "folder": project,
+                        "wait": true });
+    let v = t.calls(&session, "session_start", named).await.unwrap();
+    let v = v.unwrap_or_else(|e| panic!("{e}"));
+    let id = v["session"].as_str().unwrap();
+    let kept = t.with.get(&format!("/sessions/{id}")).await;
+    assert_eq!(kept["cwd"], json!(there), "{kept:#}");
+    let own = t.without.folder("only-here");
+    let named = json!({ "assistant": "chatgpt", "prompt": "x", "folder": own });
+    let why = t.calls(&session, "session_start", named).await.unwrap();
+    let why = why.unwrap_err();
+    assert!(
+        why.contains("(folder_not_there)") && why.contains(&on),
+        "{why}"
+    );
+
     // Here, when the user says here: there is none, and it says so.
     let here = json!({ "assistant": "chatgpt", "prompt": "x", "computer": "here" });
     let why = t
@@ -323,7 +341,7 @@ async fn the_pictures_of_an_answer_there_come_here() {
     t.with.trusts(&there);
     let session = t.without.session(&project).await;
     let start = json!({ "assistant": "chatgpt", "prompt": "[picture A sun] [say Drawn.]",
-                        "folder": there, "wait": true });
+                        "computer": t.with.name(), "folder": there, "wait": true });
     let mut call = t.calls(&session, "session_start", start);
     let card = t.without.card_for(&mut call).await;
     t.without
@@ -359,4 +377,66 @@ async fn the_pictures_of_an_answer_there_come_here() {
     assert_eq!(v["answer"], "Two.", "{v}");
     assert!(file(&v, 1).is_file() && file(&v, 0) != file(&v, 1));
     assert!(first.is_file());
+
+    // A week later they go, and with a computer that is not paired any more
+    // all of them.
+    let week = std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    let old = std::fs::File::options().write(true).open(&first).unwrap();
+    old.set_modified(std::time::SystemTime::now() - week)
+        .unwrap();
+    chatgpt::elsewhere::sweep(&t.without.st).await;
+    assert!(!first.exists() && file(&v, 0).is_file());
+    let path = format!("/machines/{}", t.with.id());
+    let (s, gone) = t.without.call("DELETE", &path, None).await;
+    assert!(s.is_success(), "{gone}");
+    let kept = t.without.dir.join("data/pictures").join(t.with.id());
+    assert!(!kept.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_that_does_not_answer_here_leaves_it_to_the_other_computer() {
+    let t = two(json!({}), &["view", "control"]).await;
+    let session = t.without.session(&t.without.folder("app")).await;
+    // Turned on here, and there is no Codex any more.
+    let gone = t.without.dir.join("gone/codex");
+    t.without.st.chatgpt.use_program(gone);
+    chatgpt::set_enabled(&t.without.st, true).await.unwrap();
+    let draw = || t.draws(&session, json!({ "prompt": "[picture A kite]" }));
+    let mut call = draw();
+    let card = t.without.card_for(&mut call).await;
+    assert_eq!(card["input"]["computer"], json!(t.with.name()));
+    let always = json!({ "decision": "allow", "remember": { "scope": "session" } });
+    t.without.answer(&card, always).await;
+    let v = call.await.unwrap().unwrap();
+    assert_eq!(v["madeOn"], json!(t.with.name()), "{v}");
+
+    // One that waits for nobody any more is written down there too.
+    let gone = machines::transport::request(
+        &t.without.st,
+        &t.with.id(),
+        "POST",
+        "/peer/chatgpt/picture",
+        Some(json!({ "prompt": "[wait]" })),
+        std::time::Duration::from_secs(1),
+    )
+    .await;
+    assert!(gone.is_err(), "{gone:?}");
+    for _ in 0..200 {
+        if t.with.audited("chatgpt.picture").len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let line = &t.with.audited("chatgpt.picture")[1];
+    assert_eq!(line["detail"]["error"], "not_waited_for", "{line}");
+
+    // With nobody else to turn to, trying says what is wrong here.
+    chatgpt::set_enabled(&t.with.st, false).await.unwrap();
+    t.without
+        .wait("/machines/resources", "it is off there", |v| {
+            v["machines"][0]["has"]["chatgpt"]["state"] == "off"
+        })
+        .await;
+    let why = draw().await.unwrap().unwrap_err();
+    assert!(why.contains("(chatgpt_unavailable)"), "{why}");
 }

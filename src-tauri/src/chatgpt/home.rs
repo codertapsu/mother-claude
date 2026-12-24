@@ -52,8 +52,12 @@ fn check(state: &AppState, folder: &Path) -> ApiResult<()> {
         .map_err(invalid)
 }
 
-/// The folder, there and ready for a conversation.
+/// The folder, there and ready for a conversation: made only while ChatGPT
+/// is turned on.
 pub async fn ready(state: &AppState) -> ApiResult<String> {
+    if !state.chatgpt.is_on() {
+        return Err(super::routes::rpc_error(super::rpc::RpcError::Off));
+    }
     let folder = state.chatgpt.folder().ok_or_else(|| {
         invalid("There is no folder for conversations without a project: name one.")
     })?;

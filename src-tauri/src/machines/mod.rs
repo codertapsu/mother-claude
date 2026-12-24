@@ -713,6 +713,7 @@ pub fn revoke_with(state: &AppState, machine: &str, how: Option<Value>) -> bool 
         .remove(machine);
     federation::forget(state, machine);
     state.machines.resources.peers.forget(machine);
+    crate::chatgpt::elsewhere::forget(state, machine);
     sync::on::forget_machine(state, machine);
     work::stop_from(state, Some(machine), "This computer was unpaired.");
     // What it introduced here goes with it.
@@ -1110,6 +1111,7 @@ fn peer_view(state: &AppState, p: &PeerRecord, mine: &Versions) -> Value {
     json!({
         "id": p.id,
         "name": p.display_name(),
+        "ownName": p.name,
         "os": p.os,
         "osVersion": p.os_version,
         "versions": p.versions,

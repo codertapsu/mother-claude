@@ -23,6 +23,8 @@ use crate::state::AppState;
 
 /// What was read is good this long while somebody looks.
 pub const FRESH_MS: i64 = 60_000;
+/// The longest anybody waits for a read somebody else began.
+const READ_LIMIT: Duration = Duration::from_secs(60);
 /// A sign-in nobody finishes is ended after this long.
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -51,6 +53,8 @@ struct Window {
     label: String,
     pct: f64,
     resets_at: Option<i64>,
+    /// The plan's own: another one is a single model's or feature's.
+    own: bool,
 }
 
 /// The plan's windows, and whether one is used up.
@@ -61,6 +65,22 @@ pub struct Limits {
     pub reached: bool,
     read_at: i64,
     source: Option<PlanUsageSource>,
+}
+
+impl Limits {
+    fn used_up(&self, now: i64) -> Option<Option<i64>> {
+        let full = || self.windows.iter().filter(|w| w.own && w.pct >= 100.0);
+        let closed = full()
+            .filter(|w| w.resets_at.is_none_or(|t| t > now))
+            .max_by_key(|w| w.resets_at.unwrap_or(i64::MAX));
+        match closed {
+            Some(w) => Some(w.resets_at),
+            // Said without a full window (a workspace's own limit): until
+            // the next read says otherwise. With one it was that window,
+            // which has opened again.
+            None => (self.reached && full().next().is_none()).then_some(None),
+        }
+    }
 }
 
 /// How a sign-in stands.
@@ -114,6 +134,8 @@ struct Known {
 #[derive(Debug, Default)]
 pub struct AccountState {
     known: Mutex<Known>,
+    /// A read ended.
+    read: tokio::sync::Notify,
 }
 
 impl AccountState {
@@ -189,23 +211,10 @@ impl AccountState {
         })
     }
 
-    /// The window that is used up and when it opens again, if one is.
+    /// The plan is used up, and when it opens again, if it is. A single
+    /// model's own window says nothing about the others.
     pub fn used_up(&self) -> Option<Option<i64>> {
-        let known = self.lock();
-        let now = now_ms();
-        let full = known
-            .limits
-            .windows
-            .iter()
-            .filter(|w| w.pct >= 100.0 && w.resets_at.is_none_or(|t| t > now))
-            .max_by_key(|w| w.resets_at.unwrap_or(i64::MAX));
-        match full {
-            Some(w) => Some(w.resets_at),
-            // Said without a full window (a workspace's own limit): until
-            // the next read says otherwise.
-            None if known.limits.reached => Some(None),
-            None => None,
-        }
+        self.lock().limits.used_up(now_ms())
     }
 
     /// Forget it all (ChatGPT turned off).
@@ -274,6 +283,7 @@ fn windows_of(id: &str, limit: &Value) -> Vec<Window> {
                 },
                 pct: (pct.clamp(0.0, 1000.0) * 10.0).round() / 10.0,
                 resets_at,
+                own,
             })
         })
         .collect()
@@ -349,7 +359,7 @@ fn merge_limits(limits: &mut Limits, told: &Value, at: i64) -> bool {
         // Only what it says: an update without the field changes nothing.
         if is_reached(limit) {
             limits.reached = true;
-        } else if limits.windows.iter().all(|w| w.pct < 100.0) {
+        } else if limits.windows.iter().all(|w| !w.own || w.pct < 100.0) {
             limits.reached = false;
         }
     }
@@ -358,16 +368,18 @@ fn merge_limits(limits: &mut Limits, told: &Value, at: i64) -> bool {
     before != (limits.windows.clone(), limits.reached)
 }
 
-/// Read the account and its limits now. Its failure is kept for the view. In
-/// a task of its own: when who asked goes away, it would stay *being read*
-/// for good.
+/// Read the account and its limits now, or wait for a read that runs. Its
+/// failure is kept for the view. In a task of its own: when who asked goes
+/// away, it would stay *being read* for good.
 pub async fn read(state: &AppState) {
-    {
-        let mut known = state.chatgpt.account.lock();
-        if known.reading {
-            return;
-        }
-        known.reading = true;
+    let account = &state.chatgpt.account;
+    let ended = account.read.notified();
+    let runs = std::mem::replace(&mut account.lock().reading, true);
+    if runs {
+        // (A read ends with its calls' own limits; this is for the turn of a
+        // process that is gone.)
+        let _ = tokio::time::timeout(READ_LIMIT, ended).await;
+        return;
     }
     let state = state.clone();
     let _ = tokio::spawn(async move { read_now(&state).await }).await;
@@ -396,6 +408,7 @@ async fn read_now(state: &AppState) {
             Err(e) => known.error = Some(e.to_string()),
         }
     }
+    state.chatgpt.account.read.notify_waiters();
     super::publish(state, "status");
 }
 
@@ -718,6 +731,28 @@ mod tests {
         assert!(merge_limits(&mut limits, &told, 4));
         assert!(!limits.reached);
         assert!(!merge_limits(&mut limits, &json!({}), 5));
+    }
+
+    #[test]
+    fn the_plan_is_used_up_only_by_its_own_windows_and_until_they_open_again() {
+        let window = |pct: i64, mins: i64, at: i64| json!({ "usedPercent": pct, "windowDurationMins": mins, "resetsAt": at });
+        let read = |own: Value, model: Value| {
+            let by_id = json!({ "codex": own, "one_model": model });
+            parse_limits(&json!({ "rateLimitsByLimitId": by_id }), 1)
+        };
+        // Another model's window is full: the plan is not.
+        let open = json!({ "primary": window(40, 300, 1_000) });
+        let full = json!({ "primary": window(100, 300, 1_000),
+                           "rateLimitReachedType": "rate_limit_reached" });
+        assert_eq!(read(open.clone(), full.clone()).used_up(5), None);
+        // Its own is: until it opens again, whatever was said of it before.
+        let limits = read(full, open);
+        assert!(limits.reached);
+        assert_eq!(limits.used_up(999_999), Some(Some(1_000_000)));
+        assert_eq!(limits.used_up(1_000_000), None);
+        // Said without a full window: nobody knows until when.
+        let said = json!({ "primary": window(40, 300, 1_000), "spendControlReached": true });
+        assert_eq!(read(said, json!({})).used_up(2_000_000), Some(None));
     }
 
     #[test]

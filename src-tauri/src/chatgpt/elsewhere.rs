@@ -161,6 +161,18 @@ fn fill(has: &Resources) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// How this computer's own stands for one who wants it.
+enum Own {
+    Yes,
+    /// Codex does not say: it was not found, or does not answer. Trying does.
+    Maybe(ToolError),
+    No(ToolError),
+}
+
+/// What keeps the ChatGPT of the other computers from being used, in
+/// sentences: only of one that has it turned on.
+const REASONS_MAX: usize = 3;
+
 /// Where ChatGPT is used from here for `what`: at `asked` when somebody
 /// named a computer, else here, else the paired computer whose plan has the
 /// most left. Or why nowhere, in words for the session that asks.
@@ -170,43 +182,75 @@ pub(crate) async fn find(
     what: Use,
 ) -> Result<Place, ToolError> {
     match asked {
-        Some(Place::Peer { id, name }) => return there(state, id, name, what).await,
-        Some(Place::Here) => return here(state, what).await.map(|()| Place::Here),
-        None => {}
+        Some(Place::Peer { id, name }) => there(state, id, name, what).await,
+        here => match (own(state, what).await, here) {
+            (Own::Yes, _) | (Own::Maybe(_), Some(_)) => Ok(Place::Here),
+            (Own::No(e), Some(_)) => Err(e),
+            // Nowhere else: trying this one says what is wrong with it.
+            (Own::Maybe(e), None) => match other(state, what, &[], e).await {
+                Err(_) => Ok(Place::Here),
+                found => found,
+            },
+            (Own::No(e), None) => other(state, what, &[], e).await,
+        },
     }
-    let why = match here(state, what).await {
-        Ok(()) => return Ok(Place::Here),
-        Err(e) => e,
-    };
+}
+
+/// The paired computer ChatGPT is used on for `what`: of those that can and
+/// let this one, the one whose plan has the most left. Else `why` this
+/// computer's own is none, and what keeps the others.
+async fn other(
+    state: &AppState,
+    what: Use,
+    turned_down: &[(String, String)],
+    why: ToolError,
+) -> Result<Place, ToolError> {
     let known = peers::all(state, KNOWN_FOR).await;
     let all = state.machines.store_read(|f| f.peers.clone());
-    let mut can: Vec<(f64, &PeerRecord)> = all
-        .iter()
-        .filter(|p| not_allowed(state, p, what).is_none())
-        .filter_map(|p| {
-            let c = known.machines.iter().find(|c| c.machine == p.id)?;
-            let has = c.has.as_ref().filter(|_| c.silent.is_none())?;
-            cannot("", has, what).is_none().then(|| (fill(has), p))
-        })
-        .collect();
-    can.sort_by(|a, b| a.0.total_cmp(&b.0));
-    match can.first() {
-        Some((_, p)) => Ok(Place::Peer {
+    let mut can: Vec<(bool, f64, &PeerRecord)> = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
+    for p in &all {
+        let said = known.machines.iter().find(|c| c.machine == p.id);
+        let Some(has) = said.and_then(|c| c.has.as_ref().filter(|_| c.silent.is_none())) else {
+            continue;
+        };
+        if let Some((_, no)) = turned_down.iter().find(|(m, _)| *m == p.id) {
+            reasons.push(format!("{}: {no}", p.display_name()));
+            continue;
+        }
+        match (
+            cannot(p.display_name(), has, what),
+            not_allowed(state, p, what),
+        ) {
+            // One that was not read yet there comes after those that are ready.
+            (None, None) => can.push((!has.chatgpt.is_ready(), fill(has), p)),
+            // It could, but this computer may not use it.
+            (None, Some(why)) => reasons.push(why),
+            (Some(("chatgpt_signed_out" | "chatgpt_limit" | "no_pictures", why)), _) => {
+                reasons.push(why)
+            }
+            _ => {}
+        }
+    }
+    can.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    if let Some((_, _, p)) = can.first() {
+        return Ok(Place::Peer {
             id: p.id.clone(),
             name: p.display_name().to_string(),
-        }),
-        // Nowhere: what this computer's own lacks, and that the others were
-        // asked.
-        None if all.is_empty() => Err(why),
-        None => Err(ToolError::new(
-            why.code,
-            format!(
-                "{} No paired computer that lets this one drive its sessions has a ChatGPT that \
-                 is ready now either.",
-                why.message
-            ),
-        )),
+        });
     }
+    let others = match (all.is_empty(), reasons.is_empty()) {
+        (true, _) => return Err(why),
+        (_, true) => "No paired computer has a ChatGPT that is ready now either.".to_string(),
+        _ => {
+            reasons.truncate(REASONS_MAX);
+            reasons.join(" ")
+        }
+    };
+    Err(ToolError::new(
+        why.code,
+        format!("{} {others}", why.message),
+    ))
 }
 
 /// Whether a role of a team started here could be ChatGPT's (`RoleDef::
@@ -233,18 +277,18 @@ pub(crate) async fn for_roles(state: &AppState) -> bool {
     })
 }
 
-/// This computer's own.
-async fn here(state: &AppState, what: Use) -> Result<(), ToolError> {
+/// How this computer's own stands.
+async fn own(state: &AppState, what: Use) -> Own {
     if what == Use::Role {
         // A team asks every few seconds.
         let why = why_not_here(state).await;
-        return why.map_or(Ok(()), |why| {
-            Err(ToolError::new("chatgpt_unavailable", why))
+        return why.map_or(Own::Yes, |why| {
+            Own::No(ToolError::new("chatgpt_unavailable", why))
         });
     }
     let name = m::this_name(state);
     if !state.chatgpt.is_on() {
-        return Err(off(&name));
+        return Own::No(off(&name));
     }
     let known = || async { cannot(&name, &m::resources::here(state).await, what) };
     let mut why = known().await;
@@ -255,9 +299,12 @@ async fn here(state: &AppState, what: Use) -> Result<(), ToolError> {
         why = known().await;
     }
     match why {
-        // Codex does not say: trying does.
-        Some(("chatgpt_unavailable" | "chatgpt_off", _)) | None => Ok(()),
-        Some((code, why)) => Err(ToolError::new(code, why)),
+        None => Own::Yes,
+        // (It is turned on: what is missing is Codex.)
+        Some((code @ ("chatgpt_unavailable" | "chatgpt_off"), why)) => {
+            Own::Maybe(ToolError::new(code, why))
+        }
+        Some((code, why)) => Own::No(ToolError::new(code, why)),
     }
 }
 
@@ -480,6 +527,36 @@ fn keep(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// Remove the pictures brought here more than a week ago, and those of
+/// computers that are not paired any more: at the start and each day.
+pub async fn sweep(state: &AppState) {
+    let Some(kept) = state.auth.config_dir.as_ref().map(|d| d.join(BROUGHT)) else {
+        return;
+    };
+    let paired = state
+        .machines
+        .store_read(|f| -> Vec<String> { f.peers.iter().map(|p| p.id.clone()).collect() });
+    let swept = tokio::task::spawn_blocking(move || {
+        for e in std::fs::read_dir(&kept).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if m::ids::is_machine_id(&name) && !paired.contains(&name) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        forget_old(&kept);
+    });
+    let _ = swept.await;
+}
+
+/// The computer `machine` is not paired any more: the pictures brought from
+/// it go.
+pub(crate) fn forget(state: &AppState, machine: &str) {
+    let kept = state.auth.config_dir.as_ref();
+    if let Some(kept) = kept.filter(|_| m::ids::is_machine_id(machine)) {
+        let _ = std::fs::remove_dir_all(kept.join(BROUGHT).join(machine));
+    }
+}
+
 /// Remove the pictures brought more than a week ago, and folders they leave
 /// empty.
 fn forget_old(kept: &std::path::Path) {
@@ -511,6 +588,26 @@ pub fn peer_router() -> Router<AppState> {
     )
 }
 
+/// A picture made here for another computer: one audit line, however it
+/// ends — also when that computer stopped waiting for it.
+struct Noted<'a> {
+    state: &'a AppState,
+    machine: String,
+    detail: Value,
+}
+
+impl Drop for Noted<'_> {
+    fn drop(&mut self) {
+        m::audit_detail(
+            self.state,
+            "chatgpt.picture",
+            &self.machine,
+            &m::peer_name(self.state, &self.machine),
+            std::mem::take(&mut self.detail),
+        );
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PictureBody {
@@ -533,8 +630,16 @@ async fn peer_picture(
         let off = off(&m::this_name(&state));
         return Err(ApiError::conflict(off.code, off.message));
     }
-    let shown = body.references.len();
-    let words = crate::server::auth::sha256_hex(&body.prompt);
+    let mut noted = Noted {
+        state: &state,
+        machine,
+        detail: json!({
+            "promptSha256": crate::server::auth::sha256_hex(&body.prompt),
+            "references": body.references.len(),
+            "made": false,
+            "error": "not_waited_for",
+        }),
+    };
     let made = draw::draw(
         &state,
         draw::Ask {
@@ -543,18 +648,9 @@ async fn peer_picture(
         },
     )
     .await;
-    m::audit_detail(
-        &state,
-        "chatgpt.picture",
-        &machine,
-        &m::peer_name(&state, &machine),
-        json!({
-            "promptSha256": words,
-            "references": shown,
-            "made": made.is_ok(),
-            "error": made.as_ref().err().map(|e| e.code.clone()),
-        }),
-    );
+    noted.detail["made"] = json!(made.is_ok());
+    noted.detail["error"] = json!(made.as_ref().err().map(|e| e.code.clone()));
+    drop(noted);
     let picture = made?;
     Ok(Json(json!({
         "mediaType": picture.media_type,

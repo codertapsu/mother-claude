@@ -10,6 +10,7 @@
 //! (for a conversation that starts with the message, a continued fork or a
 //! new session: after its last prompt).
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -21,7 +22,7 @@ use super::Gone;
 use crate::chatgpt::{self, elsewhere};
 use crate::claude::model::{Access, Assistant, Delivery, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
-use crate::claude::uievents;
+use crate::claude::{paths, uievents};
 use crate::machines::grants::Grant;
 use crate::mcp::ToolError;
 use crate::server::context::{ClientContext, Principal};
@@ -1023,10 +1024,10 @@ fn is_called(project: &(String, String), name: &str) -> bool {
     its.to_lowercase() == name || folder_name(path).to_lowercase() == name
 }
 
-/// The calling session's own project on the paired computer `machine`:
+/// This computer's project folder `own` on the paired computer `place`:
 /// where a folder they share puts it, else the only one of its name there.
-async fn own_project_there(state: &AppState, me: &Me, place: &Place) -> Option<String> {
-    let (own, machine) = (me.project.as_deref()?, place.machine()?);
+async fn project_there(state: &AppState, place: &Place, own: &str) -> Option<String> {
+    let machine = place.machine()?;
     let there = projects_at(state, place).await.ok()?;
     let same = |a: &str, b: &str| match machine_is_windows(state, machine) {
         true => a
@@ -1044,6 +1045,22 @@ async fn own_project_there(state: &AppState, me: &Me, place: &Place) -> Option<S
     let mut called = there.iter().filter(|p| is_called(p, &name));
     let (only, more) = (called.next(), called.next());
     only.filter(|_| more.is_none()).map(|(_, p)| p.clone())
+}
+
+/// What `folder` is on the paired computer `place`, which nobody named: this
+/// computer's folder there, else one of that computer's own, when it can be
+/// none of this one's.
+async fn folder_there(state: &AppState, place: &Place, folder: &str) -> Option<String> {
+    let home = crate::claude::user_home_dir();
+    let own = paths::expand_home(Path::new(folder), home.as_deref())?;
+    if let Some(there) = project_there(state, place, &own.to_string_lossy()).await {
+        return Some(there);
+    }
+    let theirs = match machine_is_windows(state, place.machine()?) {
+        true => paths::is_windows_absolute(folder),
+        false => folder.starts_with('/'),
+    };
+    (theirs && !own.is_dir()).then(|| folder.to_string())
 }
 
 fn machine_is_windows(state: &AppState, machine: &str) -> bool {
@@ -1064,12 +1081,28 @@ async fn folder_for(
     a: &StartArgs,
 ) -> Result<Option<String>, ToolError> {
     if let Some(f) = &a.folder {
-        return Ok(Some(f.clone()));
+        if place.is_here() || a.computer.is_some() {
+            return Ok(Some(f.clone()));
+        }
+        let there = folder_there(state, place, f).await;
+        return there.map(Some).ok_or_else(|| {
+            let computer = place.name(state);
+            ToolError::new(
+                "folder_not_there",
+                format!(
+                    "ChatGPT is on {computer}, which does not have {f}. Leave the folder out for \
+                     a conversation about no project, or name the computer and a folder there."
+                ),
+            )
+        });
     }
     let Some(wanted) = a.project.as_deref() else {
         let own = match place {
             Place::Here => me.project.clone(),
-            Place::Peer { .. } => own_project_there(state, me, place).await,
+            Place::Peer { .. } => match me.project.as_deref() {
+                Some(own) => project_there(state, place, own).await,
+                None => None,
+            },
         };
         let without = a.assistant.is_some()
             && match place.machine() {

@@ -857,7 +857,9 @@ async fn an_older_computer_never_runs_chatgpts_role_as_claude() {
         .as_str()
         .unwrap_or_else(|| panic!("{role:#}"));
     assert!(why.contains("ChatGPT is not turned on"), "{why}");
-    assert!(why.contains("No paired computer"), "{why}");
+    // The one that has it, and what it lacks.
+    let update = format!("Update Mother Claude on {}", there.name());
+    assert!(why.contains(&update), "{why}");
     assert!(t.slot().session_id.is_none() && t.slot().remote.is_none());
     assert!(there.audited("machine.role.start").is_empty());
 }

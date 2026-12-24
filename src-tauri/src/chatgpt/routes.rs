@@ -99,6 +99,8 @@ pub struct View {
     pub account: Option<Account>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<PlanUsage>,
+    /// The plan is used up for now.
+    pub used_up: bool,
     /// The plan makes pictures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
@@ -151,6 +153,7 @@ fn view_of(state: &AppState, found: Found, desktop: bool) -> View {
         place: install.map(|i| i.place),
         account: known.account(),
         usage: known.usage(),
+        used_up: known.used_up().is_some(),
         images: known.images(),
         sign_in: known.sign_in().filter(|_| desktop),
         folder: state
