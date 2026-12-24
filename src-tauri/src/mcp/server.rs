@@ -15,7 +15,9 @@
 //!   ChatGPT conversation comes with a credential of its own (`mcg_…`,
 //!   `chatgpt::tools`), and is offered the tools meant for it.
 //! * **Protocol**: JSON-RPC 2.0, single messages and batches, answered as
-//!   `application/json` (no SSE: `GET` is `405`). `initialize` issues an
+//!   `application/json` — but a call that takes longer than [`STREAM_AFTER`]
+//!   as an event stream that is open in time ([`streamed`]); no stream of the
+//!   server's own (`GET` is `405`). `initialize` issues an
 //!   `Mcp-Session-Id`, accepted but never required later (a session that
 //!   outlived an app restart keeps working). Notifications get `202`.
 //!   Unknown methods (the CLI's `server/discover` probe among them) are
@@ -29,6 +31,8 @@
 //! dashboard (time, session, tool, ok — never arguments).
 
 use std::collections::{HashMap, VecDeque};
+use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -40,9 +44,10 @@ use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, MethodRouter};
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -61,6 +66,13 @@ pub const MCP_BODY_MAX: usize = 16 * 1024 * 1024;
 /// (`Tool::limit`; tools have their own, shorter limits inside; this one
 /// only catches a handler that never ends).
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// A call that takes longer than this is answered as an event stream, for a
+/// client that takes one: Claude Code gives a request up that got no answer
+/// at all within 60 s, whatever its tool may take (verified on CLI 2.1.358),
+/// and with it goes what the tool was doing for it.
+pub const STREAM_AFTER: Duration = Duration::from_secs(20);
+/// How often such a stream says that it is alive.
+const STREAM_ALIVE: Duration = Duration::from_secs(15);
 /// Calls kept for the dashboard.
 pub const RECENT_CALLS: usize = 50;
 /// MCP sessions remembered (each `initialize` opens one).
@@ -137,6 +149,8 @@ pub struct McpState {
     sessions_path: Option<PathBuf>,
     /// The turns owned sessions ended, for `session_ask` ([`super::sessions`]).
     turns: super::sessions::Turns,
+    /// [`STREAM_AFTER`] (ms), shorter in a test.
+    stream_after: AtomicU64,
 }
 
 impl std::fmt::Debug for McpState {
@@ -189,6 +203,7 @@ impl McpState {
             sessions: Mutex::new(sessions),
             sessions_path,
             turns: super::sessions::Turns::default(),
+            stream_after: AtomicU64::new(STREAM_AFTER.as_millis() as u64),
         }
     }
 
@@ -246,6 +261,13 @@ impl McpState {
     #[doc(hidden)]
     pub fn replace_registry(&self, registry: Registry) {
         *self.registry.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(registry);
+    }
+
+    /// When a call counts as a long one ([`STREAM_AFTER`]) in a test.
+    #[doc(hidden)]
+    pub fn stream_after_for_test(&self, after: Duration) {
+        self.stream_after
+            .store(after.as_millis() as u64, Ordering::Relaxed);
     }
 
     /// The `mcm_…` credential of this launch. Written only to `mcp.token`
@@ -501,23 +523,56 @@ async fn post_mcp(
         }
     };
     drop(body);
+    let after = Duration::from_millis(state.mcp.stream_after.load(Ordering::Relaxed));
     let mut exchange = Exchange::new(state, ctx, &headers);
-    let reply = match parsed {
-        Body::Single(m) => exchange.handle(m).await,
-        Body::Batch(messages) => {
-            let mut out = Vec::new();
-            for m in messages {
-                if let Some(v) = exchange.handle(m).await {
-                    out.push(v);
+    // (On the heap: what takes long goes on in the answer's body.)
+    let mut answer = Box::pin(async move {
+        let reply = match parsed {
+            Body::Single(m) => exchange.handle(m).await,
+            Body::Batch(messages) => {
+                let mut out = Vec::new();
+                for m in messages {
+                    if let Some(v) = exchange.handle(m).await {
+                        out.push(v);
+                    }
                 }
+                (!out.is_empty()).then_some(Value::Array(out))
             }
-            (!out.is_empty()).then_some(Value::Array(out))
-        }
+        };
+        (reply, exchange.new_client)
+    });
+    let in_time = match takes_stream(&headers) {
+        true => tokio::time::timeout(after, &mut answer).await.ok(),
+        false => Some((&mut answer).await),
     };
-    match reply {
-        Some(v) => json_response(StatusCode::OK, &v, exchange.new_client.as_deref()),
-        None => accepted(),
+    match in_time {
+        Some((Some(v), client)) => json_response(StatusCode::OK, &v, client.as_deref()),
+        Some((None, _)) => accepted(),
+        None => streamed(answer),
     }
+}
+
+/// Whether the client takes an event stream for an answer.
+fn takes_stream(headers: &HeaderMap) -> bool {
+    let all = headers.get_all(header::ACCEPT).iter();
+    all.filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("text/event-stream"))
+}
+
+/// An answer that takes long, as an event stream: open at once, a sign of
+/// life now and then, and what it comes to as its one event. The work ends
+/// with it when the client goes, as it does with a plain answer.
+fn streamed(
+    answer: impl Future<Output = (Option<Value>, Option<String>)> + Send + 'static,
+) -> Response {
+    let events = futures_util::stream::once(answer).filter_map(|(reply, _)| async move {
+        let event = |v: Value| Event::default().event("message").data(v.to_string());
+        reply.map(|v| Ok::<_, Infallible>(event(v)))
+    });
+    let alive = KeepAlive::new().interval(STREAM_ALIVE).text("working");
+    let mut resp = Sse::new(events).keep_alive(alive).into_response();
+    no_store(&mut resp);
+    resp
 }
 
 /// `GET /mcp`: no server-to-client stream here.

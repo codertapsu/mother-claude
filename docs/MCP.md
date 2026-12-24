@@ -19,9 +19,18 @@ helper, the token file), `api.rs` (the dashboard's panel), `session_tool.rs`
   port, 6725 by default), on the **loopback listener only**: the LAN and
   tunnel listeners answer `404`, the bridge ports do not have the route.
 * **JSON-RPC 2.0**, one message or a batch per POST, answered as
-  `application/json`; no SSE (`GET /mcp` is `405`). Notifications and client
-  responses get `202` with an empty body. `DELETE /mcp` ends an MCP session
-  (`204`).
+  `application/json`. Notifications and client responses get `202` with an empty
+  body. `DELETE /mcp` ends an MCP session (`204`); `GET /mcp` is `405`: the
+  server opens no stream of its own.
+* **A call that takes longer than 20 s** is answered as an event stream
+  (`text/event-stream`), for a client whose `Accept` takes one: open at once, a
+  comment every 15 s, and the answer as its one `message` event
+  (`mcp::server::streamed`). Claude Code gives a request up that got no answer at
+  all within 60 s ("The operation timed out."), whatever its tool may take, and
+  what the tool was doing for it ends with it; once an answer has begun it waits
+  for as long as the tool needs (both verified on CLI 2.1.358 with a tool of
+  75 s). A picture, a question to another session and a run on another computer
+  often take longer.
 * Methods: `initialize`, `ping`, `tools/list` (one page; any cursor is
   -32602), `tools/call`; `notifications/cancelled` stops an in-flight call of
   the same client. Anything else is -32601 (Claude Code's `server/discover`
@@ -600,4 +609,4 @@ that started while the app was closed reconnecting by itself (it does not, in
 **Decided in Phase 0**: a hand-rolled handler over axum rather than the
 `rmcp` crate — a few hundred lines, no new dependency, and it reuses the
 `ClientContext`, the guards and the error envelope; tools-only, JSON
-answers, no SSE.
+answers (and, since v0.24.1, a stream for a call that takes long, above).

@@ -13,7 +13,9 @@ mod kept;
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mother_claude_lib::claude::ClaudeHome;
 use mother_claude_lib::mcp::{Registry, ToolCtx, ToolDef, ToolOutput};
@@ -830,6 +832,79 @@ async fn a_call_is_cancelled_by_its_client() {
     let calls = f.st.mcp.recent_calls();
     assert_eq!(calls[0].tool, "wait");
     assert!(!calls[0].ok);
+}
+
+/// Counts the calls that are over, however they ended.
+struct Over(Arc<AtomicUsize>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Claude Code gives a request up that got no answer at all within a minute.
+#[tokio::test]
+async fn a_long_call_is_answered_in_time_as_a_stream() {
+    let f = boot().await;
+    let over = Arc::new(AtomicUsize::new(0));
+    let mut r = Registry::default();
+    let count = over.clone();
+    r.add(def("slow"), move |_c: ToolCtx, a: Value| {
+        let over = Over(count.clone());
+        async move {
+            let _over = over;
+            let ms = a["ms"].as_u64().unwrap();
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(ToolOutput::text("Here\nit is."))
+        }
+    });
+    f.st.mcp.replace_registry(r);
+    f.st.mcp.stream_after_for_test(Duration::from_millis(100));
+    let slow = |ms: u64, accept: &'static str| {
+        let call = json!({ "name": "slow", "arguments": { "ms": ms } });
+        f.post(&rpc(json!(5), "tools/call", call))
+            .header("accept", accept)
+            .send()
+    };
+    let both = "application/json, text/event-stream";
+    let kind = |r: &reqwest::Response| r.headers()["content-type"].to_str().unwrap().to_string();
+    let word = |v: &Value| v["result"]["content"][0]["text"].clone();
+
+    // The answer has begun long before the tool is done, and ends with it.
+    let began = Instant::now();
+    let r = slow(1500, both).await.unwrap();
+    assert!(began.elapsed() < Duration::from_millis(1200));
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(kind(&r), "text/event-stream");
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let said = r.text().await.unwrap();
+    assert!(began.elapsed() >= Duration::from_millis(1500));
+    let events: Vec<&str> = said.split("\n\n").filter(|e| !e.is_empty()).collect();
+    assert_eq!(events.len(), 1, "{said}");
+    let data = events[0].strip_prefix("event: message\ndata: ").unwrap();
+    let v: Value = serde_json::from_str(data).unwrap();
+    assert_eq!((&v["id"], word(&v)), (&json!(5), json!("Here\nit is.")));
+    assert!(f.st.mcp.recent_calls()[0].ok);
+
+    // A quick one is what it was, and so is any for a client that takes no
+    // stream.
+    for (ms, accept) in [(0, both), (400, "application/json")] {
+        let r = slow(ms, accept).await.unwrap();
+        assert_eq!(kind(&r), "application/json");
+        assert_eq!(word(&r.json().await.unwrap()), "Here\nit is.");
+    }
+
+    // Once its client is gone nobody waits for it: it ends.
+    let before = over.load(Ordering::SeqCst);
+    drop(slow(60_000, both).await.unwrap());
+    for _ in 0..100 {
+        if over.load(Ordering::SeqCst) > before {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a call nobody waits for goes on");
 }
 
 /// Spike B on the real CLI (docs/MCP.md "Spike B"): a throwaway server on an
