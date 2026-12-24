@@ -9760,7 +9760,7 @@ async fn a_worker_answers_each_acceptance_criterion_and_done_needs_them_all() {
 /// Wait until session `id` sits quiet between turns (`teams::quiet`).
 async fn until_quiet(f: &Fixture, id: &str) {
     for _ in 0..500 {
-        if mother_claude_lib::orchestration::teams::session_quiet(&f.st, id).await {
+        if mother_claude_lib::orchestration::runner::quiet(&f.st, id).await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

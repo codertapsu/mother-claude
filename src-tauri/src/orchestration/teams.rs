@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::board::{BoardStore, TaskStatus};
 use super::guard::Rule;
 use super::router::ModelChoice;
+use super::runner;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
 use crate::state::AppState;
@@ -353,7 +354,7 @@ pub struct RemoteStatus {
     /// not say (an older Mother Claude).
     pub quiet: Option<bool>,
     /// Since when its session there has given no sign of life in its turn
-    /// ([`silent_since`]), on this computer's clock: that computer says how
+    /// ([`runner::silent_since`]), on this computer's clock: that computer says how
     /// long (`silentMs`, a span: the two clocks may differ). `None`: between
     /// turns, or that computer does not say.
     pub silent_since: Option<i64>,
@@ -1494,7 +1495,7 @@ pub struct RoleView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<i64>,
     /// Since when its session, in a turn, has given no sign of life
-    /// ([`silent_since`]).
+    /// ([`runner::silent_since`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub silent_since: Option<i64>,
 }
@@ -1681,8 +1682,8 @@ pub(crate) async fn liveness(state: &AppState, slot: &RoleSlot) -> (bool, bool) 
             _ => (false, false),
         };
     }
-    match state.control.is_idle(id) {
-        Some(idle) => (true, !idle),
+    match runner::busy(state, id) {
+        Some(busy) => (true, busy),
         None => (false, false),
     }
 }
@@ -1705,47 +1706,10 @@ pub(crate) async fn quiet(state: &AppState, slot: &RoleSlot) -> Option<bool> {
     if slot.foreign {
         return None;
     }
-    Some(session_quiet(state, id).await)
+    Some(runner::quiet(state, id).await)
 }
 
-/// Whether owned session `id` here sits quiet, as [`quiet`] means it. Its
-/// own stream says whether a turn runs or a message waits, and what runs in
-/// the background before its files show it; the pending store what waits
-/// for an answer; the session list only what its files show (background
-/// work, a wakeup or a cron job that resumes it: `background`), as its
-/// status may still say working a moment after a card was answered.
-pub async fn session_quiet(state: &AppState, id: &str) -> bool {
-    if state.control.is_idle(id) != Some(true) {
-        return false;
-    }
-    let stream = crate::claude::owned::live_state(state, id)
-        .is_some_and(|l| crate::claude::control::stream_work(&l).any());
-    let asks = state.pending.list(id).iter().any(|p| p.answerable);
-    if stream || asks || crate::claude::usage_guard::paused_summary(state, id).is_some() {
-        return false;
-    }
-    use crate::claude::model::SessionStatus as S;
-    state
-        .find_session(id)
-        .await
-        .is_some_and(|s| s.live && s.status != S::Background)
-}
-
-/// Since when owned session `id` here has given no sign of life in its
-/// turn: its stream's last work, or the turn's start
-/// ([`crate::claude::control::ControlRegistry::turn_heard_at`]). `None`
-/// between turns, and while something in it waits for an answer or a pause
-/// holds it: those are told on their own.
-pub async fn silent_since(state: &AppState, id: &str) -> Option<i64> {
-    let heard = state.control.turn_heard_at(id)?;
-    let asks = state.pending.list(id).iter().any(|p| p.answerable);
-    if asks || crate::claude::usage_guard::paused_summary(state, id).is_some() {
-        return None;
-    }
-    Some(heard)
-}
-
-/// [`silent_since`] for a role's session: here, or as its computer last
+/// [`runner::silent_since`] for a role's session: here, or as its computer last
 /// said. Never a foreign session's: Mother Claude does not read its turns.
 pub(crate) async fn role_silent_since(state: &AppState, slot: &RoleSlot) -> Option<i64> {
     let id = slot.session_id.as_deref()?;
@@ -1760,7 +1724,7 @@ pub(crate) async fn role_silent_since(state: &AppState, slot: &RoleSlot) -> Opti
     if slot.foreign {
         return None;
     }
-    silent_since(state, id).await
+    runner::silent_since(state, id).await
 }
 
 /// A team's view (its roles' states, the board's counts).
@@ -1810,8 +1774,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         let live_model = slot
             .session_id
             .as_deref()
-            .and_then(|sid| state.control.state(sid))
-            .and_then(|l| l.model);
+            .and_then(|sid| runner::model(state, sid));
         // A role on another computer: where, and what was last heard of it.
         let heard = slot
             .remote
@@ -1850,11 +1813,9 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .as_ref()
                 .filter(|h| h.paused)
                 .map(|_| "paused".to_string()),
-            (None, Some(sid)) => crate::claude::usage_guard::paused_summary(state, sid).map(|p| {
-                match p.state.as_str() {
-                    "pausing" => p.state,
-                    _ => "paused".to_string(),
-                }
+            (None, Some(sid)) => runner::paused(state, sid).map(|p| match p.state.as_str() {
+                "pausing" => p.state,
+                _ => "paused".to_string(),
             }),
             (None, None) => None,
         }

@@ -75,6 +75,7 @@ use super::board::{
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
 use super::router::ModelChoice;
+use super::runner;
 use super::teams::Team;
 use super::templates::RoleDef;
 use super::thread::{self, Message};
@@ -321,14 +322,12 @@ async fn deliver_live(
                 }
             }
         }
-    } else if state.control.controls(sid) {
-        let sent = match carry {
-            Carry::Notice | Carry::Whole => crate::claude::owned::send(state, sid, text, &[]).await,
-            Carry::Message { may_dangerous, .. } => {
-                crate::claude::owned::send_as(state, may_dangerous, sid, text, &[]).await
-            }
+    } else if runner::is_up(state, sid) {
+        let sender = match carry {
+            Carry::Notice | Carry::Whole => None,
+            Carry::Message { may_dangerous, .. } => Some(may_dangerous),
         };
-        return Some(sent.is_ok());
+        return Some(runner::tell(state, sid, text, sender).await);
     }
     None
 }

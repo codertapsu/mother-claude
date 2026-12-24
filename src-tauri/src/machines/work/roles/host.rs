@@ -56,7 +56,7 @@ use crate::mcp::{ToolError, ToolOutput};
 use crate::orchestration::capacity::{self, Admission, StartRequest};
 use crate::orchestration::launcher::{self, RoleLaunch};
 use crate::orchestration::router::ModelChoice;
-use crate::orchestration::templates;
+use crate::orchestration::{runner, templates};
 use crate::server::context::{ClientContext, Principal};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -743,7 +743,7 @@ fn unprompted(state: &AppState, r: &HostedRecord) -> bool {
 fn paused(state: &AppState, r: &HostedRecord) -> bool {
     r.session
         .as_deref()
-        .is_some_and(|s| crate::claude::usage_guard::paused_summary(state, s).is_some())
+        .is_some_and(|s| runner::paused(state, s).is_some())
 }
 
 /// A role's status as the lead reads it.
@@ -816,8 +816,8 @@ pub async fn status(
     // span, not a time: the two clocks may differ.
     let r = h.record();
     if let Some(s) = r.session.as_deref().filter(|_| liveness(state, &r).0) {
-        v["quiet"] = json!(crate::orchestration::teams::session_quiet(state, s).await);
-        if let Some(since) = crate::orchestration::teams::silent_since(state, s).await {
+        v["quiet"] = json!(runner::quiet(state, s).await);
+        if let Some(since) = runner::silent_since(state, s).await {
             v["silentMs"] = json!((crate::claude::registry::now_ms() - since).max(0));
         }
         let running = crate::orchestration::launcher::running_workers(state).await;
@@ -933,7 +933,7 @@ pub async fn wake_with(
     session: &str,
     text: &str,
 ) -> ApiResult<Option<crate::claude::model::MessageReceipt>> {
-    if state.control.controls(session) {
+    if runner::is_up(state, session) {
         return Ok(None);
     }
     let Some(h) = state.machines.work.roles.of_session(session) else {
@@ -1141,7 +1141,7 @@ pub async fn stop_unattended(state: &AppState, now: i64) -> Vec<String> {
         }
         let idle = state.pending.list(&session).is_empty()
             && (!state.machines.work.tasks.sessions_live()
-                || (state.control.is_idle(&session) == Some(true)
+                || (runner::busy(state, &session) == Some(false)
                     && state.activity.between(&session).is_none()));
         if !idle {
             continue;

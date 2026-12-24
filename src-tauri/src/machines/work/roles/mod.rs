@@ -85,6 +85,7 @@ use super::target::FileSpec;
 use crate::machines::code::TaskTip;
 use crate::orchestration::capacity::RunningWorker;
 use crate::orchestration::guard::Rule;
+use crate::orchestration::runner;
 use crate::server::devices::audit::AuditEntry;
 use crate::state::AppState;
 
@@ -1073,8 +1074,8 @@ pub fn liveness(state: &AppState, r: &HostedRecord) -> (bool, bool) {
     if !state.machines.work.tasks.sessions_live() {
         return (r.state == HostState::Running, false);
     }
-    match state.control.is_idle(s) {
-        Some(idle) => (true, !idle),
+    match runner::busy(state, s) {
+        Some(busy) => (true, busy),
         None => (false, false),
     }
 }

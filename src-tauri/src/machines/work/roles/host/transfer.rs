@@ -510,7 +510,7 @@ pub(super) async fn take_code(
 async fn free(state: &AppState, r: &HostedRecord) -> ApiResult<()> {
     let quiet = match r.session.as_deref() {
         Some(s) if state.machines.work.tasks.sessions_live() => {
-            crate::orchestration::teams::session_quiet(state, s).await
+            crate::orchestration::runner::quiet(state, s).await
         }
         _ => true,
     };

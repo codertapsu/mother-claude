@@ -1,0 +1,96 @@
+//! Whatever runs a role's session on this computer (docs/TEAMS.md "Who runs
+//! a role"): Claude Code, as an owned session with a process of its own.
+//!
+//! The rest of the teams asks about a role's session by its id, and never
+//! what runs it: whether it is up and in a turn, whether it sits quiet or
+//! has gone silent, what it runs with, whether it asks before it acts. It
+//! tells it something, and stops it, the same way. What only one of them
+//! has — how it is launched, what a pause of the user's does to it — stays
+//! where that is done. A role on another computer is asked about there, with
+//! these on that computer.
+
+use crate::claude::model::PausedSummary;
+use crate::claude::{control, owned, usage_guard};
+use crate::state::AppState;
+
+/// Whether session `id` is up: it can be told something.
+pub(crate) fn is_up(state: &AppState, id: &str) -> bool {
+    state.control.controls(id)
+}
+
+/// Whether session `id` is in a turn; `None` while it is not up.
+pub(crate) fn busy(state: &AppState, id: &str) -> Option<bool> {
+    state.control.is_idle(id).map(|idle| !idle)
+}
+
+/// How a pause of the user's (or a plan limit's) holds session `id`.
+pub(crate) fn paused(state: &AppState, id: &str) -> Option<PausedSummary> {
+    usage_guard::paused_summary(state, id)
+}
+
+/// Something in session `id` waits for an answer.
+fn asks(state: &AppState, id: &str) -> bool {
+    state.pending.list(id).iter().any(|p| p.answerable)
+}
+
+/// Whether session `id` sits quiet: between turns with nothing in the
+/// background that will resume it, held by no pause and with nothing that
+/// waits for an answer. Its own stream says whether a turn runs or a message
+/// waits, and what runs in the background before its files show it; the
+/// pending store what waits for an answer; the session list only what its
+/// files show (background work, a wakeup or a cron job that resumes it:
+/// `background`), as its status may still say working a moment after a card
+/// was answered.
+pub async fn quiet(state: &AppState, id: &str) -> bool {
+    if busy(state, id) != Some(false) {
+        return false;
+    }
+    let stream = owned::live_state(state, id).is_some_and(|l| control::stream_work(&l).any());
+    if stream || asks(state, id) || paused(state, id).is_some() {
+        return false;
+    }
+    use crate::claude::model::SessionStatus as S;
+    state
+        .find_session(id)
+        .await
+        .is_some_and(|s| s.live && s.status != S::Background)
+}
+
+/// Since when session `id` has given no sign of life in its turn: its last
+/// work, or the turn's start ([`control::ControlRegistry::turn_heard_at`]).
+/// `None` between turns, and while something in it waits for an answer or a
+/// pause holds it: those are told on their own.
+pub async fn silent_since(state: &AppState, id: &str) -> Option<i64> {
+    let heard = state.control.turn_heard_at(id)?;
+    let told = asks(state, id) || paused(state, id).is_some();
+    (!told).then_some(heard)
+}
+
+/// The model session `id` runs with now, while it is up.
+pub(crate) fn model(state: &AppState, id: &str) -> Option<String> {
+    state.control.state(id).and_then(|l| l.model)
+}
+
+/// Whether session `id` runs without permission prompts now.
+pub(crate) async fn unprompted(state: &AppState, id: &str) -> bool {
+    owned::runs_unapproved(state, id).await
+}
+
+/// Tell session `id` something: it takes it now, or behind the turn that
+/// runs. `sender`: the right of whoever wrote it to what nobody approves
+/// (`None`: Mother Claude's own words). Whether it took it.
+pub(crate) async fn tell(state: &AppState, id: &str, text: &str, sender: Option<bool>) -> bool {
+    match sender {
+        None => owned::send(state, id, text, &[]).await.is_ok(),
+        Some(may) => owned::send_as(state, may, id, text, &[]).await.is_ok(),
+    }
+}
+
+/// Stop session `id`, in a turn or not; `why` for whoever is asked
+/// something by it.
+pub(crate) async fn stop(state: &AppState, id: &str, why: &str) {
+    if is_up(state, id) {
+        let _ = owned::kill(state, id).await;
+        crate::pending::withdraw_session(state, id, why).await;
+    }
+}

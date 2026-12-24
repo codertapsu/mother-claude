@@ -45,6 +45,7 @@ use super::board::{
 };
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};
+use super::runner;
 use super::teams::{liveness, RoleSlot, Team, Waiting};
 use super::templates::RoleDef;
 use crate::claude::control::SpawnOptions;
@@ -386,10 +387,7 @@ pub async fn running_workers(state: &AppState) -> Vec<RunningWorker> {
             if slot.remote.is_some() || !liveness(state, &slot).await.0 {
                 continue;
             }
-            let model = state
-                .control
-                .state(&sid)
-                .and_then(|l| l.model)
+            let model = runner::model(state, &sid)
                 .or_else(|| slot.model.as_ref().map(|m| m.model.clone()))
                 .or_else(|| role.model.clone())
                 .unwrap_or_default();
@@ -824,7 +822,6 @@ pub(super) async fn launch(
     );
     opts.account_env = account_env;
     opts.fallback_model = fallback_models(state, &decision.choice);
-    let started_task = assigned.as_ref().map(|c| c.task.id);
     match state.control.spawn(state, opts).await {
         Ok(new_id) => {
             state.teams.bind(&team.id, &role.id, &new_id, false, now);
@@ -844,58 +841,16 @@ pub(super) async fn launch(
                     )));
                 }
             }
-            // Its first message carried what waited for it in the thread.
-            for m in carried.reached() {
-                super::delegation::publish_message(state, &team.id, &m);
-            }
-            if let Some(tid) = started_task {
-                task_started(state, team, role, &new_id, tid);
-            }
-            let worktree_path = role.worktree.then(|| worktree_dir.clone());
-            let choice = decision.choice.clone();
-            let reason = decision.reason.clone();
-            state.teams.update(&team.id, |t| {
-                if let Some(s) = t.roles.get_mut(&role.id) {
-                    s.model = Some(choice);
-                    s.model_reason = Some(reason);
-                    s.account = Some(account);
-                    s.wanted = false;
-                    if worktree_path.is_some() {
-                        s.worktree_path = worktree_path;
-                    }
-                    // A new conversation has today's charter; a resumed one
-                    // was just told what changed, or the whole of it.
-                    s.charter_rev = Some(super::charter::CHARTER_REV);
-                    s.charter_changed = false;
-                    // And the lead heard of the goals.
-                    if let Some(ids) = &goals_told {
-                        s.told_goals(ids, true);
-                    }
-                }
-            });
-            if let Some(change) = assigned {
-                super::delegation::on_change(state, &team.id, change).await;
-            }
-            if let Some(t) = task.filter(|_| fresh) {
-                fresh_started(state, team, t, &new_id).await;
-            }
-            ws::publish_notice(
-                state,
-                NoticeLevel::Info,
-                format!(
-                    "Started the {} role of {} ({}{})",
-                    role.title,
-                    team.label,
-                    decision.choice.model,
-                    decision
-                        .choice
-                        .effort
-                        .as_deref()
-                        .map(|e| format!(" @ {e}"))
-                        .unwrap_or_default()
-                ),
-                Some(&new_id),
-            );
+            let started = Started {
+                session: new_id.clone(),
+                carried,
+                goals_told,
+                assigned,
+                account,
+                worktree: role.worktree.then(|| worktree_dir.clone()),
+                fresh,
+            };
+            begin_work(state, team, role, task, decision, started).await;
             Ok(new_id)
         }
         Err(e) => {
@@ -906,6 +861,88 @@ pub(super) async fn launch(
             Err(StartError::Failed(owned::spawn_error(e).message))
         }
     }
+}
+
+/// A role's session that has just started, and what it started with.
+struct Started<'a> {
+    session: String,
+    /// The thread's messages its first message carried.
+    carried: super::thread::Claim<'a>,
+    goals_told: Option<Vec<u64>>,
+    /// The task claimed for it.
+    assigned: Option<super::board::Change>,
+    account: String,
+    /// Its worktree, for a role that has one.
+    worktree: Option<String>,
+    /// A new session of the role, for a task sent back past its rounds.
+    fresh: bool,
+}
+
+/// What a start leaves behind once the role's session runs: what its first
+/// message carried counts as told, its slot says what it runs with, and the
+/// task it started for is its.
+async fn begin_work(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: Option<&Task>,
+    decision: &router::Decision,
+    started: Started<'_>,
+) {
+    let Started {
+        session,
+        carried,
+        goals_told,
+        assigned,
+        account,
+        worktree,
+        fresh,
+    } = started;
+    // Its first message carried what waited for it in the thread.
+    for m in carried.reached() {
+        super::delegation::publish_message(state, &team.id, &m);
+    }
+    if let Some(change) = &assigned {
+        task_started(state, team, role, &session, change.task.id);
+    }
+    let choice = decision.choice.clone();
+    let reason = decision.reason.clone();
+    state.teams.update(&team.id, |t| {
+        if let Some(slot) = t.roles.get_mut(&role.id) {
+            slot.model = Some(choice);
+            slot.model_reason = Some(reason);
+            slot.account = Some(account);
+            slot.wanted = false;
+            if worktree.is_some() {
+                slot.worktree_path = worktree;
+            }
+            // A new conversation has today's charter; a resumed one was just
+            // told what changed, or the whole of it.
+            slot.charter_rev = Some(super::charter::CHARTER_REV);
+            slot.charter_changed = false;
+            // And the lead heard of the goals.
+            if let Some(ids) = &goals_told {
+                slot.told_goals(ids, true);
+            }
+        }
+    });
+    if let Some(change) = assigned {
+        super::delegation::on_change(state, &team.id, change).await;
+    }
+    if let Some(t) = task.filter(|_| fresh) {
+        fresh_started(state, team, t, &session).await;
+    }
+    let effort = decision.choice.effort.as_deref();
+    let effort = effort.map(|e| format!(" @ {e}")).unwrap_or_default();
+    ws::publish_notice(
+        state,
+        NoticeLevel::Info,
+        format!(
+            "Started the {} role of {} ({}{effort})",
+            role.title, team.label, decision.choice.model
+        ),
+        Some(&session),
+    );
 }
 
 /// The task a role session starts for, claimed for session `id` of `role`
@@ -1023,9 +1060,8 @@ async fn stop_role_now(state: &AppState, team_id: &str, role_id: &str, why: &str
     if slot.remote.is_some() {
         // It runs on another computer: stopped there.
         crate::machines::work::roles::lead::stop(state, &team, role_id, why).await;
-    } else if state.control.controls(&sid) {
-        let _ = owned::kill(state, &sid).await;
-        crate::pending::withdraw_session(state, &sid, why).await;
+    } else {
+        runner::stop(state, &sid, why).await;
     }
     let now = now_ms();
     state.teams.update(team_id, |t| {

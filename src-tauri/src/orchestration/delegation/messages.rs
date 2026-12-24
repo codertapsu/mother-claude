@@ -264,7 +264,7 @@ pub(super) async fn runs_unprompted(state: &AppState, team: &Team, role: &RoleDe
             .teams
             .remote_status(&r.binding)
             .is_some_and(|s| s.unprompted),
-        None => crate::claude::owned::runs_unapproved(state, sid).await,
+        None => runner::unprompted(state, sid).await,
     }
 }
 
@@ -348,7 +348,7 @@ pub(super) async fn reach(
         None => slot
             .session_id
             .as_deref()
-            .is_some_and(|sid| crate::claude::usage_guard::paused_summary(state, sid).is_some()),
+            .is_some_and(|sid| runner::paused(state, sid).is_some()),
     };
     if paused {
         return Err(NotNow::Paused);
