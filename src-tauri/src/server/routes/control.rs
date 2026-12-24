@@ -146,12 +146,12 @@ pub async fn spawn(
     State(state): State<AppState>,
     Body(req): Body<SpawnRequest>,
 ) -> ApiResult<Response> {
-    if req.cwd.trim().is_empty() {
-        return Err(ApiError::unprocessable("invalid_cwd", "`cwd` is required."));
-    }
     if req.assistant == Some(Assistant::ChatGpt) {
         let id = spawn_chatgpt(&state, &ctx, req).await?;
         return Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response());
+    }
+    if req.cwd.trim().is_empty() {
+        return Err(ApiError::unprocessable("invalid_cwd", "`cwd` is required."));
     }
     if owned::is_dangerous_mode(req.permission_mode.as_deref()) {
         require_dangerous(&ctx, "Starting a session without permission prompts")?;
@@ -161,16 +161,22 @@ pub async fn spawn(
 }
 
 /// `POST /api/sessions {assistant: "chatgpt"}`: a ChatGPT conversation, in
-/// a folder the same rules as for Claude's sessions let the caller use.
+/// a folder the same rules as for Claude's sessions let the caller use —
+/// without one, in the folder for conversations about no project
+/// (`chatgpt::home`).
 async fn spawn_chatgpt(
     state: &AppState,
     ctx: &ClientContext,
     req: SpawnRequest,
 ) -> ApiResult<String> {
-    use crate::chatgpt::{routes::gate_access, threads};
+    use crate::chatgpt::{home, routes::gate_access, threads};
     let access = req.access.unwrap_or_default();
     gate_access(ctx, access)?;
-    let cwd = owned::launch_cwd(&state.home, &req.cwd, Caller::of(ctx))?;
+    let none = req.cwd.trim().is_empty() || state.chatgpt.is_folder(&req.cwd);
+    let cwd = match none {
+        true => home::ready(state).await?,
+        false => owned::launch_cwd(&state.home, &req.cwd, Caller::of(ctx))?,
+    };
     let given = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
     let id = threads::start(
         state,

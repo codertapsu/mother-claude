@@ -216,7 +216,9 @@ fn detail(c: &Card) -> String {
         Action::Ask => format!("“{from}” asks, and waits for the answer: {said}"),
         Action::Start => format!(
             "“{from}” starts it in {} with: {said}",
-            c.folder.as_deref().unwrap_or_default()
+            c.folder
+                .as_deref()
+                .unwrap_or("its folder for conversations about no project")
         ),
     };
     match c.leaves() {

@@ -24,6 +24,7 @@ pub mod bring;
 pub mod draw;
 pub mod elsewhere;
 pub mod events;
+pub mod home;
 pub mod images;
 pub mod install;
 pub mod models;
@@ -86,6 +87,9 @@ pub struct ChatGpt {
     source: Mutex<Source>,
     enabled: AtomicBool,
     path: Option<PathBuf>,
+    /// Where a conversation without a project works, when the desktop chose
+    /// one ([`home`]).
+    folder: Mutex<Option<PathBuf>>,
     /// What was found, and when.
     found: Mutex<Option<(i64, Found)>>,
     /// One look at a time.
@@ -121,9 +125,16 @@ impl ChatGpt {
             .and_then(|v| v.get("enabled"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let folder = kept
+            .as_ref()
+            .and_then(|v| v.get("folder"))
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
         Self {
             enabled: AtomicBool::new(enabled),
             path,
+            folder: Mutex::new(folder),
             threads: threads::Threads::load(kept.as_ref().and_then(|v| v.get("conversations"))),
             ..Self::default()
         }
@@ -212,6 +223,7 @@ impl ChatGpt {
                 p,
                 &json!({
                     "enabled": self.enabled.load(Ordering::SeqCst),
+                    "folder": *lock(&self.folder),
                     "conversations": self.threads.kept(),
                 }),
             ),

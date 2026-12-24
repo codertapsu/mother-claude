@@ -1055,23 +1055,31 @@ fn machine_is_windows(state: &AppState, machine: &str) -> bool {
 
 /// The folder a start runs in: `folder` as given, else the project by name
 /// (the computer's project list), else the calling session's own project,
-/// there or here.
+/// there or here. `None`: a ChatGPT conversation about none of that
+/// computer's projects, in the folder it has for those (`chatgpt::home`).
 async fn folder_for(
     state: &AppState,
     me: &Me,
     place: &Place,
-    folder: Option<&str>,
-    project: Option<&str>,
-) -> Result<String, ToolError> {
-    if let Some(f) = folder {
-        return Ok(f.to_string());
+    a: &StartArgs,
+) -> Result<Option<String>, ToolError> {
+    if let Some(f) = &a.folder {
+        return Ok(Some(f.clone()));
     }
-    let Some(wanted) = project else {
+    let Some(wanted) = a.project.as_deref() else {
         let own = match place {
             Place::Here => me.project.clone(),
             Place::Peer { .. } => own_project_there(state, me, place).await,
         };
-        return own.ok_or_else(|| {
+        let without = a.assistant.is_some()
+            && match place.machine() {
+                Some(m) => elsewhere::shares(state, m),
+                None => state.chatgpt.folder().is_some(),
+            };
+        if own.is_none() && without {
+            return Ok(None);
+        }
+        return own.map(Some).ok_or_else(|| {
             ToolError::invalid(
                 "Name the folder (an absolute path on that computer) or the project.",
             )
@@ -1080,7 +1088,7 @@ async fn folder_for(
     let known = projects_at(state, place).await?;
     let w = wanted.trim().to_lowercase();
     if let Some((_, path)) = known.iter().find(|p| is_called(p, &w)) {
-        return Ok(path.clone());
+        return Ok(Some(path.clone()));
     }
     let names: Vec<&str> = known.iter().take(20).map(|(n, _)| n.as_str()).collect();
     Err(ToolError::new(
@@ -1107,10 +1115,11 @@ async fn folder_for(
 }
 
 /// Starts a session here in `folder`, which the rules for somebody not at
-/// the desktop let it use.
+/// the desktop let it use; without one, a ChatGPT conversation about no
+/// project.
 async fn start_here(
     state: &AppState,
-    folder: &str,
+    folder: Option<&str>,
     text: String,
     a: &StartArgs,
 ) -> Result<String, ToolError> {
@@ -1121,7 +1130,11 @@ async fn start_here(
     let started = match a.assistant {
         Some(Assistant::ChatGpt) => {
             let start = chatgpt::threads::Start {
-                cwd: owned::launch_cwd(&state.home, folder, caller).map_err(api_err)?,
+                cwd: match folder {
+                    Some(f) => owned::launch_cwd(&state.home, f, caller),
+                    None => chatgpt::home::ready(state).await,
+                }
+                .map_err(api_err)?,
                 prompt: text,
                 model: a
                     .model
@@ -1136,7 +1149,7 @@ async fn start_here(
         }
         None => {
             let spawn = SpawnRequest {
-                cwd: folder.to_string(),
+                cwd: folder.unwrap_or_default().to_string(),
                 prompt: Some(text),
                 model: a.model.clone(),
                 ..Default::default()
@@ -1167,10 +1180,13 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             return Err(me.hears(ToolError::new("not_allowed", why)));
         }
     }
-    let folder = folder_for(state, me, &place, a.folder.as_deref(), a.project.as_deref()).await;
+    let folder = folder_for(state, me, &place, &a).await;
     let folder = folder.map_err(|e| me.hears(e))?;
     let computer = place.name(state);
-    let project_name = crate::machines::setup::folders::name_of(&folder);
+    let project_name = match &folder {
+        Some(f) => folder_name(f),
+        None => chatgpt::home::NAME.to_string(),
+    };
     let allowed = approve::approve(
         state,
         Card {
@@ -1180,7 +1196,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             to: a.assistant,
             computer: computer.clone(),
             machine: place.machine().map(str::to_string),
-            folder: Some(folder.clone()),
+            folder: folder.clone(),
             project_name: Some(project_name.clone()),
             message: Some(&a.prompt),
             last: None,
@@ -1193,15 +1209,20 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
     // ChatGPT hears of a folder only what it said itself: also when the
     // start is refused there.
     let told = me.hears_names() || a.folder.is_some();
-    let words = |e: ToolError| match told {
-        true => e,
-        false => ToolError::new(e.code, e.message.replace(&folder, &project_name)),
+    let words = |e: ToolError| match folder.as_ref().filter(|_| !told) {
+        None => e,
+        Some(f) => ToolError::new(e.code, e.message.replace(f, &project_name)),
     };
     let text = format::message(me, Kind::Start, &a.prompt);
     let id = match &place {
-        Place::Here => start_here(state, &folder, text, &a).await.map_err(words)?,
+        Place::Here => start_here(state, folder.as_deref(), text, &a)
+            .await
+            .map_err(words)?,
         Place::Peer { id: machine, .. } => {
-            let mut body = json!({ "cwd": folder, "prompt": text });
+            let mut body = json!({ "prompt": text });
+            if let Some(f) = &folder {
+                body["cwd"] = json!(f);
+            }
             if let Some(m) = &a.model {
                 body["model"] = json!(m);
             }
@@ -1245,7 +1266,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         "assistant": a.assistant,
         "computer": computer,
         "project": project_name,
-        "folder": told.then_some(&folder),
+        "folder": folder.as_ref().filter(|_| told),
         "approvedBy": allowed.by,
     }));
     if a.wait {

@@ -224,6 +224,74 @@ async fn the_choice_is_kept() {
     assert!(again.is_on());
 }
 
+/// A conversation about no project has a folder of its own: the desktop
+/// chooses it, never inside a configuration or our data, and it is made for
+/// the first one.
+#[tokio::test]
+async fn a_conversation_without_a_project_has_a_folder() {
+    let dir = kept::tempdir().unwrap().keep();
+    let mut auth = Auth::ephemeral();
+    auth.config_dir = Some(dir.join("data"));
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let t = Test::with(json!({}), auth).await;
+    chatgpt::set_enabled(&t.st, true).await.unwrap();
+    let start = json!({ "assistant": "chatgpt", "prompt": "hi" });
+    // No test ever works in the person's home.
+    let (code, v) = t.api(Method::POST, "/sessions", start.clone()).await;
+    assert_eq!(
+        (code.as_u16(), &v["error"]["code"]),
+        (422, &json!("invalid_folder"))
+    );
+
+    let choose = |folder: String| {
+        let t = &t;
+        async move {
+            t.api(Method::PUT, "/chatgpt", json!({ "folder": folder }))
+                .await
+        }
+    };
+    let file = dir.join("notes.txt");
+    std::fs::write(&file, "").unwrap();
+    let base = t.st.home.base().to_path_buf();
+    for bad in [
+        "talks".to_string(),
+        "/".to_string(),
+        file.display().to_string(),
+        base.join("talks").display().to_string(),
+        dir.join("data").display().to_string(),
+        dir.join("data/talks").display().to_string(),
+    ] {
+        let (code, v) = choose(bad.clone()).await;
+        assert_eq!(code.as_u16(), 422, "{bad}: {v}");
+        assert_eq!(v["error"]["field"], "folder");
+    }
+    let talks = dir.join("My talks");
+    let (code, v) = choose(format!("{}/", talks.display())).await;
+    assert_eq!((code, &v["folder"]), (StatusCode::OK, &json!(talks)));
+    assert_eq!(v["enabled"], true, "nothing else changed");
+    assert!(!talks.exists());
+    let (code, v) = t.api(Method::POST, "/sessions", start).await;
+    assert_eq!(code, StatusCode::CREATED, "{v}");
+    assert!(talks.is_dir());
+    let id = v["id"].as_str().unwrap();
+    let (_, s) = t
+        .api(Method::GET, &format!("/sessions/{id}"), json!({}))
+        .await;
+    assert_eq!(s["cwd"], json!(talks), "{s:#}");
+    // Kept, and the desktop's alone to change.
+    let again = chatgpt::ChatGpt::load(Some(&dir.join("data")));
+    assert_eq!(again.folder(), Some(talks));
+    let r = t
+        .http
+        .put(format!("{}/api/chatgpt", t.base))
+        .bearer_auth(&t.st.auth.script_token)
+        .json(&json!({ "folder": "" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn it_uses_the_plan_and_never_a_key() {
     for (key, value) in [

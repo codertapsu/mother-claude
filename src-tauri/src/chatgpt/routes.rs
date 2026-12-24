@@ -4,7 +4,7 @@
 //! | Route | Who | Does |
 //! |---|---|---|
 //! | `GET /api/chatgpt` | Authed | [`View`]; read again in the background when what is known is old (never while it is off) |
-//! | `PUT /api/chatgpt` `{enabled}` | DesktopOnly | *Use ChatGPT in Mother Claude* |
+//! | `PUT /api/chatgpt` `{enabled?, folder?}` | DesktopOnly | *Use ChatGPT in Mother Claude*; where conversations without a project work ([`home`]; empty: `~/Mother Claude`) |
 //! | `POST /api/chatgpt/refresh` | Authed | look for Codex and read the account now |
 //! | `POST /api/chatgpt/sign-in` | DesktopOnly | start signing in, and open the page |
 //! | `POST /api/chatgpt/sign-in/open` `{browser}` | DesktopOnly | open it again, in that browser |
@@ -27,7 +27,7 @@ use serde_json::json;
 use super::account::{self, Account, SignInError, SignInView};
 use super::install::{Found, Place, MIN_VERSION};
 use super::rpc::RpcError;
-use super::{bring, models, threads};
+use super::{bring, home, models, threads};
 use crate::claude::browser::Browser;
 use crate::claude::model::{Access, PlanUsage};
 use crate::claude::owned::Caller;
@@ -40,7 +40,7 @@ use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/chatgpt", get(get_status).put(put_enabled))
+        .route("/chatgpt", get(get_status).put(put_settings))
         .route("/chatgpt/refresh", post(post_refresh))
         .route(
             "/chatgpt/sign-in",
@@ -105,6 +105,9 @@ pub struct View {
     /// The desktop only: the link opens the account.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInView>,
+    /// Where a conversation without a project works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Being read now.
     pub refreshing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -150,6 +153,10 @@ fn view_of(state: &AppState, found: Found, desktop: bool) -> View {
         usage: known.usage(),
         images: known.images(),
         sign_in: known.sign_in().filter(|_| desktop),
+        folder: state
+            .chatgpt
+            .folder()
+            .map(|f| f.to_string_lossy().into_owned()),
         refreshing: known.is_reading(),
         error: found.problem().or_else(|| known.error()),
     }
@@ -163,8 +170,9 @@ pub async fn get_status(Authed(ctx): Authed, State(state): State<AppState>) -> J
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EnabledBody {
-    pub enabled: bool,
+pub struct SettingsBody {
+    pub enabled: Option<bool>,
+    pub folder: Option<String>,
 }
 
 fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail: serde_json::Value) {
@@ -175,26 +183,33 @@ fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail: serde_json
 }
 
 /// `PUT /api/chatgpt`.
-pub async fn put_enabled(
+pub async fn put_settings(
     DesktopOnly(ctx): DesktopOnly,
     State(state): State<AppState>,
-    Body(body): Body<EnabledBody>,
+    Body(body): Body<SettingsBody>,
 ) -> ApiResult<Json<View>> {
-    if body.enabled {
-        if let Some(why) = state.chatgpt.found(true).await.problem() {
-            return Err(ApiError::conflict("chatgpt_unavailable", why));
-        }
+    if let Some(folder) = &body.folder {
+        home::choose(&state, folder)?;
+        super::publish(&state, "status");
+        audit(&state, &ctx, "chatgpt.folder", json!({ "folder": folder }));
     }
-    super::set_enabled(&state, body.enabled)
-        .await
-        .map_err(|e| ApiError::internal(format!("Could not save the setting: {e}")))?;
-    audit(
-        &state,
-        &ctx,
-        "chatgpt.enabled",
-        json!({ "enabled": body.enabled }),
-    );
-    account::refresh_if_old(&state);
+    if let Some(enabled) = body.enabled {
+        if enabled {
+            if let Some(why) = state.chatgpt.found(true).await.problem() {
+                return Err(ApiError::conflict("chatgpt_unavailable", why));
+            }
+        }
+        super::set_enabled(&state, enabled)
+            .await
+            .map_err(|e| ApiError::internal(format!("Could not save the setting: {e}")))?;
+        audit(
+            &state,
+            &ctx,
+            "chatgpt.enabled",
+            json!({ "enabled": enabled }),
+        );
+        account::refresh_if_old(&state);
+    }
     Ok(Json(view(&state, ctx.is_desktop()).await))
 }
 

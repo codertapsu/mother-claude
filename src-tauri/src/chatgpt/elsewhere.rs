@@ -120,6 +120,15 @@ fn not_allowed(state: &AppState, peer: &PeerRecord, what: Use) -> Option<String>
     })
 }
 
+/// Whether `machine` shares its ChatGPT: with a folder for conversations
+/// about no project ([`super::home`]).
+pub fn shares(state: &AppState, machine: &str) -> bool {
+    state.machines.store_read(|f| {
+        f.peer(machine)
+            .is_some_and(|p| p.capabilities.iter().any(|c| c == SHARED))
+    })
+}
+
 /// Whether a paired computer's ChatGPT can be used, by what it said last:
 /// for the list of tools, which waits for nobody.
 pub fn any(state: &AppState, what: Use) -> bool {

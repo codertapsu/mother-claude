@@ -573,7 +573,9 @@ pub(crate) fn register(r: &mut Registry) {
              pictures or a second opinion; it can change files in that folder only. Name the \
              folder (an absolute path on that computer) or the project (its folder's \
              name; session_list with projects: true lists them); without either it starts in \
-             this session's own project. The folder must be one Claude Code was used in there. \
+             this session's own project, or for ChatGPT, where that computer does not have it, in \
+             a folder for conversations about none. The folder must be one Claude Code was used \
+             in there. \
              Where this computer has no ChatGPT, a conversation with it starts on another of the \
              user's computers that has one. wait: true waits for its first turn to end and returns its \
              answer (up to timeout_s). Asks the user's approval in Mother Claude unless a \

@@ -33,6 +33,11 @@ async fn two(plays: Value, grants: &[&str]) -> Two {
     let lookup = MemoryLookup::new();
     let (without, with) = (machine(&lookup).await, machine(&lookup).await);
     let codex = chatgpt_on(&with, plays).await;
+    let folder = with.dir.join("Mother Claude");
+    let (s, v) = with
+        .call("PUT", "/chatgpt", Some(json!({ "folder": folder })))
+        .await;
+    assert_eq!((s, &v["folder"]), (StatusCode::OK, &json!(folder)), "{v}");
     pair(&without, &with, grants).await;
     // What the other one has is known.
     without
@@ -256,6 +261,32 @@ async fn a_conversation_starts_where_chatgpt_is() {
     let id = v["session"].as_str().unwrap();
     let kept = t.with.get(&format!("/sessions/{id}")).await;
     assert_eq!(kept["cwd"], json!(there), "{kept:#}");
+
+    // From a project that computer does not have: in its folder for those.
+    let elsewhere = t.with.dir.join("Mother Claude");
+    assert!(!elsewhere.exists(), "none is made before it is needed");
+    let other = t.without.session(&t.without.folder("shop")).await;
+    let ask = json!({ "assistant": "chatgpt", "prompt": "[say Hello.]", "wait": true });
+    let mut call = t.calls(&other, "session_start", ask);
+    let card = t.without.card_for(&mut call).await;
+    assert_eq!(
+        card["title"],
+        format!("Start a ChatGPT conversation in Mother Claude on {on}")
+    );
+    assert!(card["input"].get("folder").is_none(), "{card}");
+    t.without
+        .answer(&card, json!({ "decision": "allow" }))
+        .await;
+    let v = call.await.unwrap().unwrap();
+    assert_eq!(
+        (&v["project"], &v["answer"]),
+        (&json!("Mother Claude"), &json!("Hello.")),
+        "{v}"
+    );
+    let id = v["session"].as_str().unwrap();
+    let kept = t.with.get(&format!("/sessions/{id}")).await;
+    assert_eq!(kept["cwd"], json!(elsewhere), "{kept:#}");
+    assert!(elsewhere.is_dir(), "made for the first one");
 
     // Here, when the user says here: there is none, and it says so.
     let here = json!({ "assistant": "chatgpt", "prompt": "x", "computer": "here" });
