@@ -230,4 +230,18 @@ anywhere.
    within the same turn.
 5. Holds, with an ordinary repository that has nothing checked out: no special kind is needed.
 
+**M1** (2026-12-24). As written. What a paired computer said it has is forgotten with its
+permission or its pairing.
+
+**M2** (2026-12-24). As written, with one capability for all of it (change 1).
+
+**M3** (2026-12-24). As written, but for how a role hears of a changed charter (change 2). Tests
+drive a fake Codex through a whole team here and between two computers; the real one is for M6.
+
 ## Changes to this plan
+
+1. **One capability, `chatgptShared`**, instead of `chatgptPictures` (M2). It says that a computer
+   draws for the others and has a folder for conversations about no project: both come with the same
+   version, and nothing needs one without the other.
+2. **A changed charter goes to a ChatGPT role as a message** (M3), since Codex keeps the
+   instructions a conversation began with (M0, 2). Claude's roles learn of a change that way too.

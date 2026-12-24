@@ -1282,7 +1282,7 @@ const TOPICS: HelpTopicSource[] = [
           'Để không bị hỏi nữa, chọn **Cho phép và ghi nhớ…** trên thẻ, hoặc bật **Cả giữa Claude và ChatGPT** trong **Cài đặt › Các phiên làm việc cùng nhau**.',
           'ChatGPT hỏi trước khi xem bạn có những phiên nào. Nó nhận được tên và dự án của các phiên, không bao giờ nhận thư mục.',
           'Hình ảnh tạo cho một phiên Claude được lưu vào thư mục của phiên đó, trong `pictures` trừ khi bạn nói chỗ khác. Không bao giờ ghi đè lên tệp có sẵn.',
-          'ChatGPT không chạy lệnh trên các máy tính khác và không tham gia các nhóm của bạn.',
+          'ChatGPT không chạy lệnh trên các máy tính khác. Nó có thể chạy một vai trò trong một nhóm của bạn.',
         ],
         links: [{ label: 'Các phiên làm việc cùng nhau thế nào', path: '/help/sessions-together' }],
       },

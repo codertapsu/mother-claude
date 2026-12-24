@@ -544,6 +544,73 @@ config directory — and what it held goes on as for any new session: its
 task packet, or what waits for it in the thread. A session that takes a
 role must run under the role's account (`409 other_account`).
 
+## Who runs a role
+
+Claude runs a role unless its template, or whoever starts the team, says
+ChatGPT does (`RoleDef.assistant: "chatgpt"`; a start's `overrides.<role>.
+assistant`: `chatgpt` or `claude`). It suits a role that writes, draws or gives
+a second look. How ChatGPT runs beside Claude: [CHATGPT.md](CHATGPT.md).
+
+**What it is.** A conversation of the user's own ChatGPT in the role's folder,
+named like the role's session. Everything a role does is the same: tasks from the
+board, results, reviews, the thread, a stop and a start in the same
+conversation. What it is not:
+
+| | Claude's role | ChatGPT's role |
+|---|---|---|
+| Lead | yes | never |
+| Commands | all, by its permission mode | they read; one that needs more is a card |
+| Files | by its permission mode, inside its paths | its own without a card, the rest refused |
+| Commits, builds | yes | no: the lead commits what it left |
+| Worktree of its own | yes | no (on another computer it has one there) |
+| Model | the router's or its own | ChatGPT's or its own |
+| Limits | its account's plan, memory, budgets | the ChatGPT plan |
+
+**Its files.** It runs in Codex's read-only sandbox (`Access::Read`), so every
+change it wants to make is asked for, and Mother Claude's guard answers before
+anybody is (`guard::chatgpt_asks`, [The guard](#the-guard)): files of its own
+paths inside its folder are changed without a card; one outside them refuses the
+whole change, and it reads why together with the refusal; a file outside its
+folder, one that is dangerous to change, and every command are a card of the
+user's. An ask for a whole folder to write in is refused to a role that has
+paths, since nobody would see what it changes there. `image_save` puts a picture
+it made into its folder by the same rule. While the user pauses what is allowed
+without asking, all of it is a card.
+
+**What it is told.** Its charter, as the instructions its conversation begins
+with, after the user's own instructions for ChatGPT. Codex takes no other
+instructions for a conversation later, so a changed charter goes in as a message.
+Its tools are the worker's (`mcp::WORKER_TOOLS`): `task_*`, `team_send`,
+`team_status`, `team_roles`, `team_playbook`; besides them `session_*`,
+`browser_*` and `image_save`.
+
+**Where it runs.** On the computer that has ChatGPT: this one when its own is
+ready, else the paired computer whose ChatGPT is ready with the most of its plan
+left, which takes that computer's **Run** and **Drive** permissions
+(`launcher::chatgpt::place`, [A role on another computer](#a-role-on-another-computer)).
+There it works on a copy of the project at the team's code, and what it changed
+comes back as its task's branch. A role stays on the computer its conversation is
+on; a template or a start may name one. A computer whose Mother Claude does not
+list `teamChatGpt` is never asked: it would start Claude Code instead.
+
+**What it waits for.** A place, as any worker. Not Claude's 5-hour window, the
+memory left or a budget in dollars, which say nothing about it. While ChatGPT is
+off, signed out or its plan is used up it waits with that reason and never
+becomes Claude's. One whose plan runs out in the middle of a task is left alone
+(not asked for its result, not a stall) and told to go on once there is room.
+
+**Pausing.** A paused team tells it to stop between two steps, as it tells a
+session started elsewhere; *now* interrupts its turn.
+
+**What it costs.** Its tasks are recorded as *on the ChatGPT plan* and have no
+price: neither the reports' dollars nor what the router learns count them.
+
+**What leaves for OpenAI.** Everything it reads: its tasks, what other roles
+write to it, the project's files. The start sheet says so and names whose plan it
+uses; starting the team is the consent, so nothing inside the team asks again.
+Its conversation's access is the team's while it is a role: `POST
+/api/sessions/{id}/access` answers `409 role_session`.
+
 ## A team on a new project
 
 `POST /api/teams/projects {parent, name}` — the desktop only — makes a
@@ -2741,7 +2808,8 @@ desktop; the team page counts them.
 * **Paths** are judged by their own form, on either machine: a Windows path
   (`C:\…`, `C:/…`, `\\server\share\…`, `\\?\…`) without regard to case or
   separator, a Mac's exactly; on this machine's own paths the
-  symlink-resolved form must pass too.
+  symlink-resolved form must pass too (a link to something not there yet
+  counts as where it leads).
 * **Shell commands**: redirections (`>`, `>>`, `&>`, `2>`), `tee`, `cp`/`mv`/
   `install`/`rsync` destinations, `rm`, `rmdir`, `touch`, `mkdir`,
   `truncate`, `chmod`/`chown`, `ln`, `sed -i`, `perl -i`, `dd of=`,
@@ -2760,7 +2828,9 @@ before every matching call **in every permission mode** — `can_use_tool`
 alone is never asked for an edit in `acceptEdits` (verified) — and
 `can_use_tool` checks again (a denial there raises no card). A **foreign**
 role session goes through the plugin's `PreToolUse` decide hook, its working
-folder taken from the live roster, never from the hook body. An owned
+folder taken from the live roster, never from the hook body. A role **ChatGPT
+runs** asks for every change, and the guard answers first ([Who runs a
+role](#who-runs-a-role)). An owned
 session's callback also lets the git commands its task's packet opened with
 run without a card (*Where a task's code comes from*).
 

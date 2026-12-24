@@ -219,8 +219,9 @@ with the conversation, when ChatGPT is turned off, and with Mother Claude.
 | ChatGPT has | It does not have |
 |---|---|
 | `session_list`, `session_read`, `session_send`, `session_ask`, `session_start` | `machine_*` (the person's other computers) |
-| `browser_*`: the person's browser, through the extension | `task_*`, `team_*` |
-| `mc_ping`, `mc_session` | `image_create`: it draws itself |
+| `browser_*`: the person's browser, through the extension | `task_*`, `team_*`, but a worker's ones while it is a role of a team |
+| `image_save`: a picture it made, as a file | `image_create`: it draws itself |
+| `mc_ping`, `mc_session` | |
 
 What the tools are for is said in the conversation's instructions, after the
 person's own (`developer_instructions` in Codex's settings stay).
@@ -255,6 +256,18 @@ bytes. A role of a team saves only where its role may write. The tool is listed
 only while ChatGPT is turned on here or can be used on another computer ("From
 your other computers"). Codex keeps the picture in its own folder too.
 A picture nobody waits for any more is stopped.
+
+**Its own pictures as files** (`image_save {name?, folder?, which?, replace?}`,
+`mcp/sessions/picture.rs`). A picture ChatGPT makes is in its conversation and in
+Codex's folder; this puts it into the conversation's folder, for the project or
+for another session: the newest unless `which` says another, never over a file
+unless `replace` does. It is a change of a file like any other: a conversation
+that works in its folder saves without asking, one that only reads there asks on
+a card, and a team's guard answers for a role.
+
+**In a team** ([TEAMS.md](TEAMS.md#who-runs-a-role)) ChatGPT can run any role but
+the lead: its conversation changes only its role's own files, and has a worker's
+tools on the team's board.
 
 **The browser** ([BROWSER.md](BROWSER.md)) is one for both: the same site modes,
 approvals and Stop, a tab group of the conversation's own (*ChatGPT · its name*),

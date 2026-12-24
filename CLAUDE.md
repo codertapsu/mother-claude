@@ -1166,8 +1166,9 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   (`mcg_…`, memory only, never in a log, frame, error, answer, audit line or
   file), which opens `/mcp` alone, as that conversation, and only on a
   connection our Codex holds. It is offered the tools meant for it
-  (`tools::offers`: `session_*`, `browser_*`, `mc_*`), never `machine_*`,
-  `team_*`/`task_*` or `image_create`.
+  (`tools::offers`: `session_*`, `browser_*`, `mc_*`, `image_save`), never
+  `machine_*` or `image_create`, and `team_*`/`task_*` only while it is a role
+  of a team, a worker's (`tools::offers_role`).
 - **The caller** is `X-MC-Pid` (the headers helper's `$PPID`, the CLI) mapped
   through the pidfiles, and only when that process holds the connection
   (the hooks' binding check, `verify_process`: a session's own Bash can
@@ -1261,6 +1262,26 @@ Invariants:
   conversation kept nowhere, read-only, without the person's servers, plugins
   and apps; saved into the session's own folder, never over a file, and only
   where a team's role may write). Both only while ChatGPT is on.
+- **It runs roles of a team** (`RoleDef.assistant`, docs/TEAMS.md "Who runs a
+  role"; `launcher/chatgpt.rs`), never the lead: a conversation in the role's
+  folder, `Access::Read` for as long as it is one (`409 role_session`), so that
+  each change it makes is asked and `guard::chatgpt_asks` answers before anybody
+  is — its own files without a card, others refused with the reason (told before
+  the refusal: Codex's no has no room for one), what is dangerous or outside its
+  folder, every command, and everything while permissions are paused, a card.
+  Never a place to write in for a role with paths. It has a worker's team tools
+  (`mcp::WORKER_TOOLS`) and never `machine_*` or a lead's. Its conversation is
+  opened first, the task claimed for it, then its first message goes in; a
+  changed charter is a message (Codex keeps the instructions a conversation
+  began with). `orchestration::runner` is the seam: the rest of the teams never
+  asks what runs a role. Nobody named a computer: this one's ChatGPT, else a
+  paired computer's (`run` and `control`, the capability `teamChatGpt`, listed
+  and never assumed: an older one would start Claude Code), where the role then
+  stays (`RoleSlot.remote`). It waits for ChatGPT's plan and never becomes
+  Claude's; Claude's plan, memory and dollar budgets say nothing about it, and
+  its work has no price (`TaskOutcome.assistant`).
+- **`image_save`** puts a picture its conversation made into its folder, a change
+  of a file as any other; Claude's sessions are not offered it.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
   `full` needs the dangerous right and shows as `bypassPermissions`, so every
   gate for a session without prompts holds. A turn keeps the access it began

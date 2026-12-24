@@ -1142,6 +1142,25 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         tips: ['Thêm `.claude/worktrees/` vào `.gitignore` của bạn.'],
       },
       {
+        heading: 'ChatGPT trong một nhóm',
+        intro:
+          'Claude chạy mọi vai trò, trừ khi bạn chọn khác. ChatGPT có thể chạy bất kỳ vai trò nào trừ trưởng nhóm: hợp với các vai trò viết, vẽ hoặc cho ý kiến thứ hai.',
+        steps: [
+          'Trong **Bắt đầu một nhóm**, đặt **Người chạy** của một vai trò là **ChatGPT**. Để giữ lựa chọn đó, hãy đặt trong mẫu (chọn vai trò, rồi **Người chạy**).',
+          'Đọc dòng nêu tên các vai trò do ChatGPT chạy và gói ChatGPT được dùng. Những gì chúng đọc sẽ được gửi đến OpenAI: tác vụ của chúng, những gì các vai trò khác viết cho chúng và các tệp của dự án.',
+          'Nhấn **Bắt đầu nhóm**.',
+        ],
+        points: [
+          'Vai trò này nhận tác vụ từ cùng một bảng, nộp kết quả, đánh giá và viết cho các vai trò khác như mọi vai trò. Ô của nó ghi **ChatGPT**, và bạn có thể mở cuộc trò chuyện của nó để viết cho nó.',
+          'Nó chỉ sửa các tệp của chính vai trò đó, không hỏi bạn. Mọi thay đổi khác bị từ chối và nó được cho biết lý do. Một lệnh cần nhiều hơn quyền đọc sẽ là một thẻ chờ bạn duyệt.',
+          'Nó không build và không commit gì: trưởng nhóm commit những gì nó để lại.',
+          'Nó chạy trên máy có ChatGPT. Nếu đó là máy khác, nó làm việc ở đó trên một bản sao của dự án (dự án phải nằm trong git và có trên cả hai máy), và kết quả trở về dưới dạng một nhánh. Máy đó cần cấp cho máy này quyền **Chạy** và **Điều khiển**.',
+          'Khi gói đã dùng hết, hoặc ChatGPT bị tắt hay chưa đăng nhập, vai trò sẽ chờ và ô của nó cho biết lý do. Nó tự làm tiếp khi có thể, và Claude không bao giờ làm thay.',
+          'Các tác vụ của nó được tính vào gói ChatGPT: không có giá trong **Hoạt động** hay trong các báo cáo.',
+        ],
+        links: [{ label: 'Xem Trò chuyện với ChatGPT', path: '/help/chatgpt' }],
+      },
+      {
         heading: 'Một vai trò trên máy tính khác',
         intro:
           'Một vai trò có thể chạy trên một máy tính khác của bạn: trưởng nhóm lên kế hoạch trên máy Mac trong khi một vai trò Windows làm việc trên máy PC, trên cùng một bảng tác vụ.',

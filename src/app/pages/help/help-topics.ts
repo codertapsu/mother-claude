@@ -1283,7 +1283,7 @@ const TOPICS: HelpTopicSource[] = [
           'To stop the asking, choose **Allow for…** on the card, or turn on **Also between Claude and ChatGPT** in **Settings › Sessions working together**.',
           'ChatGPT asks before it sees which sessions you have. It gets their names and projects, never their folders.',
           "A picture made for a Claude session is saved into that session's folder, in `pictures` unless you say where. It never replaces a file.",
-          'ChatGPT runs no commands on your other computers and takes no part in your teams.',
+          'ChatGPT runs no commands on your other computers. It can run a role in one of your teams.',
         ],
         links: [{ label: 'How sessions work together', path: '/help/sessions-together' }],
       },
@@ -4054,6 +4054,25 @@ const TOPICS: HelpTopicSource[] = [
           'Worktree roles work in `<project>/.claude/worktrees/<role>` on their own branch, which Mother Claude keeps. The lead merges.',
         ],
         tips: ['Add `.claude/worktrees/` to your `.gitignore`.'],
+      },
+      {
+        heading: 'ChatGPT in a team',
+        intro:
+          'Claude runs every role unless you say otherwise. ChatGPT can run any but the lead: it suits roles that write, draw or give a second look.',
+        steps: [
+          'In **Start a team**, set **Run by** on a role to **ChatGPT**. To keep it that way, set it in the template instead (select the role, then **Run by**).',
+          'Read the line that names the roles ChatGPT runs and whose ChatGPT plan they use. What they read goes to OpenAI: their tasks, what the other roles write to them and the project’s files.',
+          'Press **Start the team**.',
+        ],
+        points: [
+          'It takes tasks from the same board, hands in results, reviews and writes to the other roles like any role. Its card says **ChatGPT**, and you can open its conversation and write to it.',
+          'It changes only its role’s own files, without asking you. Anything else it wants to change is refused, and it is told why. A command that needs more than reading is a card for you.',
+          'It builds nothing and commits nothing: the lead commits what it left.',
+          'It runs on the computer that has ChatGPT. When that is another one, it works there on a copy of the project, which must be in git and on both computers, and its work comes back as a branch. That computer needs to give this one **Run** and **Drive**.',
+          'When its plan is used up, or ChatGPT is off or signed out, the role waits and its card says so. It goes on by itself once there is room again, and Claude never takes its place.',
+          'Its tasks count as on the ChatGPT plan: they have no price in **Activity** or the reports.',
+        ],
+        links: [{ label: 'See Talk to ChatGPT', path: '/help/chatgpt' }],
       },
       {
         heading: 'A role on another computer',
