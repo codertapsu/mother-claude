@@ -642,7 +642,8 @@ async fn apply(
     } else if checks_change {
         // Where they run is settled with them.
         let was = &before.check_machines;
-        after.check_machines = super::computers::settle(state, &after.template, machines, was)?;
+        after.check_machines =
+            super::computers::settle(state, &after.template, machines, was).await?;
     }
     if after.template.runs_unasked() {
         let sha = after.commands_sha256().unwrap_or_default();
@@ -1113,7 +1114,7 @@ pub async fn change_settings(
     };
     if what.is_empty() && !machines.is_empty() && template.runs_unasked() {
         let was = &before.check_machines;
-        if super::computers::settle(&state, &template, &machines, was)? != *was {
+        if super::computers::settle(&state, &template, &machines, was).await? != *was {
             what.push("integration.checks".into());
         }
     }

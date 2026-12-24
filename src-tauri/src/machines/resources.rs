@@ -16,6 +16,8 @@
 //!   this computer starts no Codex and reads no plan, but for ChatGPT's
 //!   account when nothing was read of it for half an hour.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -322,7 +324,7 @@ pub async fn here(state: &AppState) -> Resources {
             }
         })
         .collect();
-    Resources {
+    let now = Resources {
         at: chrono::Utc::now().timestamp_millis(),
         hardware: Hardware {
             cpus: sample.cpus,
@@ -340,7 +342,10 @@ pub async fn here(state: &AppState) -> Resources {
         programs: state.machines.resources.programs(state).await,
         chatgpt,
         claude,
-    }
+    };
+    let kept = &state.machines.resources.here;
+    *kept.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(now.clone()));
+    now
 }
 
 /// The processor's kind, in the name people use for it.
@@ -357,6 +362,8 @@ pub struct Inventory {
     programs: Programs,
     /// The paired ones' last answers.
     pub peers: peers::Peers,
+    /// This computer's, as last read.
+    here: std::sync::RwLock<Option<Arc<Resources>>>,
 }
 
 impl Inventory {
@@ -375,6 +382,12 @@ impl Inventory {
     /// or is an hour ago.
     pub fn look_if_old(&self, state: &AppState) {
         self.programs.look_if_old(state);
+    }
+
+    /// What this computer has, as it was last read ([`here`]); none before
+    /// the first time. For somebody who waits for nothing.
+    pub fn last_here(&self) -> Option<Arc<Resources>> {
+        self.here.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The programs here, as last looked for; none before the first look.

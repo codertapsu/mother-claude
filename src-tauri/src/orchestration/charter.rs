@@ -819,7 +819,7 @@ impl Charter<'_> {
                 if self.place.is_none() {
                     if let Some(name) = there {
                         notes.push(format!("on {name}"));
-                    } else if let Some(spec) = r.machine_spec() {
+                    } else if let Some(spec) = r.names_computer() {
                         notes.push(format!("on {}", computer_words(spec)));
                     } else if let Some(given) = team.slot(&r.id).remote {
                         notes.push(format!("on {}", given.machine_name));
@@ -1960,7 +1960,7 @@ fn when_changed(paths: &[String]) -> String {
 }
 
 /// `a`, `a and b`, `a, b and c`.
-pub(super) fn and_list(mut items: Vec<String>) -> String {
+pub(crate) fn and_list(mut items: Vec<String>) -> String {
     match items.pop() {
         None => String::new(),
         Some(last) if items.is_empty() => last,

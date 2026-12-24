@@ -718,7 +718,7 @@ impl Team {
     /// where it stays.
     pub fn runs_elsewhere(&self, role: &RoleDef) -> bool {
         let given = |s: &RoleSlot| s.remote.is_some();
-        role.machine_spec().is_some()
+        role.names_computer().is_some()
             || self.in_place_on(role).is_some()
             || self.roles.get(&role.id).is_some_and(given)
     }

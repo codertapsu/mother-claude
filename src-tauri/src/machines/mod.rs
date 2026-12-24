@@ -33,6 +33,7 @@
 
 pub mod acting;
 pub mod awake;
+pub mod choice;
 pub mod chunks;
 pub mod code;
 pub mod copies;

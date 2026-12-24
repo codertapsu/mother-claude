@@ -460,9 +460,9 @@ pub fn validate(t: &Template) -> Report {
                 );
             }
             // Two of them would change one checkout at once: neither has a
-            // worktree, writes, and runs here.
+            // worktree, writes, and runs here (or may).
             let in_checkout =
-                |x: &RoleDef| !x.worktree && !x.read_only && x.machine_spec().is_none();
+                |x: &RoleDef| !x.worktree && !x.read_only && x.names_computer().is_none();
             if in_checkout(role) && t.roles.iter().any(|x| alike(x) && in_checkout(x)) {
                 r.warn(
                     at("worktree"),
@@ -493,7 +493,8 @@ pub fn validate(t: &Template) -> Report {
                      roles.",
                 );
             }
-            if role.worktree {
+            // (One any computer may run needs it when that is this one.)
+            if role.worktree && role.names_computer().is_some() {
                 r.warn(
                     at("worktree"),
                     "A role on another computer always works in a worktree of its own there: \
@@ -714,7 +715,7 @@ pub(super) fn validate_gate(t: &Template, r: &mut Report) {
     // a computer, on what the roles on other computers bring back; a role
     // that changes nothing has no work to gate.
     let everywhere = t.checks().iter().any(|c| c.machine_spec().is_some());
-    let gated = |x: &RoleDef| x.worktree || everywhere && x.machine_spec().is_some();
+    let gated = |x: &RoleDef| x.worktree || everywhere && x.names_computer().is_some();
     let shared: Vec<&str> = t
         .roles
         .iter()
@@ -744,14 +745,17 @@ fn machine_problem(m: &str) -> Option<String> {
     let m = m.trim();
     if m.chars().count() > MACHINE_MAX || m.chars().any(char::is_control) {
         return Some(format!(
-            "A paired computer's name or id (at most {MACHINE_MAX} characters), or os:windows, \
-             os:macos or os:linux."
+            "A paired computer's name or id (at most {MACHINE_MAX} characters), os:windows, \
+             os:macos or os:linux, or what it must have: any, has:docker."
         ));
     }
-    let os = m.strip_prefix("os:")?;
-    (!MACHINE_OSES.contains(&os.trim())).then(|| {
-        "Use os:windows, os:macos or os:linux, or a paired computer's name or id.".to_string()
-    })
+    match parse_spec(m)? {
+        MachineSpec::Os(os) if !MACHINE_OSES.contains(&os.as_str()) => Some(
+            "Use os:windows, os:macos or os:linux, or a paired computer's name or id.".to_string(),
+        ),
+        MachineSpec::Open(needs) => needs.problem(),
+        _ => None,
+    }
 }
 
 /// The problems of the checks besides the gate (`integration.checks`).
@@ -930,7 +934,7 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
     // the task's (docs/TEAMS.md "A task's diff").
     if stages.iter().any(|s| !s.final_only) {
         for (i, x) in t.roles.iter().enumerate() {
-            if !x.lead && !x.read_only && !x.worktree && x.machine_spec().is_none() {
+            if !x.lead && !x.read_only && !x.worktree && x.names_computer().is_none() {
                 r.warn(
                     format!("roles[{i}].worktree"),
                     "Its tasks are reviewed on their diff: in a checkout it shares, that diff \

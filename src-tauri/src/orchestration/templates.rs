@@ -20,6 +20,8 @@ use serde_json::Value;
 
 use crate::claude::model::Assistant;
 use crate::claude::owned::{EFFORT_LEVELS, PERMISSION_MODES, SAFE_MODES};
+use crate::machines::choice::Needs;
+use crate::machines::work::roles::{parse_spec, MachineSpec};
 
 mod store;
 mod validate;
@@ -222,7 +224,9 @@ pub struct RoleDef {
     /// The computer its sessions run on (docs/TEAMS.md "A role on another
     /// computer"): a paired computer's name or id, or `os:windows`,
     /// `os:macos`, `os:linux` — the first online paired computer of that OS
-    /// that lets this one run. Absent (or empty): the team's own computer.
+    /// that lets this one run. Or what any computer of the user's must have,
+    /// this one too: `any`, `has:docker` (`machines::choice`). Absent (or
+    /// empty): the team's own computer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     /// The folder it works in (docs/TEAMS.md "Several folders"): one of the
@@ -292,13 +296,28 @@ impl RoleDef {
         self.permission_mode.as_deref().unwrap_or("default")
     }
 
-    /// The computer it runs on when that is another one (`machine`, not
-    /// empty).
+    /// What it says about the computer it runs on (`machine`, not empty).
     pub fn machine_spec(&self) -> Option<&str> {
         self.machine
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
+    }
+
+    /// The other computer it names, by name or system. `None` for one that
+    /// says only what its computer must have: that is chosen as it starts
+    /// ([`Self::needs`]), and may be this one.
+    pub fn names_computer(&self) -> Option<&str> {
+        self.machine_spec().filter(|_| self.needs().is_none())
+    }
+
+    /// What the computer it runs on must be and have, when any that is may
+    /// run it (`any`, `has:docker`).
+    pub fn needs(&self) -> Option<Needs> {
+        match parse_spec(self.machine_spec()?)? {
+            MachineSpec::Open(needs) => Some(needs),
+            _ => None,
+        }
     }
 
     /// The folder slot it works in (`folder`, not empty); `None`: the home
@@ -1834,6 +1853,35 @@ mod tests {
             "id": "duo", "name": "Duo",
             "roles": [{ "id": "lead", "title": "Lead", "lead": true }, role],
         }))
+    }
+
+    #[test]
+    fn a_role_names_a_computer_or_what_one_must_have() {
+        let role = |machine: &str| {
+            let t = with_role(serde_json::json!({
+                "id": "builder", "title": "Builder", "machine": machine, "worktree": true,
+            }));
+            t.unwrap()
+        };
+        let worktree = |t: &Template| {
+            let warned = validate(t).warnings;
+            warned.iter().any(|w| w.path == "roles[1].worktree")
+        };
+        for named in ["DESKTOP-PC", "os:windows"] {
+            let t = role(named);
+            assert_eq!(t.roles[1].names_computer(), Some(named));
+            assert!(t.roles[1].needs().is_none());
+            assert!(worktree(&t), "it has one there anyway");
+        }
+        for open in ["any", "has:docker", "os:windows has:docker"] {
+            let t = role(open);
+            assert!(t.roles[1].names_computer().is_none());
+            assert!(t.roles[1].needs().is_some());
+            assert!(validate(&t).ok() && !worktree(&t), "it may run here");
+        }
+        let e = validate(&role("has:gimp")).errors;
+        assert_eq!(e[0].path, "roles[1].machine");
+        assert!(e[0].message.contains("does not look for"), "{e:?}");
     }
 
     #[test]

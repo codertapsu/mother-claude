@@ -183,12 +183,15 @@ pub async fn resume_team(
     }
     // Where its checks run is settled again: a computer may be gone.
     let check_machines = match team.template.runs_unasked() {
-        true => computers::settle(
-            &state,
-            &team.template,
-            &body.check_machines,
-            &team.check_machines,
-        )?,
+        true => {
+            computers::settle(
+                &state,
+                &team.template,
+                &body.check_machines,
+                &team.check_machines,
+            )
+            .await?
+        }
         false => computers::CheckComputers::new(),
     };
     let gate_sha256 = confirm_gate(

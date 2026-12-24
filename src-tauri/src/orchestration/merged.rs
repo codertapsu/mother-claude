@@ -80,7 +80,8 @@ impl Team {
     /// Whether its lead merges the workers' finished work: it may change
     /// files, and some worker's work comes as a branch of its own — its
     /// worktree's here, or what a role on another computer brings back (one
-    /// that works there in place keeps its work there).
+    /// that works there in place keeps its work there; one any computer may
+    /// run counts before it was given one).
     pub fn merges(&self) -> bool {
         self.lead().is_some_and(|l| !l.read_only)
             && self
@@ -88,7 +89,8 @@ impl Team {
                 .roles
                 .iter()
                 .filter(|r| !r.lead && self.folder_of(r).is_some())
-                .any(|r| self.in_place_on(r).is_none() && (r.worktree || self.runs_elsewhere(r)))
+                .filter(|r| self.in_place_on(r).is_none())
+                .any(|r| r.worktree || self.runs_elsewhere(r) || r.needs().is_some())
     }
 
     /// The folder here a task's work is merged in, when it is not the home

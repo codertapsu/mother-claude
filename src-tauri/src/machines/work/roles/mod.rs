@@ -3,7 +3,8 @@
 //!
 //! A template role may carry `machine` — a paired computer's name or id, or
 //! `os:windows` / `os:macos` / `os:linux` (the first online paired computer
-//! of that OS that lets this one run). The **lead's computer** keeps the
+//! of that OS that lets this one run), or what any computer must be and have
+//! (`any`, `has:docker`: `machines::choice`). The **lead's computer** keeps the
 //! team, its board and its launcher; its launcher starts such a role *there*
 //! through the peer link ([`lead`]); the **computer that runs it** admits it
 //! with its own `capacity::admit` and starts it as an owned session in a
@@ -91,6 +92,7 @@ use serde_json::{json, Value};
 
 use super::target::FileSpec;
 use crate::claude::model::Assistant;
+use crate::machines::choice::{self, Needs};
 use crate::machines::code::TaskTip;
 use crate::orchestration::capacity::RunningWorker;
 use crate::orchestration::guard::Rule;
@@ -278,6 +280,9 @@ pub enum MachineSpec {
     Os(String),
     /// A paired computer's name (or alias) or id.
     Named(String),
+    /// Any of the user's computers that is and has that, this one too
+    /// (`any`, `has:docker`): which one is chosen as the role starts.
+    Open(Needs),
 }
 
 /// `None` for an empty one (the role runs on the team's computer).
@@ -286,9 +291,13 @@ pub fn parse_spec(s: &str) -> Option<MachineSpec> {
     if s.is_empty() {
         return None;
     }
-    Some(match s.strip_prefix("os:") {
+    let one = |os: &&str| os.split_whitespace().count() < 2;
+    Some(match s.strip_prefix("os:").filter(one) {
         Some(os) => MachineSpec::Os(os.trim().to_ascii_lowercase()),
-        None => MachineSpec::Named(s.to_string()),
+        None => match Needs::read(s) {
+            Some(needs) => MachineSpec::Open(needs),
+            None => MachineSpec::Named(s.to_string()),
+        },
     })
 }
 
@@ -314,13 +323,16 @@ pub enum Unresolved {
     NoneOfOs(String),
     /// Some do, but none is online with `run` for this computer.
     NoneReady(String, Vec<String>),
+    /// None was chosen yet for a role that any computer may run.
+    NotChosen,
 }
 
 /// The paired computer a role's `machine` names. A name or id picks that
 /// computer, whatever its state (the caller says why it can't start now);
 /// `os:` picks `prefer` (the computer the role ran on before) when it is of
 /// that OS — a role stays where its worktree is — else the first online
-/// computer of that OS that lets this one run.
+/// computer of that OS that lets this one run. For a role any computer may
+/// run it is the one it was given (`prefer`).
 pub fn pick<'a>(
     spec: &MachineSpec,
     candidates: &'a [Candidate],
@@ -355,6 +367,9 @@ pub fn pick<'a>(
                     )
                 })
         }
+        MachineSpec::Open(_) => prefer
+            .and_then(|p| candidates.iter().find(|c| c.id == p))
+            .ok_or(Unresolved::NotChosen),
     }
 }
 
@@ -390,16 +405,28 @@ pub fn unresolved_text(spec: &str, u: &Unresolved) -> String {
             if names.len() == 1 { "is not ready" } else { "are not ready" }
         )
         }
+        Unresolved::NotChosen => {
+            "Mother Claude chooses its computer as it starts, and has chosen none yet.".into()
+        }
     }
 }
 
 /// Whether `spec` (a role's `machine`) names the paired computer `machine`:
-/// its name or id, or `os:` of the OS it runs. A role whose folder is on a
-/// computer runs there, so its `machine` may only say the same.
+/// its name or id, `os:` of the OS it runs, or what it is and has, as far
+/// as it said. A role whose folder is on a computer runs there, so its
+/// `machine` may only say the same.
 pub fn spec_names(state: &AppState, spec: &str, machine: &str) -> bool {
     let Some(parsed) = parse_spec(spec) else {
         return true;
     };
+    if let MachineSpec::Open(needs) = &parsed {
+        let os = state
+            .machines
+            .store_read(|f| f.peer(machine).map(|p| p.os.clone()));
+        let said = state.machines.resources.peers.last(machine);
+        let said = said.as_ref().map(|h| &*h.what);
+        return os.is_some_and(|os| said.is_none() || needs.lacks(&os, said).is_none());
+    }
     let all: Vec<Candidate> = candidates(state)
         .into_iter()
         .map(|c| Candidate {
@@ -505,6 +532,9 @@ pub fn spec_warning(state: &AppState, spec: &str) -> Option<String> {
     let parsed = parse_spec(spec)?;
     if names_this(state, spec) {
         return Some("That is this computer: leave `machine` out to run the role here.".into());
+    }
+    if let MachineSpec::Open(needs) = &parsed {
+        return choice::warning(state, needs);
     }
     let all: Vec<Candidate> = candidates(state)
         .into_iter()

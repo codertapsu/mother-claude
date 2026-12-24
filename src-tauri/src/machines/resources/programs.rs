@@ -152,6 +152,11 @@ pub fn name_of(asked: &str) -> Option<&'static str> {
         .map(|k| k.name)
 }
 
+/// The name people know one of the list by.
+pub fn label_of(name: &str) -> Option<&'static str> {
+    LIST.iter().find(|k| k.name == name).map(|k| k.label)
+}
+
 /// Every name the list has.
 pub fn names() -> Vec<&'static str> {
     LIST.iter().map(|k| k.name).collect()

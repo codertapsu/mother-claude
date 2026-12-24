@@ -1,6 +1,7 @@
 //! The computers a team's checks run on (docs/TEAMS.md "Checks on other
 //! computers"). A check of the template may name one (`Check::machine`): a
-//! paired computer, or a system (`os:windows`). Which computer that is, is
+//! paired computer, a system (`os:windows`), or what it must have
+//! (`has:docker`: `machines::choice`). Which computer that is, is
 //! settled when the team is started, resumed or changed — this computer
 //! when it is one the check names, else the paired one, asked for when
 //! several match — kept on the team ([`CheckComputer`]) and confirmed with
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::templates::{Check, Template};
+use crate::machines::choice::Needs;
+use crate::machines::resources::peers;
 use crate::machines::work::roles::{self, Candidate, MachineSpec};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -40,6 +43,10 @@ struct This {
     os: String,
 }
 
+/// Whether the paired computer of that id (`None`: this one) has what a
+/// check asks for.
+type Has<'a> = &'a dyn Fn(&Needs, Option<&str>) -> bool;
+
 /// Why no computer was settled for a check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unsettled {
@@ -61,6 +68,7 @@ fn pick(
     before: Option<&CheckComputer>,
     this: &This,
     paired: &[Candidate],
+    has: Has<'_>,
 ) -> Result<CheckComputer, Unsettled> {
     let named = |c: &Candidate, n: &str| {
         c.id == n || c.display.eq_ignore_ascii_case(n) || c.name.eq_ignore_ascii_case(n)
@@ -69,9 +77,11 @@ fn pick(
     let here = match spec {
         MachineSpec::Os(os) => *os == this.os,
         MachineSpec::Named(n) => is_this(n),
+        MachineSpec::Open(needs) => has(needs, None),
     };
     let fits: Vec<&Candidate> = match spec {
         MachineSpec::Os(os) => paired.iter().filter(|c| c.os == *os).collect(),
+        MachineSpec::Open(needs) => paired.iter().filter(|c| has(needs, Some(&c.id))).collect(),
         MachineSpec::Named(_) if here => Vec::new(),
         // One computer has that id; names may be shared.
         MachineSpec::Named(n) => match paired.iter().find(|c| c.id == *n) {
@@ -96,10 +106,14 @@ fn pick(
         };
     }
     if let Some(b) = before {
+        // One that asked for what a computer has keeps the one that was
+        // confirmed with it, whatever that says of itself just now.
+        let open = matches!(spec, MachineSpec::Open(_));
         match &b.machine {
-            None if here => return Ok(this_one()),
+            None if here || open => return Ok(this_one()),
             Some(m) => {
-                if let Some(c) = fits.iter().find(|c| c.id == *m) {
+                let mut all = paired.iter().filter(|c| open || fits.contains(c));
+                if let Some(c) = all.find(|c| c.id == *m) {
                     return Ok(that(c));
                 }
             }
@@ -121,6 +135,7 @@ fn wanted(spec: &MachineSpec) -> String {
     match spec {
         MachineSpec::Os(os) => format!("a {} computer", roles::os_label(os)),
         MachineSpec::Named(n) => n.clone(),
+        MachineSpec::Open(needs) => needs.words(),
     }
 }
 
@@ -141,12 +156,34 @@ fn this(state: &AppState) -> This {
     }
 }
 
+/// Whether a computer has what a check asks for, as it said last (`None`:
+/// this one).
+fn has(state: &AppState, paired: &[Candidate], needs: &Needs, machine: Option<&str>) -> bool {
+    let known = &state.machines.resources;
+    let lacks = match machine {
+        None => needs.lacks(
+            crate::machines::protocol::this_os(),
+            known.last_here().as_deref(),
+        ),
+        Some(id) => {
+            let said = known.peers.last(id);
+            let os = paired.iter().find(|c| c.id == id).map_or("", |c| &c.os);
+            needs.lacks(os, said.as_ref().map(|h| &*h.what))
+        }
+    };
+    lacks.is_none()
+}
+
 /// Why a check that names `spec` could not be settled now: nothing here is
 /// what it names (a template-time warning; several is the start's to ask).
 pub fn warning(state: &AppState, spec: &str) -> Option<String> {
     let spec = roles::parse_spec(spec)?;
+    if let MachineSpec::Open(needs) = &spec {
+        return crate::machines::choice::warning(state, needs);
+    }
     let paired = roles::candidates(state);
-    match pick(&spec, None, None, &this(state), &paired) {
+    let here = this(state);
+    match pick(&spec, None, None, &here, &paired, &|_, _| false) {
         Err(Unsettled::None) => Some(format!(
             "It runs on {}, and none is paired with this computer: pair it in Computers, or \
              change its computer.",
@@ -162,7 +199,7 @@ pub fn warning(state: &AppState, spec: &str) -> Option<String> {
 /// `409 choose_computer {check, computers}` when several are, `422
 /// machine_mismatch` when the one asked for is not, `422 check_unknown` for
 /// a check that is not there or names none.
-pub fn settle(
+pub async fn settle(
     state: &AppState,
     template: &Template,
     asked: &BTreeMap<String, String>,
@@ -186,14 +223,29 @@ pub fn settle(
     if naming.is_empty() {
         return Ok(CheckComputers::new());
     }
+    // What each computer has, as it says now.
+    if naming
+        .iter()
+        .any(|(_, s)| matches!(s, MachineSpec::Open(_)))
+    {
+        peers::all(state, peers::FRESH).await;
+    }
     let this = this(state);
     let paired = roles::candidates(state);
     let mut out = CheckComputers::new();
     for (c, spec) in &naming {
         let ask = asked.get(&c.id).map(String::as_str);
-        let got = pick(spec, ask, before.get(&c.id), &this, &paired);
+        let has = |needs: &Needs, machine: Option<&str>| has(state, &paired, needs, machine);
+        let got = pick(spec, ask, before.get(&c.id), &this, &paired, &has);
         let (what, name) = (wanted(spec), called(c));
         let settled = got.map_err(|why| match why {
+            Unsettled::None if matches!(spec, MachineSpec::Open(_)) => ApiError::unprocessable(
+                "machine_unknown",
+                format!(
+                    "The check {name} asks for {what}, and none of your computers is known to be \
+                     one now: change the check's computer, or see in Computers what each has."
+                ),
+            ),
             Unsettled::None => ApiError::unprocessable(
                 "machine_unknown",
                 format!(
@@ -372,7 +424,17 @@ mod tests {
             computer("m4", "Server", "linux"),
         ];
         let spec = roles::parse_spec(spec).unwrap();
-        match pick(&spec, asked, before, &mac(), &paired) {
+        // The Mac has Xcode, both PCs have Docker, the server FFmpeg.
+        let has = |needs: &Needs, machine: Option<&str>| {
+            let there: &[&str] = match machine {
+                None => &["xcode"],
+                Some("m1" | "m2") => &["docker"],
+                Some("m4") => &["ffmpeg"],
+                Some(_) => &[],
+            };
+            needs.has.iter().all(|n| there.contains(&n.as_str()))
+        };
+        match pick(&spec, asked, before, &mac(), &paired, &has) {
             Ok(c) => format!("{} {}", c.machine.as_deref().unwrap_or("here"), c.name),
             Err(Unsettled::None) => "none".into(),
             Err(Unsettled::Several(of)) => format!("several {}", of.len()),
@@ -408,6 +470,14 @@ mod tests {
         assert_eq!(settled("os:windows", None, Some(&mini)), "several 2");
         assert_eq!(settled("os:freebsd", None, Some(&mini)), "none");
         assert_eq!(settled("Old PC", None, None), "none");
+        // By what it must have: here when this computer has it, else there.
+        assert_eq!(settled("any", None, None), "here MacBook");
+        assert_eq!(settled("has:xcode", None, None), "here MacBook");
+        assert_eq!(settled("has:ffmpeg", None, None), "m4 Server");
+        assert_eq!(settled("has:docker", None, None), "several 2");
+        assert_eq!(settled("has:docker", Some("Laptop"), None), "m2 Laptop");
+        assert_eq!(settled("has:docker has:xcode", None, None), "none");
+        assert_eq!(settled("has:docker", None, Some(&mini)), "m3 Mac mini");
         // One that is not what the check names is never taken for it.
         assert_eq!(settled("os:windows", Some("Server"), None), "not Server");
         assert_eq!(settled("os:windows", Some("MacBook"), None), "not MacBook");

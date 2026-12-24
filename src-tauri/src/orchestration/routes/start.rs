@@ -455,8 +455,9 @@ pub(in crate::orchestration) fn check_role_place(
     }
     // A role on another computer: a paired computer must match it (online
     // and its permissions are its start's business), and it works at its
-    // folder's code, which travels as git.
-    let (Some(spec), Some(here)) = (role.machine_spec(), here) else {
+    // folder's code, which travels as git. (One any computer may run stays
+    // here when its folder cannot travel.)
+    let (Some(spec), Some(here)) = (role.names_computer(), here) else {
         return Ok(());
     };
     if let Some(why) = crate::machines::work::roles::spec_warning(state, spec) {
@@ -666,12 +667,15 @@ pub async fn start_team(
     }
     // Where each check that names a computer runs.
     let check_machines = match template.runs_unasked() {
-        true => computers::settle(
-            &state,
-            &template,
-            &body.check_machines,
-            &computers::CheckComputers::new(),
-        )?,
+        true => {
+            computers::settle(
+                &state,
+                &template,
+                &body.check_machines,
+                &computers::CheckComputers::new(),
+            )
+            .await?
+        }
         false => computers::CheckComputers::new(),
     };
     // Last, once nothing else is refused: what its gate runs, confirmed.
