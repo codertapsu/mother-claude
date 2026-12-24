@@ -12,6 +12,7 @@ import {
   projectName,
   ratioLabel,
   taskClassLabel,
+  onChatGpt,
 } from '../../core/capacity';
 import { FileSaverService } from '../../core/file-saver.service';
 import { tr } from '../../core/i18n/i18n';
@@ -92,6 +93,9 @@ import { formatTokens, formatUsd } from '../../shared/util';
             <span class="muted small">{{
               '{usd} per completed task' | t: { usd: usd(r.totals.costPerCompletedUsd) }
             }}</span>
+            @if (theirs(r.totals); as what) {
+              <span class="muted small">+ {{ what }}</span>
+            }
           </div>
           <div class="card tile">
             <span class="field-label">{{ 'Escalations||rate' | t }}</span>
@@ -343,6 +347,7 @@ export class RoutingReportComponent {
   );
 
   protected readonly usd = formatUsd;
+  protected readonly theirs = onChatGpt;
   protected readonly tokens = formatTokens;
   protected readonly ratio = ratioLabel;
   protected readonly pct = pctLabel;

@@ -168,5 +168,7 @@
   "Schedule one here, or from a session: the clock beside Send keeps what you typed for later — once, every day, on chosen days, or by cron.": "Lên lịch ở đây, hoặc từ một phiên: nút đồng hồ cạnh Gửi giữ lại nội dung bạn đã gõ để gửi sau — một lần, mỗi ngày, vào những ngày đã chọn, hoặc theo cron.",
   "{name}: {why}": "{name}: {why}",
   "Have ChatGPT on {computer} make a picture?": "Để ChatGPT trên {computer} tạo một hình ảnh?",
-  "Saved in the folder above on this computer, never over a file. It uses the ChatGPT plan signed in on {computer}.": "Lưu vào thư mục ở trên, trên máy này, không bao giờ ghi đè một tệp. Việc này dùng gói ChatGPT đang đăng nhập trên {computer}."
+  "Saved in the folder above on this computer, never over a file. It uses the ChatGPT plan signed in on {computer}.": "Lưu vào thư mục ở trên, trên máy này, không bao giờ ghi đè một tệp. Việc này dùng gói ChatGPT đang đăng nhập trên {computer}.",
+  "Its role’s files": "Các tệp của vai trò",
+  "A role of a team: its own files it changes without asking, anything else its team’s guard refuses or asks you about.": "Một vai trò của nhóm: các tệp của chính nó thì nó thay đổi mà không hỏi, còn lại thì bộ bảo vệ của nhóm từ chối hoặc hỏi bạn."
 }

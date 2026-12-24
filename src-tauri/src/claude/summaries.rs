@@ -1096,6 +1096,7 @@ pub fn build_one(state: &AppState, id: &str, ctx: &BuildCtx) -> Option<SessionSu
         name,
         assistant: None,
         access: None,
+        access_fixed: false,
         title,
         project_name: project,
         cwd,

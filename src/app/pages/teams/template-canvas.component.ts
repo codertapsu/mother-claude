@@ -24,6 +24,7 @@ import {
   NodePosition,
   REVIEW_NODE,
   ROUNDS_MAX,
+  byChatGpt,
   checkCommands,
   finishWords,
   machineWords,
@@ -850,9 +851,9 @@ export class TemplateCanvasComponent {
       const p = problems.get(r.id) ?? none;
       const mode = str(r.permissionMode) || 'default';
       const title = str(r.title).trim() ? str(r.title) : r.id;
-      const model = [str(r.model) || tr('default model'), effortLabel(str(r.effort))]
-        .filter(Boolean)
-        .join(' · ');
+      const chatgpt = byChatGpt(r);
+      const usual = chatgpt ? tr('ChatGPT’s own model') : tr('default model');
+      const model = [str(r.model) || usual, effortLabel(str(r.effort))].filter(Boolean).join(' · ');
       const lead = r.lead === true;
       return {
         key: r.id,
@@ -861,8 +862,8 @@ export class TemplateCanvasComponent {
         title,
         lead,
         model,
-        mode: modeLabel(mode),
-        modeHint: modeHint(mode),
+        mode: chatgpt ? 'ChatGPT' : modeLabel(mode),
+        modeHint: chatgpt ? tr('ChatGPT runs it: it changes only its own files.') : modeHint(mode),
         dangerous: DANGEROUS_MODES.includes(mode),
         worktree: r.worktree === true,
         readOnly: r.readOnly === true,
@@ -880,6 +881,7 @@ export class TemplateCanvasComponent {
         label: [
           `${title} (${r.id})`,
           lead ? tr('lead') : '',
+          chatgpt ? 'ChatGPT' : '',
           problemsText(p.errors.length + p.warnings.length),
         ]
           .filter(Boolean)

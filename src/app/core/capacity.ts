@@ -329,6 +329,17 @@ export interface ReportRow {
   windowPctPerCompleted?: number;
   minutesPerCompleted?: number;
   perToken: number;
+  /** Ends of ChatGPT's work, paid by its own plan (absent from an older
+   * server). */
+  chatgpt?: number;
+}
+
+/** What of a row's work has no price: "2 tasks on the ChatGPT plan", ''
+ * when ChatGPT did none. */
+export function onChatGpt(row: Pick<ReportRow, 'chatgpt'> | null | undefined): string {
+  const n = row?.chatgpt ?? 0;
+  if (!n) return '';
+  return n === 1 ? tr('1 task on the ChatGPT plan') : tr('{n} tasks on the ChatGPT plan', { n });
 }
 
 /** `GET /api/routing/report`. */

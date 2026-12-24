@@ -1,7 +1,7 @@
 import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 
 import { ApiService, describeError } from '../../core/api.service';
-import { estimateNoteText } from '../../core/capacity';
+import { estimateNoteText, onChatGpt } from '../../core/capacity';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { GoalRetrospective, RoleRetro, TeamGoal, goalEnded } from '../../core/teams';
@@ -74,7 +74,12 @@ export function flagLine(r: RoleRetro): string {
         <dd>{{ time(r) }}</dd>
         @if (r.cost; as c) {
           <dt>{{ 'Est. cost' | t }}</dt>
-          <dd>{{ usd(c.costUsd) }}</dd>
+          <dd>
+            {{ usd(c.costUsd) }}
+            @if (theirs(c); as what) {
+              <span class="muted small">+ {{ what }}</span>
+            }
+          </dd>
         }
       </dl>
       @if (r.roles.length) {
@@ -166,6 +171,7 @@ export class GoalRetroComponent {
   protected readonly error = signal('');
   protected readonly ended = computed(() => goalEnded(this.goal()));
   protected readonly usd = formatUsd;
+  protected readonly theirs = onChatGpt;
   protected readonly flag = flagLine;
 
   /** The read each change of the goal asks for; an older one's answer is

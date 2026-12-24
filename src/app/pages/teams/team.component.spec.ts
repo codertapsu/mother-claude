@@ -203,6 +203,30 @@ describe('TeamComponent', () => {
     expect(roles[1]).toContain('Stop');
   });
 
+  it('says which roles ChatGPT runs, which have no permission mode', async () => {
+    const both = {
+      ...team,
+      roles: [
+        team.roles[0],
+        role({
+          id: 'writer',
+          title: 'Writer',
+          assistant: 'chatgpt',
+          model: 'gpt-6.3-astra',
+          permissionMode: 'default',
+        }),
+      ],
+    };
+    backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: both }));
+    const el = await render();
+    const cards = [...el.querySelectorAll('.role')];
+    expect(cards[0].querySelector('[data-role="chatgpt"]')).toBeNull();
+    expect(cards[1].querySelector('[data-role="chatgpt"]')?.textContent).toBe('ChatGPT');
+    const facts = cards[1].querySelector('.facts')?.textContent ?? '';
+    expect(facts).toContain('gpt-6.3-astra');
+    expect(facts).not.toContain('default');
+  });
+
   it('lays the board out in columns on a wide screen, by status on a phone', async () => {
     let el = await render();
     const columns = [...el.querySelectorAll('.column')];

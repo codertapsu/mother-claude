@@ -651,8 +651,10 @@ pub fn summaries(state: &AppState) -> Vec<SessionSummary> {
 }
 
 /// What the rest of Mother Claude knows of it: its scheduled prompts, its
-/// browser tabs, its cards — and that it waits for them.
+/// browser tabs, whether it is a role of a team, its cards — and that it
+/// waits for them.
 fn dress(state: &AppState, s: &mut SessionSummary) {
+    s.access_fixed = crate::orchestration::runner::is_role(state, &s.id);
     s.scheduled = state.schedules.summary(&s.id);
     s.browser = crate::extension::session_view::summary(state, &s.id);
     s.pending = state

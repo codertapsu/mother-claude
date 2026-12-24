@@ -15,6 +15,9 @@ import { FormsModule } from '@angular/forms';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { effortsFor } from '../../core/chatgpt';
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { FolderPickerService } from '../../core/folder-picker.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -31,11 +34,14 @@ import {
   ROLE_MODES,
   RoleDef,
   RoleOverride,
+  RoleRunner,
   TeamView,
   TemplateEntry,
   TemplateExample,
   applyOverrides,
+  byChatGpt,
   finalReviewWords,
+  giveTo,
   machineWords,
   needsDangerous,
   projectNameProblem,
@@ -70,8 +76,9 @@ export interface StartPreset {
  * copy of that one's (`StartLinkComponent`) — the template's other folders (on this
  * computer or a paired one), an account, the lead's brief (one of the
  * template's examples, if you like) and per-role changes, an account per
- * role among them. *How this team works* walks a task through the team as
- * the choices made here run it. */
+ * role and who runs it (Claude or ChatGPT, wherever it is) among them. *How
+ * this team works* walks a task through the team as the choices made here
+ * run it. */
 @Component({
   selector: 'mc-start-team-sheet',
   imports: [
@@ -459,12 +466,15 @@ export interface StartPreset {
         @if (template(); as t) {
           <fieldset class="roles">
             <legend class="field-label">{{ 'Roles' | t }}</legend>
-            @for (r of t.roles; track r.id) {
-              <div class="role">
+            @for (r of effective(); track r.id) {
+              <div class="role" [attr.data-role]="r.id">
                 <div class="row">
                   <strong>{{ r.title }}</strong>
                   @if (r.lead) {
                     <span class="badge accent">{{ 'lead' | t }}</span>
+                  }
+                  @if (chatGpts(r)) {
+                    <span class="badge" [title]="'ChatGPT runs it' | t">ChatGPT</span>
                   }
                   @if (r.worktree) {
                     <span class="badge">{{ 'worktree' | t }}</span>
@@ -477,12 +487,30 @@ export interface StartPreset {
                   }
                 </div>
                 <div class="grid">
+                  @if (!r.lead && (places.any() || chatGpts(r) || overrides()[r.id]?.assistant)) {
+                    <label class="field">
+                      <span class="field-hint">{{ 'Run by' | t }}</span>
+                      <select
+                        [name]="'runner-' + r.id"
+                        [attr.name]="'runner-' + r.id"
+                        [ngModel]="chatGpts(r) ? 'chatgpt' : 'claude'"
+                        (ngModelChange)="setRunner(r.id, $event)"
+                      >
+                        <option value="claude">Claude</option>
+                        <option value="chatgpt">ChatGPT</option>
+                      </select>
+                    </label>
+                  }
                   <label class="field">
                     <span class="field-hint">{{ 'Model' | t }}</span>
                     <input
                       [name]="'model-' + r.id"
                       [attr.name]="'model-' + r.id"
-                      [placeholder]="r.model || ('default' | t)"
+                      [placeholder]="
+                        chatGpts(r)
+                          ? offered(r).model || ('ChatGPT’s own' | t)
+                          : offered(r).model || ('default' | t)
+                      "
                       [ngModel]="overrides()[r.id]?.model ?? ''"
                       (ngModelChange)="set(r.id, 'model', $event)"
                     />
@@ -495,27 +523,29 @@ export interface StartPreset {
                       [ngModel]="overrides()[r.id]?.effort ?? ''"
                       (ngModelChange)="set(r.id, 'effort', $event)"
                     >
-                      <option value="">{{ r.effort || ('default' | t) }}</option>
-                      @for (e of efforts; track e) {
+                      <option value="">{{ offered(r).effort || ('default' | t) }}</option>
+                      @for (e of effortsOf(r); track e) {
                         <option [value]="e">{{ e }}</option>
                       }
                     </select>
                   </label>
-                  <label class="field">
-                    <span class="field-hint">{{ 'Permission mode' | t }}</span>
-                    <select
-                      [name]="'mode-' + r.id"
-                      [attr.name]="'mode-' + r.id"
-                      [ngModel]="overrides()[r.id]?.permissionMode ?? ''"
-                      (ngModelChange)="set(r.id, 'permissionMode', $event)"
-                    >
-                      <option value="">{{ r.permissionMode || ('default' | t) }}</option>
-                      @for (m of modes; track m) {
-                        <option [value]="m">{{ m }}</option>
-                      }
-                    </select>
-                  </label>
-                  @if (!r.lead && (peers().length || r.machine)) {
+                  @if (!chatGpts(r)) {
+                    <label class="field">
+                      <span class="field-hint">{{ 'Permission mode' | t }}</span>
+                      <select
+                        [name]="'mode-' + r.id"
+                        [attr.name]="'mode-' + r.id"
+                        [ngModel]="overrides()[r.id]?.permissionMode ?? ''"
+                        (ngModelChange)="set(r.id, 'permissionMode', $event)"
+                      >
+                        <option value="">{{ offered(r).permissionMode || ('default' | t) }}</option>
+                        @for (m of modes; track m) {
+                          <option [value]="m">{{ m }}</option>
+                        }
+                      </select>
+                    </label>
+                  }
+                  @if (!r.lead && (peers().length || offered(r).machine)) {
                     <label class="field wide">
                       <span class="field-hint">{{ 'Computer' | t }}</span>
                       <select
@@ -524,8 +554,8 @@ export interface StartPreset {
                         [ngModel]="machineChoice(r.id)"
                         (ngModelChange)="setMachine(r.id, $event)"
                       >
-                        <option value="">{{ templateMachine(r.machine) }}</option>
-                        @if (r.machine) {
+                        <option value="">{{ templateMachine(offered(r)) }}</option>
+                        @if (offered(r).machine) {
                           <option [value]="HERE">
                             {{ 'This {computer}' | t: { computer: computer() } }}
                           </option>
@@ -545,8 +575,8 @@ export interface StartPreset {
                     type="checkbox"
                     [name]="'autostart-' + r.id"
                     [attr.name]="'autostart-' + r.id"
-                    [ngModel]="overrides()[r.id]?.autostart ?? !!r.autostart"
-                    (ngModelChange)="setAutostart(r.id, $event, !!r.autostart)"
+                    [ngModel]="!!r.autostart"
+                    (ngModelChange)="setAutostart(r.id, $event, !!offered(r).autostart)"
                   />
                   <span>{{ 'Start with the team' | t }}</span>
                 </label>
@@ -562,7 +592,7 @@ export interface StartPreset {
                   }}
                 </p>
                 <div class="grid">
-                  @for (r of t.roles; track r.id) {
+                  @for (r of claudes(); track r.id) {
                     <label class="field">
                       <span class="field-hint">{{ '{role}: account' | t: { role: r.title } }}</span>
                       <select
@@ -646,6 +676,15 @@ export interface StartPreset {
               'A role on another computer runs there, in a worktree of its own at this project’s code, once that computer gave this one its Run permission. Its work comes back here as a branch.'
                 | t
             }}
+          </p>
+        }
+        @if (theirs(); as roles) {
+          <p class="notice small" data-role="chatgpt-says">
+            {{
+              'ChatGPT runs {roles}. What it reads there goes to OpenAI: its tasks, what the other roles write to it and the project’s files.'
+                | t: { roles }
+            }}
+            {{ planWords() }}
           </p>
         }
         @if (dangerous()) {
@@ -816,6 +855,8 @@ export class StartTeamSheetComponent {
   protected readonly auth = inject(AuthService);
   protected readonly accounts = inject(AccountsService);
   protected readonly picker = inject(FolderPickerService);
+  protected readonly places = inject(ChatGptPlacesService);
+  private readonly own = inject(ChatGptService);
   protected readonly samePath = samePath;
   protected readonly nameMax = PROJECT_NAME_MAX;
 
@@ -826,8 +867,8 @@ export class StartTeamSheetComponent {
   readonly closed = output<void>();
   readonly started = output<TeamView>();
 
-  protected readonly efforts = ROLE_EFFORTS;
   protected readonly modes = ROLE_MODES;
+  protected readonly chatGpts = byChatGpt;
   /** The desktop's computer in words ("Mac", "PC", "computer"). */
   protected readonly computer = computerNoun;
   protected readonly projects = signal<ProjectInfo[]>([]);
@@ -932,6 +973,30 @@ export class StartTeamSheetComponent {
       (r) => !!r.folder && !!this.folders()[r.folder]?.machine && !!this.folders()[r.folder]?.path,
     ),
   );
+  /** The template's roles as the choices made here have them. */
+  protected readonly effective = computed(() =>
+    applyOverrides(this.template()?.roles ?? [], this.overrides()),
+  );
+  /** The ones Claude runs: they have an account. */
+  protected readonly claudes = computed(() => this.effective().filter((r) => !byChatGpt(r)));
+  /** The ones ChatGPT runs, by title. */
+  protected readonly theirs = computed(() =>
+    this.effective()
+      .filter(byChatGpt)
+      .map((r) => r.title)
+      .join(', '),
+  );
+  /** Whose ChatGPT plan that uses, or that there is none to use. */
+  protected readonly planWords = computed(() => {
+    const p = this.places.best();
+    if (!p) {
+      return tr('No computer of yours has a ChatGPT that is ready: they wait until one has.');
+    }
+    if (p.usedUp) return tr('Its plan is used up for now: they wait until there is room again.');
+    return p.plan
+      ? tr('They use the ChatGPT plan of {computer} ({plan}).', { computer: p.name, plan: p.plan })
+      : tr('They use the ChatGPT plan of {computer}.', { computer: p.name });
+  });
   /** A role has an account of its own. */
   protected readonly ownAccounts = computed(() =>
     Object.values(this.overrides()).some((o) => !!o.account),
@@ -955,14 +1020,12 @@ export class StartTeamSheetComponent {
   );
   /** The roles that would run on another computer. */
   protected readonly remote = computed(() => {
-    const t = this.template();
-    if (!t) return [];
-    return applyOverrides(t.roles, this.overrides()).filter((r) => !r.lead && !!r.machine?.trim());
+    const away = !this.places.here() && !!this.places.elsewhere().length;
+    return this.effective().filter(
+      (r) => !r.lead && (!!r.machine?.trim() || (byChatGpt(r) && away)),
+    );
   });
-  protected readonly dangerous = computed(() => {
-    const t = this.template();
-    return !!t && needsDangerous(applyOverrides(t.roles, this.overrides()));
-  });
+  protected readonly dangerous = computed(() => needsDangerous(this.effective()));
   /** Mother Claude runs its gate unasked: the start confirms the command,
    * and needs the dangerous right. */
   protected readonly gateUnasked = computed(() => {
@@ -1027,6 +1090,7 @@ export class StartTeamSheetComponent {
       void this.loadProjects();
       void this.loadPeers();
       void this.loadLeaders();
+      untracked(() => this.places.follow());
       // The per-role accounts need the list: with only the Default nothing
       // sent it.
       untracked(() => void this.accounts.ensureLoaded());
@@ -1191,12 +1255,39 @@ export class StartTeamSheetComponent {
     return c.online ? c.name : tr('{name} (off now)', { name: c.name });
   }
 
+  /** The role as the template has it, given to whoever runs it now: what
+   * "no change" stands for. */
+  protected offered(r: RoleDef): RoleDef {
+    const o = this.overrides()[r.id];
+    const as = this.template()?.roles.find((x) => x.id === r.id) ?? r;
+    return o?.assistant ? giveTo(as, o.assistant) : as;
+  }
+
   /** What the template names for a role, as the "no change" choice. */
-  protected templateMachine(spec: string | undefined): string {
-    const words = machineWords(spec);
-    return words
-      ? tr('{computer} (template)', { computer: words })
+  protected templateMachine(r: RoleDef): string {
+    const words = machineWords(r.machine);
+    if (words) return tr('{computer} (template)', { computer: words });
+    return byChatGpt(r)
+      ? tr('The computer that has ChatGPT')
       : tr('This {computer}', { computer: computerNoun() });
+  }
+
+  protected effortsOf(r: RoleDef): readonly string[] {
+    return byChatGpt(r) ? effortsFor(this.own.models(), r.model) : ROLE_EFFORTS;
+  }
+
+  /** Claude or ChatGPT runs `role`: what was chosen for the one before goes. */
+  protected setRunner(role: string, to: RoleRunner): void {
+    const template = this.template()?.roles.find((r) => r.id === role);
+    if (to === 'chatgpt' && this.own.ready()) void this.own.ensureModels();
+    this.overrides.update((o) => {
+      const { machine, autostart } = o[role] ?? {};
+      const next: RoleOverride = {};
+      if (machine !== undefined) next.machine = machine;
+      if (autostart !== undefined) next.autostart = autostart;
+      if (byChatGpt(template) !== (to === 'chatgpt')) next.assistant = to;
+      return { ...o, [role]: next };
+    });
   }
 
   /** The select's value for a role's computer override. */

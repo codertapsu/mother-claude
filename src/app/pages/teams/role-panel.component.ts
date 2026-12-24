@@ -1,7 +1,17 @@
-import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  untracked,
+} from '@angular/core';
 
 import { AccountsService } from '../../core/accounts.service';
 import { MODELS, taskClassLabel, validModel } from '../../core/capacity';
+import { effortsFor } from '../../core/chatgpt';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
@@ -13,6 +23,7 @@ import {
   ROLE_MODES,
   RoleDef,
   TASK_CLASSES,
+  byChatGpt,
   lines,
   OSES,
   machineWords,
@@ -27,6 +38,7 @@ import {
   flowOf,
   folderTitleOf,
   foldersOf,
+  giveRole,
   roleIdProblem,
   roleOf,
   rolesOf,
@@ -48,7 +60,9 @@ let nextId = 0;
 /**
  * The selected role in the template sheet's panel: everything a role has —
  * title, id (renaming it renames its handoffs, who merges and its place),
- * charter, model, effort, permission mode, where its finished work goes next
+ * charter, who runs it (Claude or ChatGPT, which has neither a permission
+ * mode nor a worktree nor a budget), model, effort, permission mode, where
+ * its finished work goes next
  * (the non-drag way to draw handoffs, with their notes), files, task classes,
  * budget, autostart and the computer it runs on — with Make lead, Duplicate
  * and Delete.
@@ -229,6 +243,26 @@ let nextId = 0;
 
       <section class="group">
         <h4 class="sect">{{ 'Model' | t }}</h4>
+        @if (r.lead !== true) {
+          <label class="field">
+            <span class="lbl">{{ 'Run by' | t }}</span>
+            <select
+              name="role-runner"
+              [disabled]="!ed.editable()"
+              (change)="give($any($event.target).value)"
+            >
+              <option value="claude" [selected]="!chatgpt()">Claude</option>
+              <option value="chatgpt" [selected]="chatgpt()">ChatGPT</option>
+            </select>
+            <span class="field-hint">{{
+              chatgpt()
+                ? ('ChatGPT writes, draws and reviews, on your ChatGPT plan. It changes only its own files and builds nothing; what it reads goes to OpenAI.'
+                  | t)
+                : ('Claude Code: it can build, test and commit. ChatGPT can run a role that writes, draws or reviews.'
+                  | t)
+            }}</span>
+          </label>
+        }
         <div class="two">
           <label class="field">
             <span class="lbl">{{ 'Model' | t }}</span>
@@ -237,7 +271,7 @@ let nextId = 0;
               spellcheck="false"
               autocapitalize="off"
               [attr.list]="listId"
-              [placeholder]="'default' | t"
+              [placeholder]="chatgpt() ? ('ChatGPT’s own' | t) : ('default' | t)"
               [value]="str(r.model)"
               [readOnly]="!ed.editable()"
               (input)="update({ model: value($event).trim() || undefined })"
@@ -251,39 +285,41 @@ let nextId = 0;
               (change)="update({ effort: value($event) || undefined })"
             >
               <option value="" [selected]="!str(r.effort)">{{ 'default' | t }}</option>
-              @for (e of efforts; track e) {
+              @for (e of efforts(); track e) {
                 <option [value]="e" [selected]="r.effort === e">{{ effortName(e) }}</option>
               }
-              @if (str(r.effort) && !known(efforts, r.effort)) {
+              @if (str(r.effort) && !known(efforts(), r.effort)) {
                 <option [value]="r.effort" selected>{{ r.effort }}</option>
               }
             </select>
           </label>
         </div>
         <datalist [id]="listId">
-          @for (m of models; track m) {
+          @for (m of models(); track m) {
             <option [value]="m"></option>
           }
         </datalist>
         @if (modelProblem()) {
           <span class="problem">{{ modelProblem() }}</span>
         }
-        <label class="field">
-          <span class="lbl">{{ 'Permission mode' | t }}</span>
-          <select
-            name="role-mode"
-            [disabled]="!ed.editable()"
-            (change)="update({ permissionMode: value($event) })"
-          >
-            @for (m of modes; track m) {
-              <option [value]="m" [selected]="mode() === m">{{ modeName(m) }}</option>
-            }
-            @if (!known(modes, mode())) {
-              <option [value]="mode()" selected>{{ mode() }}</option>
-            }
-          </select>
-          <span class="field-hint">{{ modeHint() }}</span>
-        </label>
+        @if (!chatgpt()) {
+          <label class="field">
+            <span class="lbl">{{ 'Permission mode' | t }}</span>
+            <select
+              name="role-mode"
+              [disabled]="!ed.editable()"
+              (change)="update({ permissionMode: value($event) })"
+            >
+              @for (m of modes; track m) {
+                <option [value]="m" [selected]="mode() === m">{{ modeName(m) }}</option>
+              }
+              @if (!known(modes, mode())) {
+                <option [value]="mode()" selected>{{ mode() }}</option>
+              }
+            </select>
+            <span class="field-hint">{{ modeHint() }}</span>
+          </label>
+        }
         @if (dangerous()) {
           <p class="notice warn small">
             {{
@@ -324,40 +360,44 @@ let nextId = 0;
           } @else {
             <span class="field-hint">{{ 'The lead works in the home folder.' | t }}</span>
           }
-          <fieldset class="classes">
-            <legend class="lbl">{{ 'It also uses' | t }}</legend>
-            @for (o of uses(); track o.id) {
-              <label class="chip">
-                <input
-                  type="checkbox"
-                  [name]="'uses-' + o.id"
-                  [checked]="o.on"
-                  [disabled]="!ed.editable()"
-                  (change)="toggleUse(o.id, checked($event))"
-                />
-                <span>{{ o.title }}</span>
-              </label>
-            }
-          </fieldset>
+          @if (!chatgpt()) {
+            <fieldset class="classes">
+              <legend class="lbl">{{ 'It also uses' | t }}</legend>
+              @for (o of uses(); track o.id) {
+                <label class="chip">
+                  <input
+                    type="checkbox"
+                    [name]="'uses-' + o.id"
+                    [checked]="o.on"
+                    [disabled]="!ed.editable()"
+                    (change)="toggleUse(o.id, checked($event))"
+                  />
+                  <span>{{ o.title }}</span>
+                </label>
+              }
+            </fieldset>
+            <span class="field-hint">{{
+              'The team’s other folders it may read and change as well, when they are on the computer it runs on (--add-dir).'
+                | t
+            }}</span>
+          }
+        }
+        @if (!chatgpt()) {
+          <label class="check">
+            <input
+              type="checkbox"
+              name="role-worktree"
+              [checked]="r.worktree === true"
+              [disabled]="!ed.editable()"
+              (change)="update({ worktree: checked($event) || undefined })"
+            />
+            <span>{{ 'Works in a worktree of its own' | t }}</span>
+          </label>
           <span class="field-hint">{{
-            'The team’s other folders it may read and change as well, when they are on the computer it runs on (--add-dir).'
+            'Its edits never get in the other roles’ way; the lead merges its branch. The project must be a git repository.'
               | t
           }}</span>
         }
-        <label class="check">
-          <input
-            type="checkbox"
-            name="role-worktree"
-            [checked]="r.worktree === true"
-            [disabled]="!ed.editable()"
-            (change)="update({ worktree: checked($event) || undefined })"
-          />
-          <span>{{ 'Works in a worktree of its own' | t }}</span>
-        </label>
-        <span class="field-hint">{{
-          'Its edits never get in the other roles’ way; the lead merges its branch. The project must be a git repository.'
-            | t
-        }}</span>
         <label class="check">
           <input
             type="checkbox"
@@ -388,23 +428,25 @@ let nextId = 0;
               : ('Globs relative to the project, like src/app/** or *.md. Empty: any file.' | t)
           }}</span>
         </label>
-        <label class="field">
-          <span class="lbl">{{ 'Other folders it may use (one per line)' | t }}</span>
-          <textarea
-            class="mono"
-            name="role-add-dirs"
-            rows="2"
-            spellcheck="false"
-            [value]="dirsText()"
-            [readOnly]="!ed.editable()"
-            (input)="setDirs(value($event))"
-          ></textarea>
-          <span class="field-hint">{{
-            folders().length
-              ? ('Folders relative to the folder it works in (--add-dir).' | t)
-              : ('Folders relative to the project (--add-dir).' | t)
-          }}</span>
-        </label>
+        @if (!chatgpt()) {
+          <label class="field">
+            <span class="lbl">{{ 'Other folders it may use (one per line)' | t }}</span>
+            <textarea
+              class="mono"
+              name="role-add-dirs"
+              rows="2"
+              spellcheck="false"
+              [value]="dirsText()"
+              [readOnly]="!ed.editable()"
+              (input)="setDirs(value($event))"
+            ></textarea>
+            <span class="field-hint">{{
+              folders().length
+                ? ('Folders relative to the folder it works in (--add-dir).' | t)
+                : ('Folders relative to the project (--add-dir).' | t)
+            }}</span>
+          </label>
+        }
       </section>
 
       <details class="group more">
@@ -420,20 +462,22 @@ let nextId = 0;
           <span>{{ 'Start with the team' | t }}</span>
         </label>
         <span class="field-hint">{{ 'Otherwise it starts when it has work.' | t }}</span>
-        <label class="field">
-          <span class="lbl">{{ 'Budget per session (USD)' | t }}</span>
-          <input
-            type="number"
-            name="role-budget"
-            min="0"
-            max="1000"
-            step="0.5"
-            [value]="r.budgetUsd ?? ''"
-            [readOnly]="!ed.editable()"
-            (input)="setBudget($event)"
-          />
-          <span class="field-hint">{{ 'Only for accounts that pay per token.' | t }}</span>
-        </label>
+        @if (!chatgpt()) {
+          <label class="field">
+            <span class="lbl">{{ 'Budget per session (USD)' | t }}</span>
+            <input
+              type="number"
+              name="role-budget"
+              min="0"
+              max="1000"
+              step="0.5"
+              [value]="r.budgetUsd ?? ''"
+              [readOnly]="!ed.editable()"
+              (input)="setBudget($event)"
+            />
+            <span class="field-hint">{{ 'Only for accounts that pay per token.' | t }}</span>
+          </label>
+        }
         <fieldset class="classes">
           <legend class="lbl">{{ 'Tasks it usually takes' | t }}</legend>
           @for (c of classes; track c) {
@@ -457,7 +501,11 @@ let nextId = 0;
               (change)="update({ machine: value($event) || undefined })"
             >
               <option value="" [selected]="!machine()">
-                {{ 'This {computer}' | t: { computer: computer() } }}
+                {{
+                  chatgpt()
+                    ? ('The computer that has ChatGPT' | t)
+                    : ('This {computer}' | t: { computer: computer() })
+                }}
               </option>
               @for (p of ed.peers(); track p.id) {
                 <option [value]="p.name" [selected]="machine() === p.name">{{ p.name }}</option>
@@ -479,7 +527,7 @@ let nextId = 0;
             'The lead runs on the computer that runs the team.' | t
           }}</span>
         }
-        @if (ed.running() && accounts.multi()) {
+        @if (ed.running() && accounts.multi() && !chatgpt()) {
           <label class="field">
             <span class="lbl">{{ 'Account' | t }}</span>
             <select
@@ -601,13 +649,12 @@ let nextId = 0;
 export class RolePanelComponent {
   protected readonly ed = inject(TemplateEditor);
   protected readonly accounts = inject(AccountsService);
+  private readonly own = inject(ChatGptService);
 
   protected readonly listId = `mc-role-models-${nextId++}`;
   protected readonly idMax = ROLE_ID_MAX;
   protected readonly noteMax = HANDOFF_NOTE_MAX;
-  protected readonly efforts: readonly string[] = ROLE_EFFORTS;
   protected readonly modes: readonly string[] = ROLE_MODES;
-  protected readonly models = MODELS;
   protected readonly classes = TASK_CLASSES;
   protected readonly oses = OSES;
   protected readonly str = str;
@@ -620,6 +667,16 @@ export class RolePanelComponent {
     return s?.kind === 'role' ? (roleOf(this.ed.template(), s.id) ?? null) : null;
   });
   private readonly id = computed(() => this.role()?.id ?? '');
+  /** ChatGPT runs it. */
+  protected readonly chatgpt = computed(() => byChatGpt(this.role()));
+  protected readonly efforts = computed<readonly string[]>(() =>
+    this.chatgpt()
+      ? effortsFor(this.own.models(), str(this.role()?.model) || undefined)
+      : ROLE_EFFORTS,
+  );
+  protected readonly models = computed<readonly string[]>(() =>
+    this.chatgpt() ? this.own.models().map((m) => m.id) : MODELS,
+  );
   protected readonly title = computed(() => titleOf(this.ed.template(), this.id()));
   protected readonly removable = computed(() => canRemove(this.ed.template(), this.id()));
   /** A running team's role keeps its id. */
@@ -704,6 +761,20 @@ export class RolePanelComponent {
     const m = this.machine();
     return !!m && !OSES.includes(m) && !this.ed.peers().some((p) => p.name === m);
   });
+
+  constructor() {
+    // This computer's ChatGPT, when it has one, names its models.
+    effect(() => {
+      if (!this.chatgpt()) return;
+      untracked(() => this.own.ensureLoaded());
+      if (this.own.view()?.enabled) untracked(() => void this.own.ensureModels());
+    });
+  }
+
+  protected give(to: string): void {
+    const who = to === 'chatgpt' ? 'chatgpt' : 'claude';
+    this.ed.apply(giveRole(this.ed.template(), this.id(), who));
+  }
 
   protected folderTitle(id: string): string {
     return id === HOME_FOLDER ? tr('The home folder') : folderTitleOf(this.ed.template(), id);

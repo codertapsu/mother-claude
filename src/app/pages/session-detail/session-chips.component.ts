@@ -156,7 +156,19 @@ interface Why {
           }
 
           <!-- Permission mode; for ChatGPT, what it may do -->
-          @if (ctx.chatGpt()) {
+          @if (ctx.chatGpt() && s.accessFixed) {
+            <span
+              class="pick off"
+              data-role="access-fixed"
+              [title]="
+                'A role of a team: its own files it changes without asking, anything else its team’s guard refuses or asks you about.'
+                  | t
+              "
+            >
+              <mc-icon name="shield" [size]="13" />
+              <span class="pv">{{ 'Its role’s files' | t }}</span>
+            </span>
+          } @else if (ctx.chatGpt()) {
             <label class="pick" [class.danger]="s.access === 'full'" [title]="accessTitle()">
               <mc-icon name="shield" [size]="13" />
               <span class="pv">{{ access(s.access) }}</span>

@@ -418,6 +418,28 @@ describe('TemplateSheetComponent', () => {
     expect(saved.layout).toBeUndefined();
   });
 
+  it('gives a role to ChatGPT, which has no permission mode, worktree or budget', async () => {
+    await render(entry());
+    ed().select({ kind: 'role', id: 'planner' });
+    await settle();
+    // The lead stays Claude's.
+    expect(el().querySelector('select[name="role-runner"]')).toBeNull();
+    ed().select({ kind: 'role', id: 'writer' });
+    await settle();
+    const runner = el().querySelector('select[name="role-runner"]') as HTMLSelectElement;
+    expect(runner.value).toBe('claude');
+    runner.value = 'chatgpt';
+    runner.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().roles[1].assistant).toBe('chatgpt');
+    for (const gone of ['role-mode', 'role-worktree', 'role-budget', 'role-add-dirs']) {
+      expect(el().querySelector(`[name="${gone}"]`), gone).toBeNull();
+    }
+    expect(text(el())).toContain('what it reads goes to OpenAI');
+    expect(text(node('writer'))).toContain('ChatGPT');
+    expect(node('writer').getAttribute('aria-label')).toContain('ChatGPT');
+  });
+
   it('shows how its team works, step by step, and starts a team from an example', async () => {
     const brief = 'Make a two-minute video about the new search.';
     const e = entry({

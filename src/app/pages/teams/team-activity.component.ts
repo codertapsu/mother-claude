@@ -22,7 +22,7 @@ import {
   activityText,
 } from '../../core/activity';
 import { ApiService, describeError } from '../../core/api.service';
-import { estimateNoteText } from '../../core/capacity';
+import { estimateNoteText, onChatGpt } from '../../core/capacity';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { storageGet, storageSet } from '../../core/platform';
@@ -497,7 +497,9 @@ export class TeamActivityComponent {
   }
 
   protected note(c: TeamCosts): string {
-    const note = estimateNoteText(c.estimateNote);
+    const theirs = onChatGpt(c.total);
+    const without = theirs ? ` ${tr('Without a price: {what}.', { what: theirs })}` : '';
+    const note = estimateNoteText(c.estimateNote) + without;
     if (!c.pending) return note;
     const reading =
       c.pending === 1

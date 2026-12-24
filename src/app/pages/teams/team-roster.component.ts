@@ -190,10 +190,17 @@ export interface RoleTaken {
             <div class="small error-line wrap">{{ r.lastError }}</div>
           }
           <div class="small facts">
-            <span
-              >{{ r.model || ('default model' | t) }}{{ r.effort ? ' @ ' + r.effort : '' }}</span
-            >
-            <span>{{ r.permissionMode }}</span>
+            @if (r.assistant === 'chatgpt') {
+              <span class="badge" data-role="chatgpt" [title]="'ChatGPT runs it' | t">ChatGPT</span>
+              <span
+                >{{ r.model || ('its own model' | t) }}{{ r.effort ? ' @ ' + r.effort : '' }}</span
+              >
+            } @else {
+              <span
+                >{{ r.model || ('default model' | t) }}{{ r.effort ? ' @ ' + r.effort : '' }}</span
+              >
+              <span>{{ r.permissionMode }}</span>
+            }
             @if (r.budgetUsd) {
               <span
                 [title]="

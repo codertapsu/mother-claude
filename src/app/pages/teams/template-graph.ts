@@ -27,11 +27,13 @@ import {
   ROLE_ID_MAX,
   ReviewStage,
   RoleDef,
+  RoleRunner,
   STAGE_ID_MAX,
   TeamTemplate,
   TemplateIssue,
   TemplateReview,
   checksOf,
+  giveTo,
 } from '../../core/teams';
 import { teamIssues } from './template-teams';
 
@@ -726,6 +728,18 @@ export function renameRole(t: TeamTemplate, from: string, to: string): TeamTempl
     );
   }
   return next;
+}
+
+/** Role `id` given to Claude or to ChatGPT; what only the one before has goes
+ * with it (`giveTo`). */
+export function giveRole(t: TeamTemplate, id: string, to: RoleRunner): TeamTemplate {
+  let found = false;
+  const roles = rolesList(t).map((r) => {
+    if (found || !isObject(r) || r.id !== id) return r;
+    found = true;
+    return giveTo(r as RoleDef, to);
+  });
+  return found ? { ...t, roles: roles as RoleDef[] } : t;
 }
 
 /** Role `id` with `patch` (a field set to `undefined` is removed). */

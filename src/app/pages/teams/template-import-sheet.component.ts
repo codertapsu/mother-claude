@@ -14,6 +14,7 @@ import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   DANGEROUS_MODES,
+  byChatGpt,
   GATE_CHECK,
   HOME_FOLDER,
   RoleDef,
@@ -543,6 +544,12 @@ export class TemplateImportSheetComponent {
 
   protected runsLine(r: RoleDef): string {
     const effort = effortLabel(r.effort);
+    if (byChatGpt(r)) {
+      const model = [r.model, r.model ? effort : ''].filter(Boolean).join(' · ');
+      return model
+        ? tr('ChatGPT runs it, on {model}: it changes only its own files.', { model })
+        : tr('ChatGPT runs it: it changes only its own files.');
+    }
     const model = r.model
       ? effort
         ? `${r.model} · ${effort}`

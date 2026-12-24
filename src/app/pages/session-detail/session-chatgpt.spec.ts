@@ -113,6 +113,16 @@ describe('A ChatGPT conversation on its page', () => {
     expect(el.querySelector('.pick.danger')?.textContent).toContain('Full access');
   });
 
+  it('shows whose files it changes while it is a role of a team, and no choice', async () => {
+    asDesktop();
+    open({ access: 'read', accessFixed: true });
+    const { el } = await show(SessionChipsComponent);
+    expect(el.querySelector('select[aria-label="What ChatGPT may do"]')).toBeNull();
+    expect(text(el.querySelector('[data-role="access-fixed"]'))).toBe('Its role’s files');
+    // Its model stays to be chosen.
+    expect(el.querySelector('select[aria-label="Model"]')).not.toBeNull();
+  });
+
   it("has a menu without Claude Code's actions", async () => {
     asDesktop();
     open();

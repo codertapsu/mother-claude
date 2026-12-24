@@ -211,7 +211,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
             } @else if (!readOnly()) {
               <p class="muted small">
                 {{
-                  'Roles: id, title, lead, charter, model, effort, permissionMode, worktree, paths (globs relative to the project, gitignore style), readOnly, budgetUsd, autostart, addDirs, tools, classes, machine (the computer a role runs on: a paired computer’s name, or os:windows, os:macos). Exactly one role is the lead, and it runs here.'
+                  'Roles: id, title, lead, charter, model, effort, permissionMode, worktree, paths (globs relative to the project, gitignore style), readOnly, budgetUsd, autostart, addDirs, tools, classes, machine (the computer a role runs on: a paired computer’s name, or os:windows, os:macos), assistant (chatgpt: ChatGPT runs it instead of Claude). Exactly one role is the lead; it is Claude’s and runs here.'
                     | t
                 }}
                 {{

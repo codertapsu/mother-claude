@@ -98,6 +98,13 @@ export function chatGptEfforts(models: readonly ChatGptModel[], id?: string): st
     .concat([...all].filter((e) => !EFFORTS[e]));
 }
 
+/** The efforts to offer for a model that may run on another computer, whose
+ * models this one does not know. */
+export function effortsFor(models: readonly ChatGptModel[], id?: string): string[] {
+  const own = chatGptEfforts(models, id);
+  return own.length ? own : ['low', 'medium', 'high', 'xhigh'];
+}
+
 /** The model Codex takes when none is named. */
 export function defaultChatGptModel(models: readonly ChatGptModel[]): ChatGptModel | undefined {
   return models.find((m) => m.isDefault) ?? models[0];

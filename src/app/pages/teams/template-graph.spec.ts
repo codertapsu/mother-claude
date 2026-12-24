@@ -52,6 +52,7 @@ import {
   uniqueRoleId,
   updateFolder,
   updateIntegration,
+  giveRole,
   updateRole,
   updateStage,
   withLayout,
@@ -271,6 +272,34 @@ describe('template graph', () => {
       expect(roleIdProblem(t, 'writer', 'qa')).toContain('Another role');
       expect(roleIdProblem(t, 'Bad Id', 'qa')).toContain('lower case');
       expect(roleIdProblem(t, 'qa', 'qa')).toBe('');
+    });
+
+    it('gives a role to ChatGPT and back, with what only one of them has', () => {
+      const claudes = {
+        model: 'opus',
+        effort: 'max',
+        permissionMode: 'acceptEdits',
+        worktree: true,
+        budgetUsd: 2,
+        paths: ['copy/**'],
+      };
+      const t = updateRole(template(), 'writer', claudes);
+      const theirs = giveRole(t, 'writer', 'chatgpt');
+      expect(theirs.roles[1]).toEqual({
+        id: 'writer',
+        title: 'Writer',
+        paths: ['copy/**'],
+        assistant: 'chatgpt',
+      });
+      // Its model is ChatGPT's: Claude does not take it over.
+      const gpt = updateRole(theirs, 'writer', { model: 'gpt-6.3-astra', effort: 'ultra' });
+      expect(giveRole(gpt, 'writer', 'claude').roles[1]).toEqual({
+        id: 'writer',
+        title: 'Writer',
+        paths: ['copy/**'],
+      });
+      expect(giveRole(gpt, 'writer', 'chatgpt').roles[1]).toBe(gpt.roles[1]);
+      expect(giveRole(t, 'nobody', 'chatgpt')).toBe(t);
     });
 
     it('changes a field and removes one set to undefined', () => {

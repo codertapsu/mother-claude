@@ -227,6 +227,9 @@ export interface SessionSummary {
   assistant?: Assistant;
   /** A ChatGPT conversation's: what it may do. */
   access?: ChatGptAccess;
+  /** It is a role of a team, whose guard answers what it asks to change:
+   * its access is not anybody's to change. */
+  accessFixed?: boolean;
   title?: string;
   projectName: string;
   cwd: string;

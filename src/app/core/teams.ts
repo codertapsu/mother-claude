@@ -148,6 +148,8 @@ export interface RoleDef {
   addDirs?: string[];
   tools?: string[];
   classes?: string[];
+  /** Who runs it, when that is not Claude: `chatgpt`. */
+  assistant?: string;
   /** The computer it runs on: a paired computer's name or id, or
    * `os:windows` / `os:macos` / `os:linux`. Absent: the team's computer. */
   machine?: string;
@@ -1434,6 +1436,8 @@ export interface RoleView {
   lead: boolean;
   kind?: string;
   description?: string;
+  /** Who runs it, when that is not Claude. */
+  assistant?: 'chatgpt';
   state: RoleState;
   sessionId?: string;
   sessionName: string;
@@ -1674,6 +1678,8 @@ export interface TeamNeedOf extends TeamNeed {
 
 /** Per-role changes a team starts with. */
 export interface RoleOverride {
+  /** Who runs it, instead of who the template names. */
+  assistant?: RoleRunner;
   model?: string;
   effort?: string;
   permissionMode?: string;
@@ -2733,6 +2739,29 @@ export function needLink(n: TeamNeedOf): {
   return { path: ['/teams', n.team], query };
 }
 
+/** Who can run a role. */
+export type RoleRunner = 'claude' | 'chatgpt';
+
+/** Whether ChatGPT runs a role. */
+export function byChatGpt(r: { assistant?: unknown } | null | undefined): boolean {
+  return r?.assistant === 'chatgpt';
+}
+
+/** A role given to Claude or to ChatGPT: what only the one before has goes
+ * with it — its model and effort, and for ChatGPT the worktree, the
+ * permission mode, the budget and Claude Code's tools (the server's
+ * `RoleDef::give_to`). */
+export function giveTo(r: RoleDef, to: RoleRunner): RoleDef {
+  if (byChatGpt(r) === (to === 'chatgpt')) return r;
+  const next: RoleDef = { ...r };
+  for (const k of ['assistant', 'model', 'effort']) delete next[k];
+  if (to === 'chatgpt') {
+    next.assistant = to;
+    for (const k of ['permissionMode', 'worktree', 'budgetUsd', 'tools']) delete next[k];
+  }
+  return next;
+}
+
 /** The roles of a template after a start's overrides. */
 export function applyOverrides(
   roles: readonly RoleDef[],
@@ -2742,7 +2771,7 @@ export function applyOverrides(
     const o = overrides[r.id];
     if (!o) return r;
     return {
-      ...r,
+      ...(o.assistant ? giveTo(r, o.assistant) : r),
       ...(o.model ? { model: o.model } : {}),
       ...(o.effort ? { effort: o.effort } : {}),
       ...(o.permissionMode ? { permissionMode: o.permissionMode } : {}),

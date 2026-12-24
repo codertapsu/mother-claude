@@ -12,6 +12,7 @@ import {
 import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { TeamView, TemplateEntry } from '../../core/teams';
+import { pairedMachines } from '../../core/mock/remote.testing';
 import { ViewportService } from '../../core/viewport.service';
 import { PEER_ID, machinesView, peer } from '../machines/machines.testing';
 import { StartTeamSheetComponent } from './start-team-sheet.component';
@@ -652,6 +653,91 @@ describe('StartTeamSheetComponent', () => {
       template: 'app-and-api',
       overrides: { backend: { account: MOCK_ACCOUNT_WORK } },
       folders: { api: { path: '/Users/me/dev/api' } },
+    });
+  });
+
+  describe('ChatGPT', () => {
+    const posts: TemplateEntry = {
+      ...plain,
+      id: 'posts',
+      name: 'Posts',
+      roles: [
+        { id: 'lead', title: 'Lead', lead: true },
+        { id: 'writer', title: 'Writer', model: 'sonnet', permissionMode: 'acceptEdits' },
+      ],
+    };
+    const byChatGpt: TemplateEntry = {
+      ...posts,
+      id: 'drawn',
+      name: 'Drawn',
+      roles: [posts.roles[0], { id: 'artist', title: 'Artist', assistant: 'chatgpt' }],
+    };
+    /** Ready on DESKTOP-PC, none here. */
+    const there = (state: string) => {
+      pairedMachines();
+      const chatgpt = { state, plan: 'plus', usedUp: false };
+      backend.routes.set('/machines/resources', () => ({
+        status: 200,
+        body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt } }] },
+      }));
+      backend.routes.set('/chatgpt', () => ({
+        status: 200,
+        body: { enabled: false, state: 'missing', minVersion: '0.180.0', refreshing: false },
+      }));
+    };
+    const says = () => text(el().querySelector('[data-role="chatgpt-says"]'));
+    const field = (name: string) => el().querySelector(`[name="${name}"]`) as HTMLInputElement;
+
+    it('can run any role but the lead, wherever it is', async () => {
+      asDesktop();
+      there('ready');
+      await render([posts]);
+      await choose('project', 'shop');
+      expect(field('runner-lead')).toBeNull();
+      expect(field('runner-writer').value).toBe('claude');
+      expect(says()).toBe('');
+      await type('input[name="model-writer"]', 'opus');
+      await choose('runner-writer', 'ChatGPT');
+      // What was Claude's goes; what is not ChatGPT's is not asked.
+      expect(field('model-writer').value).toBe('');
+      expect(field('model-writer').placeholder).toBe('ChatGPT’s own');
+      expect(field('mode-writer')).toBeNull();
+      expect(says()).toContain('ChatGPT runs Writer. What it reads there goes to OpenAI');
+      expect(says()).toContain('They use the ChatGPT plan of DESKTOP-PC (Plus).');
+      // It runs there, and its work comes back.
+      expect(text(el())).toContain('Its work comes back here as a branch.');
+      submit().click();
+      await settle();
+      expect(backend.bodyOf('POST /teams')).toMatchObject({
+        overrides: { writer: { assistant: 'chatgpt' } },
+      });
+      // Claude's again, as the template has it.
+      await choose('runner-writer', 'Claude');
+      expect(says()).toBe('');
+      expect(field('model-writer').placeholder).toBe('sonnet');
+      submit().click();
+      await settle();
+      const sent = backend.bodyOf('POST /teams') as { overrides?: Record<string, object> };
+      expect(sent.overrides?.['writer'] ?? {}).toEqual({});
+    });
+
+    it('says when there is none that is ready, and Claude can take over', async () => {
+      asDesktop();
+      there('off');
+      await render([byChatGpt, posts]);
+      await choose('project', 'shop');
+      await choose('template', 'Drawn');
+      expect(says()).toContain('No computer of yours has a ChatGPT that is ready');
+      await choose('runner-artist', 'Claude');
+      expect(field('mode-artist')).not.toBeNull();
+      submit().click();
+      await settle();
+      expect(backend.bodyOf('POST /teams')).toMatchObject({
+        overrides: { artist: { assistant: 'claude' } },
+      });
+      // A template without one has nothing to choose there.
+      await choose('template', 'Posts');
+      expect(field('runner-writer')).toBeNull();
     });
   });
 

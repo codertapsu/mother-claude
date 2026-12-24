@@ -471,6 +471,10 @@ pub struct SessionSummary {
     /// A ChatGPT conversation's: what it may do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
+    /// It is a role of a team: that access is not anybody's to change, as
+    /// its team's guard answers what it asks to change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub access_fixed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub project_name: String,
