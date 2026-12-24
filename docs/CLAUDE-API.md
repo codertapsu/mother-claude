@@ -195,7 +195,10 @@ its app deletes it** (`deleteFiles`, on the HTTP API page under *Claude API*;
   not lose one. If that cannot be written, the answer is a `500` and the
   conversation stays. `GET /api/bridge` counts them (`deletions`).
 - What a client never deletes stays: delete each conversation once its last
-  answer is read. A `DELETE` right after it waits for the turn to end.
+  answer is read. A `DELETE` right after it waits for the turn to end, one
+  sent while a request is answered (or was given up a moment ago) for that —
+  35 seconds at most, then it is a `409` and nothing is deleted. It is carried
+  out also when the client hangs up before that.
 - **Who may:** a client with the server's key; without a key, a program on
   this computer. A web page of another site, a request from the network to a
   server without a key, and a paired device without the dangerous right get a

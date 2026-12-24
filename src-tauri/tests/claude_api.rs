@@ -1033,6 +1033,43 @@ async fn what_a_client_deletes_goes_for_good_where_the_server_says_so() {
     assert_eq!(s, StatusCode::OK, "{v}");
     files.are_gone(&f.st).await;
 
+    // So for a client that hangs up before that: it does not ask again.
+    let id = asked(&api, "LINGERS again").await;
+    let files = Files::of(&f, &id);
+    let hung_up = reqwest::Client::new()
+        .delete(format!("{api}/v1/conversations/{id}"))
+        .timeout(Duration::from_millis(100))
+        .send()
+        .await;
+    assert!(hung_up.unwrap_err().is_timeout());
+    assert_eq!(f.st.bridge.api.state_of(&id), Some((true, false)));
+    files.are_gone(&f.st).await;
+
+    // And while one more answer is on its way: it goes out first.
+    let id = asked(&api, "one more").await;
+    let next = tokio::spawn({
+        let (api, id) = (api.clone(), id.clone());
+        let named = async move |text: &str| {
+            messages(&api, one_message(text), &[("x-conversation-id", &id)]).await
+        };
+        async move { named("LATER").await }
+    });
+    for _ in 0..200 {
+        if f.st.bridge.api.state_of(&id) == Some((true, false)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let files = Files::of(&f, &id);
+    let (s, v) = delete_one(&api, &id, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _, v) = next.await.unwrap();
+    assert_eq!(
+        (s, text_of(&v)),
+        (StatusCode::OK, "Echo (turn 2): LATER".into())
+    );
+    files.are_gone(&f.st).await;
+
     // Never answered: nobody can name it. So a fork that goes on from
     // another's history, which stays as it was.
     let (s, ..) = messages(&api, one_message("APIERR:overloaded"), &[]).await;
@@ -1056,12 +1093,12 @@ async fn what_a_client_deletes_goes_for_good_where_the_server_says_so() {
             .count()
     };
     for _ in 0..250 {
-        if deleted() == 4 {
+        if deleted() == 6 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(deleted(), 4, "each with its audit line, once");
+    assert_eq!(deleted(), 6, "each with its audit line, once");
 }
 
 /// Its files wait for its process to end, and are not forgotten when Mother

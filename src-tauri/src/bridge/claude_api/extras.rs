@@ -4,6 +4,7 @@
 //! /v1/conversations/{id}`.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -428,49 +429,63 @@ pub async fn delete_conversation(
         Ok(for_good) => for_good,
         Err(refused) => return refused.respond(&rid),
     };
-    // Taken as a request would take it, so none goes on in it meanwhile. A
-    // client deletes it once it has the last answer, whose turn still ends.
-    let api = &state.bridge.api;
-    let mut taken = api.claim(&dir, &id);
-    if taken == Err(Busy::Settling) {
-        super::routes::wait_released(api, &id, super::routes::SETTLING_WAIT).await;
-        taken = api.claim(&dir, &id);
-    }
-    match taken {
-        Ok(()) => {}
-        Err(Busy::Missing) => return missing(),
-        Err(_) => {
-            return ApiError::conflict("This conversation is answering a request.").respond(&rid)
-        }
-    }
-    // To its end from here, also for a client that does not wait for it.
-    let (st, one) = (state.clone(), id.clone());
-    let deleted = tokio::spawn(async move {
-        if for_good {
-            // Known before the client hears of it, and before anything of it
-            // is gone: nothing on the way loses it.
-            if let Err(e) = st.bridge.api.purges.add(&one) {
-                tracing::error!(error = %e, "an API conversation could not be put down for deletion");
-                st.bridge.api.release(&one);
-                return false;
-            }
-        }
-        super::admin::forget_conversation(&st, &one).await;
-        super::purge::kick(&st);
-        true
+    // To its end from here, the wait for its turn included: a client may hang
+    // up before that, and does not ask again.
+    let deleting = tokio::spawn(delete_taken(state.clone(), dir, id.clone(), for_good));
+    let deleted = deleting.await.unwrap_or_else(|_| {
+        Err(ApiError::api(
+            "Mother Claude could not delete this conversation.",
+        ))
     });
-    if !deleted.await.unwrap_or(false) {
-        return ApiError::api(
-            "Mother Claude could not write down that this conversation is to be deleted (is the \
-             disk full?), so it was left as it is.",
-        )
-        .respond(&rid);
+    if let Err(e) = deleted {
+        return e.respond(&rid);
     }
     ok(
         &rid,
         json!({ "id": id, "type": "conversation_deleted" }),
         &[],
     )
+}
+
+/// Deletes a conversation the caller may delete: taken as a request would
+/// take it, so none goes on in it meanwhile — once it is free. Its last
+/// answer may just have gone out, whose turn still ends; or its client gave
+/// up on one, which is noticed a while after.
+async fn delete_taken(
+    state: AppState,
+    dir: std::path::PathBuf,
+    id: String,
+    for_good: bool,
+) -> Result<(), ApiError> {
+    let api = &state.bridge.api;
+    let until = Instant::now() + super::routes::SETTLING_WAIT;
+    while let Err(busy) = api.claim(&dir, &id) {
+        let left = until.saturating_duration_since(Instant::now());
+        if busy == Busy::Missing {
+            return Err(ApiError::not_found(format!("conversation: {id}")));
+        }
+        if left.is_zero() {
+            return Err(ApiError::conflict(
+                "This conversation is answering a request.",
+            ));
+        }
+        super::routes::wait_released(api, &id, left).await;
+    }
+    if for_good {
+        // Known before the client hears of it, and before anything of it is
+        // gone: nothing on the way loses it.
+        if let Err(e) = api.purges.add(&id) {
+            tracing::error!(error = %e, "an API conversation could not be put down for deletion");
+            api.release(&id);
+            return Err(ApiError::api(
+                "Mother Claude could not write down that this conversation is to be deleted (is \
+                 the disk full?), so it was left as it is.",
+            ));
+        }
+    }
+    super::admin::forget_conversation(&state, &id).await;
+    super::purge::kick(&state);
+    Ok(())
 }
 
 #[cfg(test)]
