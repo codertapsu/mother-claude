@@ -4,7 +4,7 @@
 //!
 //! * `machine_list` — the computers this session may use: name, OS, shell,
 //!   online, whether this computer may run there (their `run` grant),
-//!   versions.
+//!   versions, and what each has, this one too (`machines::resources`).
 //! * `machine_run {machine, command, cwd?, timeout?, artifacts?}` — the run;
 //!   an approval here unless a permission covers it; waits up to 10
 //!   minutes.
@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use super::{source, tasks};
 use crate::machines::grants::Grant;
+use crate::machines::resources;
 use crate::mcp::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
 
 /// The longest `machine_run` may take here: an approval (10 minutes), the
@@ -79,7 +80,11 @@ pub fn register(r: &mut Registry) {
              session could run commands on or hand tasks to: each one's name, OS, shell (write \
              commands for it: zsh on a Mac, PowerShell on Windows), whether it is online, whether \
              this computer may run commands there now (its Run permission for this one: mayRun) \
-             and hand it tasks (mayTask), and its versions.",
+             and hand it tasks (mayTask), and its versions. `has` says what each one has, this \
+             computer included: how much memory and disk is free and how busy its processors \
+             are, the programs on it with their versions (Docker, Node.js, Xcode, …), whether \
+             ChatGPT is ready there, and how full each Claude plan is: use it to choose the one \
+             that can do the work and has room for it.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ToolAnnotations {
                 read_only_hint: Some(true),
@@ -88,7 +93,7 @@ pub fn register(r: &mut Registry) {
                 ..Default::default()
             },
         ),
-        |ctx: ToolCtx, _args: Value| async move { Ok(ToolOutput::json(list(&ctx))) },
+        |ctx: ToolCtx, _args: Value| async move { Ok(ToolOutput::json(list(&ctx).await)) },
     );
     r.add_with_limit(
         def(
@@ -355,9 +360,13 @@ pub fn register(r: &mut Registry) {
 }
 
 /// `machine_list`'s answer.
-pub fn list(ctx: &ToolCtx) -> Value {
+pub async fn list(ctx: &ToolCtx) -> Value {
     let state = &ctx.state;
     let peers = state.machines.store_read(|f| f.peers.clone());
+    let have = resources::peers::all(state, resources::peers::FRESH).await;
+    let has = |c: Option<&resources::peers::Computer>| {
+        c.and_then(|c| c.has.as_ref()).map(|r| r.for_session())
+    };
     let machines: Vec<Value> = peers
         .iter()
         .map(|p| {
@@ -384,6 +393,7 @@ pub fn list(ctx: &ToolCtx) -> Value {
                 "mayTask": why_task.is_none(),
                 "whyNotTask": why_task.filter(|_| why.is_none()),
                 "versions": p.versions,
+                "has": has(have.machines.iter().find(|c| c.machine == p.id)),
             })
         })
         .collect();
@@ -394,6 +404,7 @@ pub fn list(ctx: &ToolCtx) -> Value {
             "name": crate::machines::this_name(state),
             "os": crate::machines::protocol::this_os(),
             "shell": here.kind.as_str(),
+            "has": has(Some(&have.here)),
         },
         "machines": machines,
     })

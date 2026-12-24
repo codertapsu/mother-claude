@@ -20,10 +20,12 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use super::grants::Grant;
 use crate::chatgpt::routes::Standing;
 use crate::claude::model::{PlanUsage, PlanWindow, SessionStatus};
+use crate::orchestration::host::GIB;
 use crate::orchestration::{capacity, host};
 use crate::server::auth::Authed;
 use crate::server::context::ClientContext;
@@ -194,6 +196,54 @@ impl Resources {
         self
     }
 
+    /// The short form a session reads (`machine_list`): gigabytes and
+    /// percent, a program's version by its name.
+    pub fn for_session(&self) -> Value {
+        let gb = |bytes: u64| (bytes as f64 / GIB as f64 * 10.0).round() / 10.0;
+        let used = |windows: &[PlanWindow]| {
+            let used = windows
+                .iter()
+                .map(|w| (w.key.clone(), json!(w.pct.round() as i64)));
+            Value::Object(used.collect())
+        };
+        let programs = self.programs.as_ref().map(|programs| {
+            let said = programs.iter().map(|p| {
+                let version = p.version.as_deref().unwrap_or("installed");
+                let said = match p.running {
+                    Some(false) => json!(format!("{version}, its engine is not running")),
+                    _ => json!(version),
+                };
+                (p.name.clone(), said)
+            });
+            Value::Object(said.collect())
+        });
+        let measured = self.hardware.memory > 0;
+        json!({
+            "processors": self.hardware.cpus,
+            "processorKind": self.hardware.arch,
+            "processorsBusyPercent": self.room.busy.map(f64::round),
+            "memoryGb": measured.then(|| gb(self.hardware.memory)),
+            "freeMemoryGb": measured.then(|| gb(self.room.free_memory)),
+            "freeDiskGb": self.room.free_disk.map(gb),
+            "sessionsOpen": self.room.sessions,
+            "sessionsWorking": self.room.working,
+            "moreSessionsThatFit": self.room.fits,
+            "programs": programs,
+            "chatgpt": {
+                "state": self.chatgpt.state,
+                "plan": self.chatgpt.plan,
+                "makesPictures": self.chatgpt.images,
+                "usedPercent": used(&self.chatgpt.windows),
+                "usedUp": self.chatgpt.used_up,
+            },
+            "claude": self
+                .claude
+                .iter()
+                .map(|c| json!({ "account": c.account, "usedPercent": used(&c.windows) }))
+                .collect::<Vec<_>>(),
+        })
+    }
+
     /// Whether the same can be done there as with `other`: what is on it and
     /// answers, however busy it is.
     fn can_do_the_same(&self, other: &Self) -> bool {
@@ -336,7 +386,6 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn another_version_is_read_as_far_as_it_goes() {
@@ -375,6 +424,63 @@ mod tests {
             (80, 12)
         );
         assert_eq!(r.claude[0].windows[0].label, "fivehours");
+    }
+
+    #[test]
+    fn a_session_reads_it_in_gigabytes_and_percent() {
+        let program = |name: &str, version: Option<&str>, running| Program {
+            name: name.into(),
+            version: version.map(Into::into),
+            running,
+            ..Default::default()
+        };
+        let r = Resources {
+            hardware: Hardware {
+                cpus: 12,
+                memory: 64 * GIB,
+                ..Default::default()
+            },
+            room: Room {
+                free_memory: 41 * GIB + GIB / 4,
+                busy: Some(6.6),
+                ..Default::default()
+            },
+            programs: Some(vec![
+                program("git", Some("2.54.0"), None),
+                program("docker", Some("29.1"), Some(false)),
+                program("adb", None, None),
+            ]),
+            claude: vec![ClaudeThere {
+                account: "Work".into(),
+                windows: vec![PlanWindow {
+                    key: "five_hour".into(),
+                    pct: 42.4,
+                    ..Default::default()
+                }],
+                read_at: None,
+            }],
+            ..Default::default()
+        };
+        let v = r.for_session();
+        assert_eq!(
+            (&v["memoryGb"], &v["freeMemoryGb"]),
+            (&json!(64.0), &json!(41.3))
+        );
+        assert_eq!(v["processorsBusyPercent"], 7.0);
+        assert_eq!(
+            v["programs"],
+            json!({ "git": "2.54.0", "docker": "29.1, its engine is not running", "adb": "installed" })
+        );
+        assert_eq!(
+            v["claude"],
+            json!([{ "account": "Work", "usedPercent": { "five_hour": 42 } }])
+        );
+        // Nothing measured: nothing claimed.
+        let v = Resources::default().for_session();
+        assert_eq!(
+            (&v["freeMemoryGb"], &v["programs"]),
+            (&Value::Null, &Value::Null)
+        );
     }
 
     #[test]

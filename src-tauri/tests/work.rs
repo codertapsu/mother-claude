@@ -517,11 +517,22 @@ async fn without_the_run_grant_nothing_runs_there() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_brings_back_its_output_and_exit_code_from_a_work_folder_at_the_session_s_code() {
     let w = world().await;
+    w.b.st
+        .machines
+        .resources
+        .use_programs(vec![mother_claude_lib::machines::resources::Program {
+            name: "docker".into(),
+            version: Some("29.10.2".into()),
+            ..Default::default()
+        }]);
     let list = w.a.tool("machine_list", json!({})).await;
-    assert_eq!(
-        list["structuredContent"]["machines"][0]["mayRun"], true,
-        "{list}"
-    );
+    let list = &list["structuredContent"];
+    assert_eq!(list["machines"][0]["mayRun"], true, "{list}");
+    // And what each computer has, to choose by.
+    let there = &list["machines"][0]["has"];
+    assert_eq!(there["programs"], json!({ "docker": "29.10.2" }), "{list}");
+    assert_eq!(there["chatgpt"]["state"], "missing");
+    assert_eq!(list["thisComputer"]["has"]["programs"], json!({}));
     // The session's uncommitted change and an untracked file travel.
     put(&w.r.a, "a.txt", "alpha, changed on A\n");
     put(&w.r.a, "notes/new.txt", "untracked on A\n");
