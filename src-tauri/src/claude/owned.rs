@@ -1019,8 +1019,19 @@ pub(crate) async fn live_elsewhere(state: &AppState, id: &str) -> bool {
     state.find_session(id).await.is_some_and(|s| s.live)
 }
 
+/// Whether a conversation is an API server's client's
+/// (`bridge::claude_api`), also between its requests, when no process has it
+/// open: that client goes on in it, and may delete it for good.
+async fn is_an_api_clients(state: &AppState, id: &str) -> bool {
+    let (st, id) = (state.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || crate::bridge::claude_api::admin::find(&st, &id).is_some())
+        .await
+        .unwrap_or(false)
+}
+
 /// Continue session `id` (running in `cwd`) on behalf of `caller`: fork when
-/// asked or when it is live in another process, else resume in place.
+/// asked, when it is live in another process or an API server's client's
+/// (docs/CLAUDE-API.md: nothing else writes into one), else resume in place.
 pub async fn continue_as(
     state: &AppState,
     caller: Caller,
@@ -1109,7 +1120,10 @@ pub async fn continue_as(
     }
     let model = req.model.as_deref().map(validate_model).transpose()?;
     let images = validate_images(&req.images)?;
-    let fork = req.fork.unwrap_or(false) || account != source || live_elsewhere(state, id).await;
+    let fork = req.fork.unwrap_or(false)
+        || account != source
+        || live_elsewhere(state, id).await
+        || is_an_api_clients(state, id).await;
     let mut prompt = req.prompt.unwrap_or_default();
     if prompt.len() > MAX_TEXT_BYTES {
         return Err(ApiError::unprocessable(

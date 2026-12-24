@@ -177,7 +177,7 @@ fn answered(state: &AppState, dir: &FsPath) -> Vec<Record> {
         .api
         .records_in(dir)
         .into_iter()
-        .filter(|r| !r.history.is_empty())
+        .filter(|r| !state.bridge.api.is_fresh(&r.id))
         .collect()
 }
 
@@ -273,8 +273,8 @@ pub async fn get_client(
     .into_response())
 }
 
-/// Finds a conversation's record among the known folders.
-fn find(state: &AppState, id: &str) -> Option<Record> {
+/// Finds a conversation's record among the known folders. Blocking.
+pub(crate) fn find(state: &AppState, id: &str) -> Option<Record> {
     if let Some(r) = state.bridge.api.with(id, |c| c.record.clone()) {
         return Some(r);
     }

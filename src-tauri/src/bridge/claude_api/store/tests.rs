@@ -189,16 +189,22 @@ fn records_are_kept_on_disk_once_answered() {
     let root = tempfile::tempdir().unwrap();
     let dir = Store::client_dir(root.path(), &client("c")).unwrap();
     let store = Store::new(None, None);
-    store.insert(record(B, "s", &[]), dir.clone());
-    store.release(B);
-    let file = dir.join("conversations").join(format!("{B}.json"));
-    assert!(
-        !file.exists(),
-        "a conversation that never answered is not written"
-    );
+    // One with another's history (a fork) neither.
+    for (id, history) in [(B, &[][..]), (A, &["x", "y"])] {
+        store.insert(record(id, "s", history), dir.clone());
+        store.release(id);
+        let file = dir.join("conversations").join(format!("{id}.json"));
+        assert!(
+            !file.exists(),
+            "a conversation that never answered is not written"
+        );
+    }
 
-    store.insert(record(A, "s", &["x", "y"]), dir.clone());
-    store.release(A);
+    for id in [A, B] {
+        store.with(id, |c| c.fresh = false);
+        store.release(id);
+    }
+    assert!(store.forget(B).is_some());
     let file = dir.join("conversations").join(format!("{A}.json"));
     assert!(file.is_file());
     #[cfg(unix)]

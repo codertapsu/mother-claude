@@ -365,6 +365,7 @@ pub async fn create(
     if let Some(only) = mount.defaults.only_account() {
         if account != only {
             state.bridge.api.spares.discard(&state, &id);
+            forget_unanswered(&state, &id).await;
             state.bridge.api.release(&id);
             return cx.fail(ApiError::not_found(format!(
                 "{CONVERSATION_HEADER}: no conversation {id} for this client"
@@ -1375,6 +1376,7 @@ fn record_answer(
         }
         c.waiting = calls;
         c.settling = true;
+        c.fresh = false;
     });
 }
 
@@ -1410,34 +1412,44 @@ async fn interrupt(state: &AppState, id: &str) {
         .await;
 }
 
-/// A turn that failed: interrupted if it still runs, the conversation freed
-/// (and forgotten, when it never answered).
-async fn abandon(state: &AppState, id: &str, op: &Operation) {
+/// A turn that failed: interrupted if it still runs, the conversation freed —
+/// or its process closed, when it was `dropped` for never having answered
+/// ([`drop_unanswered`]).
+async fn abandon(state: &AppState, id: &str, op: &Operation, dropped: bool) {
     if !op.is_finished() {
         interrupt(state, id).await;
+    }
+    if dropped {
+        close_dropped(state, id).await;
+        return;
     }
     state.bridge.api.with(id, |c| {
         c.op = None;
         c.cursor = 0;
         c.waiting.clear();
     });
-    forget_unanswered(state, id).await;
     state.bridge.api.release(id);
 }
 
-/// A new conversation that never answered is not kept: closed and
-/// forgotten.
+/// A conversation that never answered is not kept, a fork that goes on from
+/// another's history neither: closed and forgotten.
 async fn forget_unanswered(state: &AppState, id: &str) {
-    let unanswered = state
-        .bridge
-        .api
-        .with(id, |c| c.record.history.is_empty())
-        .unwrap_or(false);
-    if unanswered {
-        if state.bridge.thread(id).await.is_some() {
-            close_conversation(state, id).await;
-        }
-        state.bridge.api.forget(id);
+    if drop_unanswered(state, id) {
+        close_dropped(state, id).await;
+    }
+}
+
+/// Forgets a conversation that never answered. Whether it was one: its
+/// process is still to be closed ([`close_dropped`]). At once, so a client
+/// that hears of the failure and asks again never meets it.
+fn drop_unanswered(state: &AppState, id: &str) -> bool {
+    let api = &state.bridge.api;
+    api.is_fresh(id) && api.forget(id).is_some()
+}
+
+async fn close_dropped(state: &AppState, id: &str) {
+    if state.bridge.thread(id).await.is_some() {
+        close_conversation(state, id).await;
     }
 }
 
@@ -1491,15 +1503,17 @@ fn answer(
             Ok(()) => {
                 // The client went away before the answer was whole.
                 drop(frames);
-                abandon(&state, &id, &op).await;
+                let dropped = drop_unanswered(&state, &id);
+                abandon(&state, &id, &op, dropped).await;
             }
             Err(e) => {
+                let dropped = drop_unanswered(&state, &id);
                 if let Some(tx) = &frames {
                     let _ = tx.send(Err(e.clone()));
                 }
                 drop(frames);
                 let _ = done.send(Err(e));
-                abandon(&state, &id, &op).await;
+                abandon(&state, &id, &op, dropped).await;
             }
         }
     });

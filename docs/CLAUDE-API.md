@@ -168,7 +168,8 @@ client's: the dashboard's composer, a session's `session_send` and anything
 else that would add a turn are refused (`409 claude_api_conversation`;
 `SessionSummary.control` says so, `claude_api`), since the model would then
 hold an exchange the client never saw. It can be read (`session_read`), its
-turn interrupted, and it can be stopped.
+turn interrupted, and it can be stopped. Continuing one that no process has
+open makes a copy, a session of your own: the client's stays as it was.
 
 ## Tools
 

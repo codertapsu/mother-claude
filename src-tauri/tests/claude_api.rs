@@ -14,6 +14,7 @@ use std::time::Duration;
 use mother_claude_lib::bridge::claude_api::sweep;
 use mother_claude_lib::bridge::control::{self, BridgeDefaults};
 use mother_claude_lib::bridge::{BridgeConfig, TokenPolicy};
+use mother_claude_lib::claude::secrets::Secret;
 use mother_claude_lib::claude::ClaudeHome;
 use mother_claude_lib::server::auth::Auth;
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
@@ -886,6 +887,97 @@ async fn clients_are_kept_apart_and_can_be_deleted() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(list("Beta").await, 0);
+}
+
+/// One message of a conversation of its own.
+fn one_message(text: &str) -> Value {
+    json!({ "model": "m", "max_tokens": 5, "messages": [{ "role": "user", "content": text }] })
+}
+
+/// A conversation's id: `text` answered, on `api`.
+async fn asked(api: &str, text: &str) -> String {
+    let (s, h, v) = messages(api, one_message(text), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    conversation(&h)
+}
+
+/// `DELETE /v1/conversations/{id}` as a client sends it.
+async fn delete_one(api: &str, id: &str, headers: &[(&str, &str)]) -> (StatusCode, Value) {
+    let mut r = reqwest::Client::new().delete(format!("{api}/v1/conversations/{id}"));
+    for (k, v) in headers {
+        r = r.header(*k, *v);
+    }
+    let resp = r.send().await.unwrap();
+    (resp.status(), resp.json().await.unwrap())
+}
+
+/// A conversation that never answered is not kept, nor a fork that goes on
+/// from another's history: the one it was forked from stays as it was.
+#[tokio::test]
+async fn what_never_answered_is_not_kept() {
+    let f = boot().await;
+    let api = f.start(BridgeDefaults::default()).await;
+    let source = asked(&api, "a source").await;
+    let (s, ..) = messages(&api, one_message("APIERR:overloaded"), &[]).await;
+    assert_eq!(s.as_u16(), 529);
+    let other_settings = json!({ "model": "m", "max_tokens": 5, "system": "Another.",
+        "messages": [{ "role": "user", "content": "APIERR:overloaded" }] });
+    let (s, ..) = messages(&api, other_settings, &[("x-conversation-id", &source)]).await;
+    assert_eq!(s.as_u16(), 529);
+    let list = reqwest::get(format!("{api}/v1/conversations"));
+    let list: Value = list.await.unwrap().json().await.unwrap();
+    assert_eq!(list["data"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["data"][0]["id"], source.as_str());
+}
+
+/// An added server started with `defaults`: where it listens.
+async fn add_and_start(f: &Fixture, name: &str, defaults: BridgeDefaults) -> String {
+    let server = control::add_server(&f.st, name, Some(0), defaults).await;
+    let id = server.unwrap().id.clone();
+    let started = control::start_server(&f.st, &id, None, TokenPolicy::Local).await;
+    let port = started.unwrap().bound_port().unwrap();
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Servers keep their clients in one folder unless told otherwise. One that
+/// runs as one account shows its own conversations only: another account's
+/// does not exist there, to read or to delete.
+#[tokio::test]
+async fn a_server_for_one_account_shows_only_its_own() {
+    let f = boot().await;
+    let main = f.start(BridgeDefaults::default()).await;
+    let theirs = asked(&main, "one").await;
+    let secret = Secret::new("sk-ant-oat01-another-account-of-this-test");
+    let work =
+        f.st.accounts
+            .add_token("Work", Some(&secret), None)
+            .unwrap();
+    let only = BridgeDefaults {
+        account: Some(work.id.clone()),
+        account_only: true,
+        ..Default::default()
+    };
+    let only = add_and_start(&f, "Work only", only).await;
+    let mine = asked(&only, "one").await;
+    let list = |api: &str| {
+        let list = reqwest::get(format!("{api}/v1/conversations"));
+        async move {
+            let list: Value = list.await.unwrap().json().await.unwrap();
+            let mut ids: Vec<String> = (list["data"].as_array().unwrap().iter())
+                .map(|c| c["id"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    assert_eq!(list(&only).await, [mine.as_str()]);
+    let there = reqwest::get(format!("{only}/v1/conversations/{theirs}")).await;
+    assert_eq!(there.unwrap().status(), StatusCode::NOT_FOUND);
+    let (s, _) = delete_one(&only, &theirs, &[]).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let mut both = vec![theirs, mine];
+    both.sort();
+    assert_eq!(list(&main).await, both, "one for any account shows both");
 }
 
 /// An application chooses its own folders with `X-Client-Id`

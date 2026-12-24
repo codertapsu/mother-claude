@@ -268,6 +268,15 @@ fn caller_dir(
     super::routes::root_of(state, mount).map(|root| root.join(client.id))
 }
 
+/// The caller's conversations this server shows, newest first: never another
+/// account's on one that runs only as its own (docs/ACCOUNTS.md §13.5).
+fn shown(state: &AppState, mount: &MountPolicy, dir: &std::path::Path) -> Vec<Record> {
+    let only = mount.only_account();
+    let mut records = state.bridge.api.records_in(dir);
+    records.retain(|r| only.is_none_or(|a| r.account == a));
+    records
+}
+
 /// A conversation as a client sees it (`messages` when asked).
 pub fn conversation_view(state: &AppState, r: &Record, messages: bool) -> Value {
     let status = match state.bridge.api.state_of(&r.id) {
@@ -320,12 +329,9 @@ pub async fn list_conversations(
             &[],
         );
     };
-    let views: Vec<Value> = state
-        .bridge
-        .api
-        .records_in(&dir)
+    let views: Vec<Value> = shown(&state, &mount, &dir)
         .iter()
-        .filter(|r| !r.history.is_empty())
+        .filter(|r| !state.bridge.api.is_fresh(&r.id))
         .map(|r| conversation_view(&state, r, false))
         .collect();
     ok(&rid, api_models_page(views, &query), &[])
@@ -346,12 +352,9 @@ pub async fn get_conversation(
     }
     let user = query.get("user_id").map(String::as_str);
     let found = caller_dir(&state, &mount, &ctx, &headers, user).and_then(|dir| {
-        state
-            .bridge
-            .api
-            .records_in(&dir)
+        shown(&state, &mount, &dir)
             .into_iter()
-            .find(|r| r.id == id && !r.history.is_empty())
+            .find(|r| r.id == id && !state.bridge.api.is_fresh(&r.id))
     });
     match found {
         Some(r) => ok(&rid, conversation_view(&state, &r, true), &[]),
@@ -378,7 +381,7 @@ pub async fn delete_conversation(
     let Some(dir) = caller_dir(&state, &mount, &ctx, &headers, user) else {
         return ApiError::not_found(format!("conversation: {id}")).respond(&rid);
     };
-    let mine = state.bridge.api.records_in(&dir).iter().any(|r| r.id == id);
+    let mine = shown(&state, &mount, &dir).iter().any(|r| r.id == id);
     if !mine {
         return ApiError::not_found(format!("conversation: {id}")).respond(&rid);
     }

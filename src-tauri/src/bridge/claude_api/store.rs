@@ -208,6 +208,9 @@ pub struct Conv {
     /// Its answer is with the client and recorded; the turn is still ending.
     /// A request that continues it waits for that, rather than start another.
     pub settling: bool,
+    /// It has not answered yet, whatever history it goes on from: nothing of
+    /// it is kept should its first request fail.
+    pub fresh: bool,
     /// Its Claude Code session is open in the host.
     pub open: bool,
     /// A turn waiting on the client's tool results, and how far its events
@@ -388,6 +391,7 @@ impl Store {
                 dir: client_dir.to_path_buf(),
                 busy: false,
                 settling: false,
+                fresh: false,
                 open: false,
                 op: None,
                 cursor: 0,
@@ -501,6 +505,7 @@ impl Store {
                 dir,
                 busy: true,
                 settling: false,
+                fresh: true,
                 open: false,
                 op: None,
                 cursor: 0,
@@ -521,13 +526,11 @@ impl Store {
             c.busy = false;
             c.settling = false;
             c.last_used = Instant::now();
-            (c.dir.clone(), c.record.clone())
-        });
-        if let Some((dir, record)) = saved {
             // A conversation that never answered is not kept.
-            if !record.history.is_empty() {
-                Self::save(&dir, &record);
-            }
+            (!c.fresh).then(|| (c.dir.clone(), c.record.clone()))
+        });
+        if let Some((dir, record)) = saved.flatten() {
+            Self::save(&dir, &record);
         }
         self.released.notify_waiters();
     }
@@ -536,13 +539,11 @@ impl Store {
         let path = dir
             .join("conversations")
             .join(format!("{}.json", record.id));
-        match serde_json::to_vec_pretty(record) {
-            Ok(bytes) => {
-                if let Err(e) = write_private(&path, &bytes) {
-                    tracing::warn!(error = %e, id = %record.id, "could not save an API conversation");
-                }
-            }
-            Err(e) => tracing::warn!(error = %e, "could not serialise an API conversation"),
+        let saved = serde_json::to_vec_pretty(record)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| write_private(&path, &bytes));
+        if let Err(e) = &saved {
+            tracing::warn!(error = %e, id = %record.id, "could not save an API conversation");
         }
     }
 
@@ -571,7 +572,13 @@ impl Store {
     pub fn forget(&self, id: &str) -> Option<Conv> {
         lock(&self.calls).remove(id);
         let conv = lock(&self.convs).remove(id)?;
-        let _ = std::fs::remove_file(conv.dir.join("conversations").join(format!("{id}.json")));
+        let record = conv.dir.join("conversations").join(format!("{id}.json"));
+        match std::fs::remove_file(record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(error = %e, id, "could not remove an API conversation's record");
+            }
+            _ => {}
+        }
         self.released.notify_waiters();
         Some(conv)
     }
@@ -624,6 +631,11 @@ impl Store {
             .collect();
         out.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
         out
+    }
+
+    /// Whether a conversation has not answered yet: no client is shown it.
+    pub fn is_fresh(&self, id: &str) -> bool {
+        self.with(id, |c| c.fresh).unwrap_or(false)
     }
 
     /// Whether a conversation is answering a request now, or waits on the

@@ -1081,6 +1081,30 @@ async fn continue_forks_when_live_elsewhere_and_resumes_when_ended() {
     );
 }
 
+/// An API server's client's conversation is that client's also between its
+/// requests, when no process has it open: it goes on in it, and may delete it
+/// for good. Going on with it here is a copy.
+#[tokio::test]
+async fn continuing_an_api_clients_conversation_copies_it() {
+    use mother_claude_lib::bridge::claude_api::store::Record;
+    let f = Fixture::new();
+    let theirs = "2d2e9c5e-3a52-4d4c-9d59-5f0b9a1e2c3d";
+    let record = Record {
+        id: theirs.into(),
+        ..Default::default()
+    };
+    f.st.bridge.api.insert(record, f.cwd.path().to_path_buf());
+    f.st.bridge.api.release(theirs);
+    let ours = owned::continue_as(&f.st, PLAIN, theirs, &f.cwd(), ContinueRequest::default())
+        .await
+        .unwrap();
+    assert_ne!(ours, theirs);
+    wait_for("argv", || !f.log().is_empty()).await;
+    let line = f.log()[0]["argv"].to_string();
+    assert!(line.contains(&format!("\"--resume\",\"{theirs}\",\"--fork-session\"")));
+    owned::kill(&f.st, &ours).await.unwrap();
+}
+
 /// A message sent while Claude works waits at the CLI only until Claude
 /// takes it in — into the running turn at its next step (`command_lifecycle`
 /// "started"), not when that turn ends. Send now makes the turn take it at
