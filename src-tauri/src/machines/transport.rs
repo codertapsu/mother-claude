@@ -25,8 +25,10 @@ use axum::extract::ConnectInfo;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
-use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver, UserData};
-use iroh::endpoint::{presets, Connection};
+use iroh::address_lookup::{
+    DnsAddressLookup, MemoryLookup, PkarrPublisher, PkarrResolver, UserData,
+};
+use iroh::endpoint::{presets, Builder, Connection};
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode as IrohRelayMode, RelayUrl, SecretKey,
 };
@@ -235,7 +237,7 @@ async fn start_inner(state: &AppState) -> Result<Endpoint, String> {
     }
     let mut mdns = None;
     if let Some(memory) = &test_lookup {
-        builder = builder.address_lookup(memory.clone());
+        builder = in_process(builder, memory)?;
     } else {
         if relay.mode == RelayMode::Public {
             builder = builder
@@ -276,6 +278,18 @@ async fn start_inner(state: &AppState) -> Result<Endpoint, String> {
     drop(net);
     super::publish(state, "transport");
     Ok(endpoint)
+}
+
+/// Tests: an endpoint that the others of its process find through `lookup`
+/// and meet on the loopback alone: its address stays when a Wi-Fi drops, and
+/// no test opens a port to the network. (A network that changes still makes
+/// iroh look at its connections anew, which may hold a test up.)
+fn in_process(builder: Builder, lookup: &MemoryLookup) -> Result<Builder, String> {
+    let bound = builder
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0));
+    let builder = bound.map_err(|e| format!("The loopback could not be used: {e}"))?;
+    Ok(builder.address_lookup(lookup.clone()))
 }
 
 /// Stops the endpoint (Machines no longer in use, or a setting changed).
@@ -363,7 +377,7 @@ pub async fn bind_rendezvous(
     }
     let test_lookup = state.machines.test_lookup();
     if let Some(memory) = &test_lookup {
-        builder = builder.address_lookup(memory.clone());
+        builder = in_process(builder, memory)?;
     } else {
         if relay.mode == RelayMode::Public {
             builder = builder.address_lookup(PkarrPublisher::n0_dns());
