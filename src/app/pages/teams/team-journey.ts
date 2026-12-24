@@ -6,10 +6,12 @@ import {
   Integration,
   RoleDef,
   TeamTemplate,
+  byChatGpt,
   checksOf,
   finalReviewWords,
   finishWords,
   machineWords,
+  prefersChatGpt,
   runsGateUnasked,
 } from '../../core/teams';
 import { IconName } from '../../shared/icon.component';
@@ -137,7 +139,9 @@ function laneDetail(t: TeamTemplate, roles: RoleDef[]): string {
   const r = roles[0];
   const parts: string[] = [];
   const model = str(r.model);
-  if (model) parts.push(model);
+  if (byChatGpt(r)) parts.push('ChatGPT');
+  if (prefersChatGpt(r)) parts.push(tr('ChatGPT, else Claude'));
+  else if (model) parts.push(model);
   if (roles.length > 1)
     parts.push(tr('{n} roles of one kind: the first free one takes a task', { n: roles.length }));
   if (r.readOnly) parts.push(tr('changes nothing'));

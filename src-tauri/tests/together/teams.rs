@@ -264,6 +264,63 @@ impl Team {
     }
 }
 
+/// A role that prefers ChatGPT is ChatGPT's where a computer has it as its
+/// team starts, and Claude's, as the template sets it, where none has or its
+/// starter says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_that_prefers_chatgpt_gets_it_where_there_is_one() {
+    sessions_run();
+    let m = machine(&MemoryLookup::new()).await;
+    let template = json!({
+        "id": "posts", "name": "Posts",
+        "roles": [
+            { "id": "lead", "title": "Lead", "lead": true },
+            { "id": "writer", "title": "Writer", "prefers": "chatgpt", "model": "sonnet",
+              "paths": ["copy/**"] },
+        ],
+    });
+    let body = json!({ "template": template });
+    let (s, v) = m.call("POST", "/team-templates", Some(body)).await;
+    assert!(s.is_success(), "{v}");
+    assert_eq!(v["roles"][1]["prefers"], "chatgpt", "{v}");
+    let start = |folder: &'static str, overrides: Value| {
+        let m = &m;
+        async move {
+            let project = m.folder(folder);
+            m.trusts(&project);
+            let body = json!({ "project": project, "template": "posts", "overrides": overrides });
+            let (s, v) = m.call("POST", "/teams", Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            m.st.teams.get(v["id"].as_str().unwrap()).unwrap()
+        }
+    };
+    let writer = |t: &mother_claude_lib::orchestration::teams::Team| {
+        let r = t.role("writer").unwrap();
+        assert!(r.prefers.is_none(), "a team's role says who runs it");
+        (r.is_chatgpt(), r.model.clone())
+    };
+    let claudes = (false, Some("sonnet".to_string()));
+
+    // No computer has it.
+    assert_eq!(writer(&start("one", json!({})).await), claudes);
+
+    // This one has it now.
+    let _codex = chatgpt_on(&m, json!({})).await;
+    let team = start("two", json!({})).await;
+    assert_eq!(writer(&team), (true, None));
+    let said = json!({ "writer": { "assistant": "claude" } });
+    assert_eq!(writer(&start("three", said).await), claudes);
+
+    // One that joins a running team is settled as it does.
+    let role = json!({ "id": "designer", "title": "Designer", "prefers": "chatgpt" });
+    let path = format!("/teams/{}/roles", team.id);
+    let (s, v) = m.call("POST", &path, Some(json!({ "role": role }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = m.st.teams.get(&team.id).unwrap();
+    let designer = team.role("designer").unwrap();
+    assert!(designer.is_chatgpt() && designer.prefers.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn chatgpt_runs_a_role_from_its_start_to_its_stop() {
     let t = team(json!({})).await;

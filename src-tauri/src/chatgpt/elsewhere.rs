@@ -209,6 +209,30 @@ pub(crate) async fn find(
     }
 }
 
+/// Whether a role of a team started here could be ChatGPT's (`RoleDef::
+/// prefers`): one is ready here, or on a paired computer that runs roles for
+/// this one. One whose plan is used up for now counts too: its roles wait
+/// for it.
+pub(crate) async fn for_roles(state: &AppState) -> bool {
+    let has_it = |has: &Resources| match cannot("", has, Use::Role) {
+        None => true,
+        Some((code, _)) => code == "chatgpt_limit",
+    };
+    if state.chatgpt.is_on() && has_it(&m::resources::here(state).await) {
+        return true;
+    }
+    let known = peers::all(state, KNOWN_FOR).await;
+    let all = state.machines.store_read(|f| f.peers.clone());
+    let mut can = all
+        .iter()
+        .filter(|p| not_allowed(state, p, Use::Role).is_none());
+    can.any(|p| {
+        let c = known.machines.iter().find(|c| c.machine == p.id);
+        let has = c.and_then(|c| c.has.as_ref().filter(|_| c.silent.is_none()));
+        has.is_some_and(|h| has_it(h))
+    })
+}
+
 /// This computer's own.
 async fn here(state: &AppState, what: Use) -> Result<(), ToolError> {
     if what == Use::Role {

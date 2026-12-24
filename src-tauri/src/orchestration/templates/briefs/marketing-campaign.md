@@ -8,7 +8,8 @@ Deliverables:
 1. research/focus-mode.md: what this audience says about focus and distractions (forums, reviews, surveys), the words they use, and what Toggl Track, Clockify and Harvest say about focus, each with its source.
 2. campaign/plan.md: the one message, three points that support it, the channels (email, LinkedIn, Instagram, our blog) and a calendar from 27 January to 14 February.
 3. copy/: the landing page (headline, subheading, three feature blocks, five questions and answers, the call to action), two launch emails (the announcement, and a reminder a week later), and three ads of at most 90 characters.
-4. social/: six LinkedIn posts and six Instagram captions, each with the picture it needs described, and social/calendar.csv (date, channel, file).
+4. social/: six LinkedIn posts and six Instagram captions, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).
+5. art/: a square picture for each Instagram caption, with at most six words on it.
 
 Facts only from this brief and the research: no prices, and no claim about a competitor that the research cannot show. Nothing is sent or posted.
 

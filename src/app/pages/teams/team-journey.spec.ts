@@ -140,6 +140,12 @@ describe('teamJourney', () => {
     const path = j.beats.filter((b) => b.station === 'work' && b.tone === 'go');
     expect(path.map((b) => b.lanes?.[0])).toEqual(['researcher', 'copywriter', 'brand-reviewer']);
     expect(path[2].caption).toBe('Brand reviewer checks what Copywriter finished.');
+    // Who runs each role, where that is ChatGPT.
+    const lanes = j.stations.find((s) => s.id === 'work')?.lanes ?? [];
+    const detail = (id: string) => lanes.find((l) => l.id === id)?.detail;
+    expect(detail('designer')).toBe('ChatGPT');
+    expect(detail('social')).toBe('ChatGPT, else Claude');
+    expect(detail('researcher')).toBe('sonnet');
     // A send-back goes to the last role on the way that writes.
     expect(j.beats.find((b) => b.station === 'work' && b.tone === 'back')?.lanes).toEqual([
       'copywriter',

@@ -15,6 +15,7 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import {
   DANGEROUS_MODES,
   byChatGpt,
+  prefersChatGpt,
   GATE_CHECK,
   HOME_FOLDER,
   RoleDef,
@@ -555,10 +556,13 @@ export class TemplateImportSheetComponent {
         ? `${r.model} · ${effort}`
         : r.model
       : tr('the model Mother Claude chooses');
-    return tr('It runs on {model}; permissions: {mode}.', {
-      model,
-      mode: modeLabel(r.permissionMode),
-    });
+    const mode = modeLabel(r.permissionMode);
+    return prefersChatGpt(r)
+      ? tr(
+          'ChatGPT runs it where one of your computers has it; else it runs on {model}; permissions: {mode}.',
+          { model, mode },
+        )
+      : tr('It runs on {model}; permissions: {mode}.', { model, mode });
   }
 
   protected readonly gateLine = computed(() => {

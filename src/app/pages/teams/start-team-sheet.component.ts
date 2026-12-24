@@ -44,6 +44,8 @@ import {
   byChatGpt,
   finalReviewWords,
   giveTo,
+  prefersChatGpt,
+  settleRole,
   machineWords,
   needsDangerous,
   projectNameProblem,
@@ -995,10 +997,16 @@ export class StartTeamSheetComponent {
       (r) => !!r.folder && !!this.folders()[r.folder]?.machine && !!this.folders()[r.folder]?.path,
     ),
   );
-  /** The template's roles as the choices made here have them. */
-  protected readonly effective = computed(() =>
-    applyOverrides(this.template()?.roles ?? [], this.overrides()),
+  /** The template's roles, each with somebody to run it: one that prefers
+   * ChatGPT is its as the person said, else where a computer has it. */
+  private readonly settled = computed(() =>
+    (this.template()?.roles ?? []).map((r) => {
+      const said = this.overrides()[r.id]?.assistant;
+      return settleRole(r, said ? said === 'chatgpt' : !!this.places.best());
+    }),
   );
+  /** … as the choices made here have them. */
+  protected readonly effective = computed(() => applyOverrides(this.settled(), this.overrides()));
   /** The ones Claude runs: they have an account. */
   protected readonly claudes = computed(() => this.effective().filter((r) => !byChatGpt(r)));
   /** The ones ChatGPT runs, by title. */
@@ -1012,7 +1020,9 @@ export class StartTeamSheetComponent {
   protected readonly planWords = computed(() => {
     const p = this.places.best();
     if (!p) {
-      return tr('No computer of yours has a ChatGPT that is ready: they wait until one has.');
+      return tr(
+        'No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.',
+      );
     }
     if (p.usedUp) return tr('Its plan is used up for now: they wait until there is room again.');
     return p.plan
@@ -1281,7 +1291,7 @@ export class StartTeamSheetComponent {
    * "no change" stands for. */
   protected offered(r: RoleDef): RoleDef {
     const o = this.overrides()[r.id];
-    const as = this.template()?.roles.find((x) => x.id === r.id) ?? r;
+    const as = this.settled().find((x) => x.id === r.id) ?? r;
     return o?.assistant ? giveTo(as, o.assistant) : as;
   }
 
@@ -1307,7 +1317,8 @@ export class StartTeamSheetComponent {
       const next: RoleOverride = {};
       if (machine !== undefined) next.machine = machine;
       if (autostart !== undefined) next.autostart = autostart;
-      if (byChatGpt(template) !== (to === 'chatgpt')) next.assistant = to;
+      const asked = template && prefersChatGpt(template);
+      if (asked || byChatGpt(template) !== (to === 'chatgpt')) next.assistant = to;
       return { ...o, [role]: next };
     });
   }
@@ -1405,6 +1416,11 @@ export class StartTeamSheetComponent {
     const overrides = Object.fromEntries(
       Object.entries(this.overrides()).filter(([, o]) => Object.keys(o).length > 0),
     ) as Record<string, RoleOverride>;
+    // Who runs a role that prefers ChatGPT: whoever was shown here.
+    for (const r of t.roles.filter(prefersChatGpt)) {
+      const assistant = this.effective().some((e) => e.id === r.id && byChatGpt(e));
+      overrides[r.id] = { assistant: assistant ? 'chatgpt' : 'claude', ...overrides[r.id] };
+    }
     const folders: Record<string, FolderBinding> = {};
     for (const s of this.slots()) {
       const f = this.folders()[s.id];

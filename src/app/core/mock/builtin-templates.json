@@ -1485,14 +1485,20 @@
   {
     "id": "marketing-campaign",
     "name": "Marketing campaign",
-    "description": "A campaign lead, a market researcher, a copywriter and a social media writer, with a brand reviewer who checks every piece before the lead accepts it. Nothing is sent or posted.",
+    "description": "A campaign lead, a market researcher, a copywriter, a social media writer and a designer, with a brand reviewer who checks every piece before the lead accepts it. Where one of your computers has ChatGPT, it writes and draws while Claude leads and checks. Nothing is sent or posted.",
     "category": "content",
     "examples": [
       {
         "title": "A launch campaign for a new feature",
         "setup": "A folder for the campaign (New project… makes one). Put your brand guide in brand/voice.md if you have one.",
-        "brief": "Plan and write the launch campaign for Focus mode, a new feature of TimeTrack, our time-tracking app for freelancers.\n\nWhat Focus mode does: one click silences notifications and blocks distracting sites for 25 or 50 minutes, tracks that time to the client and project you choose, and shows how much focused time each client got this week. It is in every plan, the free one included. Launch day: 3 February 2027.\n\nThe audience: freelance designers and developers who bill by the hour, mostly in Europe. The voice: brand/voice.md in this folder; without it, warm and direct, no hype and no exclamation marks.\n\nDeliverables:\n1. research/focus-mode.md: what this audience says about focus and distractions (forums, reviews, surveys), the words they use, and what Toggl Track, Clockify and Harvest say about focus, each with its source.\n2. campaign/plan.md: the one message, three points that support it, the channels (email, LinkedIn, Instagram, our blog) and a calendar from 27 January to 14 February.\n3. copy/: the landing page (headline, subheading, three feature blocks, five questions and answers, the call to action), two launch emails (the announcement, and a reminder a week later), and three ads of at most 90 characters.\n4. social/: six LinkedIn posts and six Instagram captions, each with the picture it needs described, and social/calendar.csv (date, channel, file).\n\nFacts only from this brief and the research: no prices, and no claim about a competitor that the research cannot show. Nothing is sent or posted.\n\nAsk me to approve the plan (the message and the calendar) before the copy is written.",
-        "outcome": "Research with sources, a plan with one message and a calendar, the landing page, two emails, three ads and twelve posts with their calendar; the brand reviewer checked every piece. Nothing is sent or posted."
+        "brief": "Plan and write the launch campaign for Focus mode, a new feature of TimeTrack, our time-tracking app for freelancers.\n\nWhat Focus mode does: one click silences notifications and blocks distracting sites for 25 or 50 minutes, tracks that time to the client and project you choose, and shows how much focused time each client got this week. It is in every plan, the free one included. Launch day: 3 February 2027.\n\nThe audience: freelance designers and developers who bill by the hour, mostly in Europe. The voice: brand/voice.md in this folder; without it, warm and direct, no hype and no exclamation marks.\n\nDeliverables:\n1. research/focus-mode.md: what this audience says about focus and distractions (forums, reviews, surveys), the words they use, and what Toggl Track, Clockify and Harvest say about focus, each with its source.\n2. campaign/plan.md: the one message, three points that support it, the channels (email, LinkedIn, Instagram, our blog) and a calendar from 27 January to 14 February.\n3. copy/: the landing page (headline, subheading, three feature blocks, five questions and answers, the call to action), two launch emails (the announcement, and a reminder a week later), and three ads of at most 90 characters.\n4. social/: six LinkedIn posts and six Instagram captions, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).\n5. art/: a square picture for each Instagram caption, with at most six words on it.\n\nFacts only from this brief and the research: no prices, and no claim about a competitor that the research cannot show. Nothing is sent or posted.\n\nAsk me to approve the plan (the message and the calendar) before the copy is written.",
+        "outcome": "Research with sources, a plan with one message and a calendar, the landing page, two emails, three ads, and twelve posts ready to paste with six pictures and their calendar; the brand reviewer checked every piece. Nothing is sent or posted."
+      },
+      {
+        "title": "Posts about a product one of your sessions knows",
+        "setup": "A folder for the campaign (New project… makes one). Under Sessions it may ask, add the session that works on the product: it stays as it is. ChatGPT, on this computer or a paired one, makes the pictures.",
+        "brief": "Make two weeks of social media posts for a product of mine, from what the session that works on it knows. I publish them myself.\n\nAsk that session first (you may ask it, and it goes on with its own work): what the product does today and for whom, which features are finished and worth showing, what is new since last month, which words we use for it, and what must not be promised. Write what it answers, with the date, to research/product.md. Every fact in a post comes from there or from this brief; what neither says, ask me.\n\nThe channels: our Facebook page and LinkedIn. The voice: brand/voice.md in this folder; without it, plain and friendly, no hype.\n\nDeliverables:\n1. research/product.md: what the session answered, one line for each fact.\n2. campaign/plan.md: who the posts are for, one message, the three features to show and why, and a calendar of two weeks.\n3. social/: three posts for Facebook and three for LinkedIn, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).\n4. art/: a square picture for each post, named as its post, with at most six words on it.\n\nNothing is posted: I copy the texts and the pictures from the goal's results.\n\nAsk me to approve the plan before the posts are written.",
+        "outcome": "What the session answered, a plan you approved, and six posts ready to paste, each with its picture, in the goal's Results: copy or save them, and publish them yourself."
       }
     ],
     "roles": [
@@ -1501,7 +1507,7 @@
         "title": "Campaign lead",
         "lead": true,
         "description": "Sets the message and the plan, and accepts every piece.",
-        "charter": "You run a campaign from the brief: the audience, one message, the channels and the calendar. Write a task for each piece, and accept a piece only when it carries the message in the brand's voice, with facts the brief or the research gives. Name the files each task must leave in its deliverables: Mother Claude checks each one when the task is finished, and your user reads them from the task.",
+        "charter": "You run a campaign from the brief: the audience, one message, the channels and the calendar. Write a task for each piece, a picture's after the words it goes with, and accept a piece only when it carries the message in the brand's voice, with facts the brief or the research gives. Words never wait for a picture: when one cannot be made, finish without it and tell your user. Name the files each task must leave in its deliverables: Mother Claude checks each one when the task is finished, and your user reads them from the task.",
         "model": "opus",
         "effort": "high",
         "permissionMode": "default",
@@ -1535,6 +1541,7 @@
         "title": "Copywriter",
         "description": "Writes the campaign's copy: pages, emails, ads.",
         "charter": "You write the campaign's copy (pages, emails, ads) from the message and the research, in the brand's voice and at the lengths the task names. Offer two versions of every headline. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
         "model": "sonnet",
         "effort": "high",
         "permissionMode": "acceptEdits",
@@ -1548,8 +1555,9 @@
       {
         "id": "social",
         "title": "Social media writer",
-        "description": "Writes the posts and their calendar.",
-        "charter": "You write the campaign's posts for each channel the plan names, within each channel's limits, with the picture each needs described, and the calendar of when each goes out. You never post anything. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "description": "Writes the posts, ready to paste, and their calendar.",
+        "charter": "You write the campaign's posts for each channel the plan names, within each channel's limits. Each post is a text file of its own that holds the post and nothing else, ready to paste (social/01-linkedin.txt). Describe the picture each needs in social/pictures.md (what it shows, the words on it, its shape), and keep the calendar of when each goes out. You never post anything. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
         "model": "sonnet",
         "effort": "medium",
         "permissionMode": "acceptEdits",
@@ -1561,10 +1569,23 @@
         ]
       },
       {
+        "id": "designer",
+        "title": "Designer",
+        "description": "Makes the picture each piece needs.",
+        "charter": "You make the campaign's pictures: one for each piece your task names, from the words it goes with and the brand's look, in the shape its channel uses, saved under that piece's name (art/01-linkedin.png). Put few words on a picture, spelled exactly as they were written, and no logo, person or product the brief does not give. Look at each one before you report it. When you cannot make a picture, say so and leave its description in art/, ready for somebody who can. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "assistant": "chatgpt",
+        "paths": [
+          "art/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
         "id": "brand-reviewer",
         "title": "Brand reviewer",
         "description": "Checks every piece against the brief and the brand; changes nothing.",
-        "charter": "You check each piece against the brief and the brand's voice: the message, every fact and number, the lengths, and any claim that needs proof or could mislead. Report pass or fail with the line and the reason. You change nothing.",
+        "charter": "You check each piece against the brief and the brand's voice: the message, every fact and number, the lengths, and any claim that needs proof or could mislead. On a picture, read every word letter by letter, and look for what the brief does not give. Report pass or fail with the line and the reason. You change nothing.",
         "model": "opus",
         "effort": "medium",
         "permissionMode": "plan",
@@ -1590,6 +1611,11 @@
         "note": "what the audience cares about"
       },
       {
+        "from": "social",
+        "to": "designer",
+        "note": "the picture each post needs"
+      },
+      {
         "from": "copywriter",
         "to": "brand-reviewer",
         "note": "the copy"
@@ -1598,6 +1624,11 @@
         "from": "social",
         "to": "brand-reviewer",
         "note": "the posts"
+      },
+      {
+        "from": "designer",
+        "to": "brand-reviewer",
+        "note": "the pictures"
       }
     ],
     "idleStopMinutes": 20,

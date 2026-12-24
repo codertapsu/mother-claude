@@ -150,6 +150,10 @@ export interface RoleDef {
   classes?: string[];
   /** Who runs it, when that is not Claude: `chatgpt`. */
   assistant?: string;
+  /** Who should run it where that is possible, when `assistant` names
+   * nobody: `chatgpt` where a computer has it, else Claude. Settled as a
+   * team starts. */
+  prefers?: string;
   /** The computer it runs on: a paired computer's name or id, or
    * `os:windows` / `os:macos` / `os:linux`. Absent: the team's computer. */
   machine?: string;
@@ -2811,13 +2815,29 @@ export function byChatGpt(r: { assistant?: unknown } | null | undefined): boolea
   return r?.assistant === 'chatgpt';
 }
 
-/** A role given to Claude or to ChatGPT: what only the one before has goes
- * with it — its model and effort, and for ChatGPT the worktree, the
- * permission mode, the budget and Claude Code's tools (the server's
- * `RoleDef::give_to`). */
+/** Whether a role is ChatGPT's where a computer has it, and Claude's
+ * otherwise. */
+export function prefersChatGpt(r: { assistant?: unknown; prefers?: unknown }): boolean {
+  return !r.assistant && r.prefers === 'chatgpt';
+}
+
+/** A template's role as its team starts with it: one that prefers ChatGPT is
+ * ChatGPT's when `there` is one, else Claude's as the template sets it (the
+ * server's `RoleDef::settle`). */
+export function settleRole(r: RoleDef, there: boolean): RoleDef {
+  return prefersChatGpt(r) ? giveTo(r, there ? 'chatgpt' : 'claude') : r;
+}
+
+/** A role given to Claude or to ChatGPT, whoever it prefers: what only the
+ * one before has goes with it — its model and effort, and for ChatGPT the
+ * worktree, the permission mode, the budget and Claude Code's tools (the
+ * server's `RoleDef::give_to`). */
 export function giveTo(r: RoleDef, to: RoleRunner): RoleDef {
-  if (byChatGpt(r) === (to === 'chatgpt')) return r;
+  const stays = byChatGpt(r) === (to === 'chatgpt');
+  if (stays && r.prefers === undefined) return r;
   const next: RoleDef = { ...r };
+  delete next.prefers;
+  if (stays) return next;
   for (const k of ['assistant', 'model', 'effort']) delete next[k];
   if (to === 'chatgpt') {
     next.assistant = to;

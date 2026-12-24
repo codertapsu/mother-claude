@@ -884,6 +884,13 @@ async fn add_asked(
     .await
 }
 
+/// Who runs a role that only says whom it prefers, settled as it joins a
+/// running team ([`RoleDef::settle`]).
+async fn settle(state: &AppState, role: &mut RoleDef) {
+    let there = role.prefers_chatgpt() && crate::chatgpt::elsewhere::for_roles(state).await;
+    role.settle(there);
+}
+
 /// `POST /api/teams/{id}/roles {role, account?}` → `201` the team: a role
 /// added to it (it starts when it has work, or with the team when it
 /// autostarts).
@@ -894,7 +901,8 @@ pub async fn add_role(
     Body(body): Body<Value>,
 ) -> ApiResult<Response> {
     let before = team_of(&state, &id)?;
-    let role = role_from(body.get("role"))?;
+    let mut role = role_from(body.get("role"))?;
+    settle(&state, &mut role).await;
     if before.role(&role.id).is_some() {
         return Err(ApiError::conflict(
             "role_exists",
@@ -948,8 +956,9 @@ pub async fn change_role(
     }
     let mut v = serde_json::to_value(&current).map_err(|e| ApiError::internal(e.to_string()))?;
     merge_patch(&mut v, &patch);
-    let changed: RoleDef = serde_json::from_value(v)
+    let mut changed: RoleDef = serde_json::from_value(v)
         .map_err(|e| ApiError::unprocessable("invalid_role", format!("Not a role: {e}")))?;
+    settle(&state, &mut changed).await;
     if changed.id != current.id {
         return Err(ApiError::unprocessable(
             "role_id_fixed",

@@ -3050,7 +3050,7 @@ mod tests {
         let lead = charter(&team, team.role("lead").unwrap());
         assert!(lead.contains("(\"copywriter\", ChatGPT)"), "{lead}");
         assert!(
-            lead.contains("ChatGPT runs \"copywriter\", \"social\" and"),
+            lead.contains("ChatGPT runs \"copywriter\", \"social\", \"designer\" and"),
             "{lead}"
         );
         assert!(!lead.contains("apply_patch"));

@@ -38,6 +38,7 @@ import {
   flowOf,
   folderTitleOf,
   foldersOf,
+  choiceOf,
   giveRole,
   roleIdProblem,
   roleOf,
@@ -251,16 +252,13 @@ let nextId = 0;
               [disabled]="!ed.editable()"
               (change)="give($any($event.target).value)"
             >
-              <option value="claude" [selected]="!chatgpt()">Claude</option>
-              <option value="chatgpt" [selected]="chatgpt()">ChatGPT</option>
+              <option value="claude" [selected]="runner() === 'claude'">Claude</option>
+              <option value="chatgpt" [selected]="runner() === 'chatgpt'">ChatGPT</option>
+              <option value="either" [selected]="runner() === 'either'">
+                {{ 'ChatGPT where a computer has it, else Claude' | t }}
+              </option>
             </select>
-            <span class="field-hint">{{
-              chatgpt()
-                ? ('ChatGPT writes, draws and reviews, on your ChatGPT plan. It changes only its own files and builds nothing; what it reads goes to OpenAI.'
-                  | t)
-                : ('Claude Code: it can build, test and commit. ChatGPT can run a role that writes, draws or reviews.'
-                  | t)
-            }}</span>
+            <span class="field-hint">{{ runnerHint() }}</span>
           </label>
         }
         <div class="two">
@@ -669,6 +667,26 @@ export class RolePanelComponent {
   private readonly id = computed(() => this.role()?.id ?? '');
   /** ChatGPT runs it. */
   protected readonly chatgpt = computed(() => byChatGpt(this.role()));
+  protected readonly runner = computed(() => {
+    const r = this.role();
+    return r ? choiceOf(r) : 'claude';
+  });
+  protected readonly runnerHint = computed(() => {
+    switch (this.runner()) {
+      case 'chatgpt':
+        return tr(
+          'ChatGPT writes, draws and reviews, on your ChatGPT plan. It changes only its own files and builds nothing; what it reads goes to OpenAI.',
+        );
+      case 'either':
+        return tr(
+          'Decided as a team starts: ChatGPT when one of your computers has it (what the role reads then goes to OpenAI), else Claude with what is set here.',
+        );
+      default:
+        return tr(
+          'Claude Code: it can build, test and commit. ChatGPT can run a role that writes, draws or reviews.',
+        );
+    }
+  });
   protected readonly efforts = computed<readonly string[]>(() =>
     this.chatgpt()
       ? effortsFor(this.own.models(), str(this.role()?.model) || undefined)
@@ -772,7 +790,7 @@ export class RolePanelComponent {
   }
 
   protected give(to: string): void {
-    const who = to === 'chatgpt' ? 'chatgpt' : 'claude';
+    const who = to === 'chatgpt' || to === 'either' ? to : 'claude';
     this.ed.apply(giveRole(this.ed.template(), this.id(), who));
   }
 

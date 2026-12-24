@@ -778,6 +778,48 @@ describe('StartTeamSheetComponent', () => {
       await choose('template', 'Posts');
       expect(field('runner-writer')).toBeNull();
     });
+
+    it('gives a role that prefers it to ChatGPT where a computer has it, as shown', async () => {
+      const prefers: TemplateEntry = {
+        ...posts,
+        roles: [posts.roles[0], { ...posts.roles[1], prefers: 'chatgpt' }],
+      };
+      const sent = async () => {
+        submit().click();
+        await settle();
+        const body = backend.bodyOf('POST /teams') as { overrides?: Record<string, object> };
+        return body.overrides;
+      };
+      asDesktop();
+      there('ready');
+      await render([prefers]);
+      await choose('project', 'shop');
+      expect(field('runner-writer').value).toBe('chatgpt');
+      expect(says()).toContain('ChatGPT runs Writer. What it reads there goes to OpenAI');
+      expect(field('model-writer').placeholder).toBe('ChatGPT’s own');
+      expect(await sent()).toEqual({ writer: { assistant: 'chatgpt' } });
+      // Claude's instead: as the template sets it.
+      await choose('runner-writer', 'Claude');
+      expect(says()).toBe('');
+      expect(field('model-writer').placeholder).toBe('sonnet');
+      expect(await sent()).toEqual({ writer: { assistant: 'claude' } });
+    });
+
+    it('leaves a role that prefers it to Claude where no computer has it', async () => {
+      asDesktop();
+      there('off');
+      const writer = { ...posts.roles[1], prefers: 'chatgpt' };
+      await render([{ ...posts, roles: [posts.roles[0], writer] }]);
+      await choose('project', 'shop');
+      expect(field('runner-writer')).toBeNull();
+      expect(says()).toBe('');
+      await type('input[name="model-writer"]', 'opus');
+      submit().click();
+      await settle();
+      expect(backend.bodyOf('POST /teams')).toMatchObject({
+        overrides: { writer: { assistant: 'claude', model: 'opus' } },
+      });
+    });
   });
 
   it("asks for each goal's plan as the template does, unless the person chooses", async () => {

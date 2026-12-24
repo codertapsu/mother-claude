@@ -5,6 +5,7 @@ use super::{
     handoff, Approvals, Approver, Check, Example, FinishStep, FolderSlot, GateRunner, Integration,
     Review, RoleDef, Stage, Template, OTHER_CLASS,
 };
+use crate::claude::model::Assistant;
 
 /// What every coding worker's charter ends with.
 const WORKER_HABITS: &str = "Work in small, reviewable steps. Run the tests that cover what you \
@@ -1505,16 +1506,26 @@ fn module_team() -> Template {
     }
 }
 
-/// A campaign from one brief: research, copy and posts, each checked
-/// against the brief and the brand before the lead accepts it.
+/// Given to ChatGPT where a computer of the user's has it, else Claude's
+/// with the settings it has here (docs/TEAMS.md "Who runs a role").
+fn chatgpts_if_there(mut r: RoleDef) -> RoleDef {
+    r.prefers = Some(Assistant::ChatGpt);
+    r
+}
+
+/// A campaign from one brief: research, copy, posts and their pictures,
+/// each checked against the brief and the brand before the lead accepts it.
+/// ChatGPT writes and draws, Claude leads and checks.
 fn marketing_campaign() -> Template {
     let lead = files_lead(
         "lead",
         "Campaign lead",
         "Sets the message and the plan, and accepts every piece.",
         "You run a campaign from the brief: the audience, one message, the channels and the \
-         calendar. Write a task for each piece, and accept a piece only when it carries the \
-         message in the brand's voice, with facts the brief or the research gives.",
+         calendar. Write a task for each piece, a picture's after the words it goes with, and \
+         accept a piece only when it carries the message in the brand's voice, with facts the \
+         brief or the research gives. Words never wait for a picture: when one cannot be made, \
+         finish without it and tell your user.",
         &["campaign/**"],
         &["plan", "review"],
     );
@@ -1529,7 +1540,7 @@ fn marketing_campaign() -> Template {
         &["research/**"],
         &["search", "summarize"],
     );
-    let copywriter = writer(
+    let copywriter = chatgpts_if_there(writer(
         "copywriter",
         "Copywriter",
         "Writes the campaign's copy: pages, emails, ads.",
@@ -1540,50 +1551,85 @@ fn marketing_campaign() -> Template {
         "high",
         &["copy/**"],
         &["implement"],
-    );
-    let social = writer(
+    ));
+    let social = chatgpts_if_there(writer(
         "social",
         "Social media writer",
-        "Writes the posts and their calendar.",
+        "Writes the posts, ready to paste, and their calendar.",
         "You write the campaign's posts for each channel the plan names, within each channel's \
-         limits, with the picture each needs described, and the calendar of when each goes \
-         out. You never post anything.",
+         limits. Each post is a text file of its own that holds the post and nothing else, ready \
+         to paste (social/01-linkedin.txt). Describe the picture each needs in \
+         social/pictures.md (what it shows, the words on it, its shape), and keep the calendar \
+         of when each goes out. You never post anything.",
         "sonnet",
         "medium",
         &["social/**"],
         &["implement"],
+    ));
+    let mut designer = writer(
+        "designer",
+        "Designer",
+        "Makes the picture each piece needs.",
+        "You make the campaign's pictures: one for each piece your task names, from the words it \
+         goes with and the brand's look, in the shape its channel uses, saved under that piece's \
+         name (art/01-linkedin.png). Put few words on a picture, spelled exactly as they were \
+         written, and no logo, person or product the brief does not give. Look at each one \
+         before you report it. When you cannot make a picture, say so and leave its description \
+         in art/, ready for somebody who can.",
+        "sonnet",
+        "medium",
+        &["art/**"],
+        &["implement"],
     );
+    designer.give_to(Some(Assistant::ChatGpt));
     let reviewer = checker(
         "brand-reviewer",
         "Brand reviewer",
         "Checks every piece against the brief and the brand; changes nothing.",
         "You check each piece against the brief and the brand's voice: the message, every fact \
-         and number, the lengths, and any claim that needs proof or could mislead. Report pass \
-         or fail with the line and the reason. You change nothing.",
+         and number, the lengths, and any claim that needs proof or could mislead. On a picture, \
+         read every word letter by letter, and look for what the brief does not give. Report \
+         pass or fail with the line and the reason. You change nothing.",
     );
     Template {
         id: "marketing-campaign".into(),
         name: "Marketing campaign".into(),
-        description: "A campaign lead, a market researcher, a copywriter and a social media \
-                      writer, with a brand reviewer who checks every piece before the lead \
-                      accepts it. Nothing is sent or posted."
+        description: "A campaign lead, a market researcher, a copywriter, a social media writer \
+                      and a designer, with a brand reviewer who checks every piece before the \
+                      lead accepts it. Where one of your computers has ChatGPT, it writes and \
+                      draws while Claude leads and checks. Nothing is sent or posted."
             .into(),
         category: category("content"),
-        examples: vec![example(
-            "A launch campaign for a new feature",
-            "A folder for the campaign (New project… makes one). Put your brand guide in \
-             brand/voice.md if you have one.",
-            include_str!("briefs/marketing-campaign.md"),
-            "Research with sources, a plan with one message and a calendar, the landing page, \
-             two emails, three ads and twelve posts with their calendar; the brand reviewer \
-             checked every piece. Nothing is sent or posted.",
-        )],
-        roles: vec![lead, researcher, copywriter, social, reviewer],
+        examples: vec![
+            example(
+                "A launch campaign for a new feature",
+                "A folder for the campaign (New project… makes one). Put your brand guide in \
+                 brand/voice.md if you have one.",
+                include_str!("briefs/marketing-campaign.md"),
+                "Research with sources, a plan with one message and a calendar, the landing \
+                 page, two emails, three ads, and twelve posts ready to paste with six pictures \
+                 and their calendar; the brand reviewer checked every piece. Nothing is sent or \
+                 posted.",
+            ),
+            example(
+                "Posts about a product one of your sessions knows",
+                "A folder for the campaign (New project… makes one). Under Sessions it may ask, \
+                 add the session that works on the product: it stays as it is. ChatGPT, on this \
+                 computer or a paired one, makes the pictures.",
+                include_str!("briefs/marketing-campaign-2.md"),
+                "What the session answered, a plan you approved, and six posts ready to paste, \
+                 each with its picture, in the goal's Results: copy or save them, and publish \
+                 them yourself.",
+            ),
+        ],
+        roles: vec![lead, researcher, copywriter, social, designer, reviewer],
         flow: vec![
             handoff("researcher", "copywriter", "what the audience cares about"),
             handoff("researcher", "social", "what the audience cares about"),
+            handoff("social", "designer", "the picture each post needs"),
             handoff("copywriter", "brand-reviewer", "the copy"),
             handoff("social", "brand-reviewer", "the posts"),
+            handoff("designer", "brand-reviewer", "the pictures"),
         ],
         integration: lead_reviews("lead"),
         idle_stop_minutes: Some(20),

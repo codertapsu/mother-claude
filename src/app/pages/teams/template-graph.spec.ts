@@ -52,6 +52,7 @@ import {
   uniqueRoleId,
   updateFolder,
   updateIntegration,
+  choiceOf,
   giveRole,
   updateRole,
   updateStage,
@@ -300,6 +301,24 @@ describe('template graph', () => {
       });
       expect(giveRole(gpt, 'writer', 'chatgpt').roles[1]).toBe(gpt.roles[1]);
       expect(giveRole(t, 'nobody', 'chatgpt')).toBe(t);
+    });
+
+    it('gives a role to ChatGPT where there is one, and keeps what Claude runs it with', () => {
+      const t = updateRole(template(), 'writer', { model: 'opus', permissionMode: 'acceptEdits' });
+      const either = giveRole(t, 'writer', 'either');
+      expect(either.roles[1]).toEqual({ ...t.roles[1], prefers: 'chatgpt' });
+      expect(choiceOf(either.roles[1])).toBe('either');
+      expect(giveRole(either, 'writer', 'either').roles[1]).toBe(either.roles[1]);
+      expect(giveRole(either, 'writer', 'claude').roles[1]).toEqual(t.roles[1]);
+      const theirs = giveRole(either, 'writer', 'chatgpt').roles[1];
+      expect(theirs).toEqual({ id: 'writer', title: 'Writer', assistant: 'chatgpt' });
+      // From ChatGPT's: its model is not Claude's.
+      const gpt = updateRole(giveRole(t, 'writer', 'chatgpt'), 'writer', { model: 'gpt-6.3' });
+      expect(giveRole(gpt, 'writer', 'either').roles[1]).toEqual({
+        id: 'writer',
+        title: 'Writer',
+        prefers: 'chatgpt',
+      });
     });
 
     it('changes a field and removes one set to undefined', () => {

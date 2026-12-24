@@ -32,8 +32,10 @@ import {
   TeamTemplate,
   TemplateIssue,
   TemplateReview,
+  byChatGpt,
   checksOf,
   giveTo,
+  prefersChatGpt,
 } from '../../core/teams';
 import { teamIssues } from './template-teams';
 
@@ -730,14 +732,25 @@ export function renameRole(t: TeamTemplate, from: string, to: string): TeamTempl
   return next;
 }
 
-/** Role `id` given to Claude or to ChatGPT; what only the one before has goes
- * with it (`giveTo`). */
-export function giveRole(t: TeamTemplate, id: string, to: RoleRunner): TeamTemplate {
+/** Who a template's role is for: one of the two, or ChatGPT where a computer
+ * has it and Claude otherwise. */
+export type RoleChoice = RoleRunner | 'either';
+
+export function choiceOf(r: RoleDef): RoleChoice {
+  return byChatGpt(r) ? 'chatgpt' : prefersChatGpt(r) ? 'either' : 'claude';
+}
+
+/** Role `id` given to Claude, to ChatGPT or to either; what only the one
+ * before has goes with it (`giveTo`). */
+export function giveRole(t: TeamTemplate, id: string, to: RoleChoice): TeamTemplate {
   let found = false;
   const roles = rolesList(t).map((r) => {
     if (found || !isObject(r) || r.id !== id) return r;
     found = true;
-    return giveTo(r as RoleDef, to);
+    const role = r as RoleDef;
+    if (to !== 'either') return giveTo(role, to);
+    // As Claude runs it where there is no ChatGPT.
+    return prefersChatGpt(role) ? r : { ...giveTo(role, 'claude'), prefers: 'chatgpt' };
   });
   return found ? { ...t, roles: roles as RoleDef[] } : t;
 }

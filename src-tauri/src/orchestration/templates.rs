@@ -169,6 +169,15 @@ pub struct RoleDef {
         deserialize_with = "assistant_named"
     )]
     pub assistant: Option<Assistant>,
+    /// Who should run it where that is possible, when `assistant` names
+    /// nobody: `chatgpt` where a computer the team may use has it, else
+    /// Claude, with the settings given here. Settled as its team starts
+    /// ([`Self::settle`]): a running team's role says who runs it.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "assistant_named"
+    )]
+    pub prefers: Option<Assistant>,
     /// A Claude Code model alias (`opus`, `sonnet`, `haiku`, `fable`) or id;
     /// for ChatGPT's roles one of its models, or absent for the one it takes
     /// itself.
@@ -230,7 +239,7 @@ pub struct RoleDef {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// An `assistant` as a template writes it.
+/// An `assistant` (or `prefers`) as a template writes it.
 fn assistant_named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Assistant>, D::Error> {
     let name = Option::<String>::deserialize(d)?;
     Assistant::named(name.as_deref()).map_err(serde::de::Error::custom)
@@ -242,10 +251,28 @@ impl RoleDef {
         self.assistant == Some(Assistant::ChatGpt)
     }
 
-    /// Given to `assistant` (`None`: Claude). What only the one before has —
-    /// its model and effort, and for ChatGPT the worktree, the permission
-    /// mode, the budget and Claude Code's tool names — goes with it.
+    /// Whether it is ChatGPT's where a computer has it, and Claude's
+    /// otherwise.
+    pub fn prefers_chatgpt(&self) -> bool {
+        self.assistant.is_none() && self.prefers == Some(Assistant::ChatGpt)
+    }
+
+    /// Settled, as it joins a team: ChatGPT's when it prefers it and `there`
+    /// is one for it, else whose it is.
+    pub fn settle(&mut self, there: bool) {
+        let chatgpts = there && self.prefers_chatgpt();
+        self.prefers = None;
+        if chatgpts {
+            self.give_to(Some(Assistant::ChatGpt));
+        }
+    }
+
+    /// Given to `assistant` (`None`: Claude), whatever it prefers. What only
+    /// the one before has — its model and effort, and for ChatGPT the
+    /// worktree, the permission mode, the budget and Claude Code's tool
+    /// names — goes with it.
     pub fn give_to(&mut self, assistant: Option<Assistant>) {
+        self.prefers = None;
         if self.assistant == assistant {
             return;
         }
@@ -1054,6 +1081,11 @@ mod tests {
             }
             for role in &t.roles {
                 assert!(!role.charter.is_empty(), "{}/{}", t.id, role.id);
+                if role.is_chatgpt() {
+                    // On the model ChatGPT takes itself.
+                    assert_eq!((&role.model, &role.effort), (&None, &None));
+                    continue;
+                }
                 assert!(
                     role.model
                         .as_deref()
@@ -1802,6 +1834,46 @@ mod tests {
             "id": "duo", "name": "Duo",
             "roles": [{ "id": "lead", "title": "Lead", "lead": true }, role],
         }))
+    }
+
+    #[test]
+    fn a_role_may_prefer_chatgpt_and_is_settled_as_its_team_starts() {
+        let writer = serde_json::json!({
+            "id": "writer", "title": "Writer", "prefers": "chatgpt", "model": "sonnet",
+            "effort": "high", "permissionMode": "acceptEdits", "paths": ["copy/**"],
+        });
+        let t = with_role(writer.clone()).unwrap();
+        let r = &t.roles[1];
+        assert!(validate(&t).ok(), "{:?}", validate(&t).errors);
+        assert!(r.prefers_chatgpt() && !r.is_chatgpt());
+        let back: Template = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+
+        // Nobody has it: Claude's, as the template sets it.
+        let mut claudes = r.clone();
+        claudes.settle(false);
+        let mut as_given = r.clone();
+        as_given.prefers = None;
+        assert_eq!(claudes, as_given);
+        // A computer has it: ChatGPT's, without what only Claude has.
+        let mut theirs = r.clone();
+        theirs.settle(true);
+        assert!(theirs.is_chatgpt() && theirs.prefers.is_none());
+        assert_eq!((&theirs.model, &theirs.permission_mode), (&None, &None));
+        assert_eq!(theirs.paths, r.paths);
+        // Whoever it was given to since keeps it.
+        let mut given = r.clone();
+        given.give_to(None);
+        given.settle(true);
+        assert_eq!(given, as_given);
+
+        // The lead is Claude's, and who a role prefers is ChatGPT or nobody.
+        let mut lead = with_role(serde_json::json!({ "id": "b", "title": "B" })).unwrap();
+        lead.roles[0].prefers = Some(Assistant::ChatGpt);
+        assert_eq!(validate(&lead).errors[0].path, "roles[0].prefers");
+        let mut other = writer;
+        other["prefers"] = "gemini".into();
+        assert!(with_role(other).is_err());
     }
 
     #[test]

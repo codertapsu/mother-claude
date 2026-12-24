@@ -1934,7 +1934,7 @@
   "They use the ChatGPT plan of {computer} ({plan}).": "Các vai trò này dùng gói ChatGPT của {computer} ({plan}).",
   "They use the ChatGPT plan of {computer}.": "Các vai trò này dùng gói ChatGPT của {computer}.",
   "Its plan is used up for now: they wait until there is room again.": "Gói ChatGPT tạm thời đã dùng hết: các vai trò này chờ đến khi có thể dùng lại.",
-  "No computer of yours has a ChatGPT that is ready: they wait until one has.": "Chưa máy nào của bạn có ChatGPT sẵn sàng: các vai trò này chờ đến khi có.",
+  "No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.": "Chưa máy nào của bạn có ChatGPT sẵn sàng: các vai trò này chờ đến khi có, hoặc bạn giao chúng cho Claude.",
   "Sessions it may ask": "Các phiên nhóm được hỏi",
   "One that knows the product or the project, for example. Its roles ask it when they need a fact, and you are not asked each time. The session stays as it is.": "Ví dụ: một phiên hiểu rõ sản phẩm hoặc dự án. Các vai trò hỏi phiên đó khi cần một thông tin, và bạn không bị hỏi mỗi lần. Phiên đó giữ nguyên như cũ.",
   "Its roles ask these sessions when they need a fact, and you are not asked each time. The sessions stay as they are.": "Các vai trò hỏi những phiên này khi cần một thông tin, và bạn không bị hỏi mỗi lần. Các phiên giữ nguyên như cũ.",
@@ -1951,5 +1951,10 @@
   "Copy text": "Sao chép văn bản",
   "Copy picture": "Sao chép ảnh",
   "Save as…": "Lưu thành…",
-  "It could not be copied: save it instead.": "Không sao chép được: hãy lưu thành tệp."
+  "It could not be copied: save it instead.": "Không sao chép được: hãy lưu thành tệp.",
+  "ChatGPT where a computer has it, else Claude": "ChatGPT nếu có máy cài sẵn, nếu không thì Claude",
+  "ChatGPT, else Claude": "ChatGPT, nếu không thì Claude",
+  "ChatGPT runs it where one of your computers has it, else Claude.": "ChatGPT chạy vai trò này nếu một máy của bạn có ChatGPT, nếu không thì Claude.",
+  "ChatGPT runs it where one of your computers has it; else it runs on {model}; permissions: {mode}.": "ChatGPT chạy vai trò này nếu một máy của bạn có ChatGPT; nếu không, vai trò chạy bằng {model}; quyền: {mode}.",
+  "Decided as a team starts: ChatGPT when one of your computers has it (what the role reads then goes to OpenAI), else Claude with what is set here.": "Được quyết định khi nhóm bắt đầu: ChatGPT nếu một máy của bạn có ChatGPT (khi đó những gì vai trò đọc sẽ được gửi đến OpenAI), nếu không thì Claude với các thiết lập ở đây."
 }

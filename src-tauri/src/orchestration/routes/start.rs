@@ -552,6 +552,19 @@ pub async fn start_team(
         .ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
     // Its examples are for whoever starts a team: the team never reads them.
     template.examples.clear();
+    // Who runs a role that only says whom it prefers, unless its starter
+    // says so; what they change holds for whoever that is.
+    let said = |r: &templates::RoleDef| {
+        let o = body.overrides.get(&r.id);
+        o.is_some_and(|o| o.assistant.is_some())
+    };
+    let open = |r: &templates::RoleDef| r.prefers_chatgpt() && !said(r);
+    let there =
+        template.roles.iter().any(open) && crate::chatgpt::elsewhere::for_roles(&state).await;
+    for r in &mut template.roles {
+        let there = there && !said(r);
+        r.settle(there);
+    }
     for (role, o) in &body.overrides {
         let Some(def) = template.role(role) else {
             return Err(ApiError::unprocessable(

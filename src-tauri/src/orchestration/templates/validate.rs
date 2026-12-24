@@ -185,14 +185,13 @@ fn validate_teams(t: &Template, r: &mut Report) {
     }
 }
 
+const LEAD_IS_CLAUDES: &str = "The lead is Claude's: ChatGPT can run any other role.";
+
 /// What a role ChatGPT runs cannot have (docs/TEAMS.md "Who runs a role"):
 /// what leads a team, and what only Claude Code does.
 fn validate_chatgpt(role: &RoleDef, at: &dyn Fn(&str) -> String, r: &mut Report) {
     if role.lead {
-        r.error(
-            at("assistant"),
-            "The lead is Claude's: ChatGPT can run any other role.",
-        );
+        r.error(at("assistant"), LEAD_IS_CLAUDES);
     }
     if role.worktree {
         r.error(
@@ -316,6 +315,8 @@ pub fn validate(t: &Template) -> Report {
         }
         if role.is_chatgpt() {
             validate_chatgpt(role, &at, &mut r);
+        } else if role.lead && role.prefers_chatgpt() {
+            r.error(at("prefers"), LEAD_IS_CLAUDES);
         }
         if let Some(e) = role.effort.as_ref().filter(|_| !role.is_chatgpt()) {
             if !EFFORT_LEVELS.contains(&e.as_str()) {

@@ -56,7 +56,7 @@ fn refusal(team: &Team, role: &RoleDef) -> Option<ApiError> {
              what the role needs.",
         ));
     }
-    if role.is_chatgpt() {
+    if role.is_chatgpt() || role.prefers_chatgpt() {
         return Some(ApiError::forbidden(
             "assistant_blocked",
             "Who runs a role is your user's to set, as what ChatGPT reads goes to OpenAI: ask \

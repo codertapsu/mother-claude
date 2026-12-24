@@ -25,6 +25,7 @@ import {
   REVIEW_NODE,
   ROUNDS_MAX,
   byChatGpt,
+  prefersChatGpt,
   checkCommands,
   finishWords,
   machineWords,
@@ -852,6 +853,8 @@ export class TemplateCanvasComponent {
       const mode = str(r.permissionMode) || 'default';
       const title = str(r.title).trim() ? str(r.title) : r.id;
       const chatgpt = byChatGpt(r);
+      const either = prefersChatGpt(r);
+      const who = chatgpt ? 'ChatGPT' : either ? tr('ChatGPT, else Claude') : '';
       const usual = chatgpt ? tr('ChatGPT’s own model') : tr('default model');
       const model = [str(r.model) || usual, effortLabel(str(r.effort))].filter(Boolean).join(' · ');
       const lead = r.lead === true;
@@ -862,8 +865,12 @@ export class TemplateCanvasComponent {
         title,
         lead,
         model,
-        mode: chatgpt ? 'ChatGPT' : modeLabel(mode),
-        modeHint: chatgpt ? tr('ChatGPT runs it: it changes only its own files.') : modeHint(mode),
+        mode: who || modeLabel(mode),
+        modeHint: chatgpt
+          ? tr('ChatGPT runs it: it changes only its own files.')
+          : either
+            ? tr('ChatGPT runs it where one of your computers has it, else Claude.')
+            : modeHint(mode),
         dangerous: DANGEROUS_MODES.includes(mode),
         worktree: r.worktree === true,
         readOnly: r.readOnly === true,
@@ -881,7 +888,7 @@ export class TemplateCanvasComponent {
         label: [
           `${title} (${r.id})`,
           lead ? tr('lead') : '',
-          chatgpt ? 'ChatGPT' : '',
+          who,
           problemsText(p.errors.length + p.warnings.length),
         ]
           .filter(Boolean)
