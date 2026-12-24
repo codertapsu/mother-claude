@@ -572,7 +572,8 @@ pub(crate) fn register(r: &mut Registry) {
              pictures or a second opinion; it can change files in that folder only. Name the \
              folder (an absolute path on that computer) or the project (its folder's \
              name; session_list with projects: true lists them); without either it starts in \
-             this session's own project, or for ChatGPT, where that computer does not have it, in \
+             this session's own project (the project's folder on that computer, never a copy of \
+             it this session works in), or for ChatGPT, where that computer does not have it, in \
              a folder for conversations about none. The folder must be one Claude Code was used \
              in there. \
              Where this computer has no ChatGPT, a conversation with it starts on another of the \
@@ -635,7 +636,8 @@ pub(crate) fn register(r: &mut Registry) {
              folder, on the user's own ChatGPT plan. Describe what it shows, its style, the exact \
              words in it and its shape (square, portrait, landscape). references: pictures in the \
              project to start from or to keep the look of, such as a logo or a screenshot. \
-             Answers the file's path. A picture takes from ten seconds to a few minutes and uses \
+             Answers the file's path, and as madeFrom the words ChatGPT made of yours. A picture \
+             takes from ten seconds to a few minutes and uses \
              the plan as much as several answers do: ask for what is needed, and change the \
              description rather than repeat it. The description and the references go to OpenAI: \
              the user approves that unless a permission covers it. Where this computer has no \

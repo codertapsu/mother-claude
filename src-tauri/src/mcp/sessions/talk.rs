@@ -987,6 +987,10 @@ pub(crate) async fn ask(
     let answer = wait(state, &t, &d, m, began + timeout).await;
     let mut out = delivered_json(&t, &d, &allowed);
     if let (Some(o), Value::Object(a)) = (out.as_object_mut(), answer.json(began.elapsed())) {
+        // With the answer here, that it has the question is no news.
+        if a["finished"] == true && !matches!(d.delivery, "started") {
+            o.remove("note");
+        }
         o.extend(a);
     }
     Ok(out)
