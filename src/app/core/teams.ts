@@ -1551,6 +1551,8 @@ export interface TeamView {
   teamSlots?: TeamSlotView[];
   /** The teams its lead asked for that wait for you, oldest first. */
   teamRequests?: TeamRequest[];
+  /** The sessions its roles may ask without a card. */
+  sources?: TeamSource[];
   label: string;
   templateId: string;
   templateName: string;
@@ -1691,6 +1693,43 @@ export interface RoleOverride {
   account?: string;
 }
 
+/** The most sessions a team may ask. */
+export const SOURCES_MAX = 8;
+
+/** A session a team may ask (docs/TEAMS.md "Sessions a team may ask"), as
+ * it was when it was named. */
+export interface TeamSource {
+  session: string;
+  /** The paired computer it is on (its id); absent: this one. */
+  machine?: string;
+  machineName?: string;
+  name: string;
+  projectName?: string;
+  assistant?: 'chatgpt';
+}
+
+/** One as a person names it. */
+export interface SourceAsk {
+  session: string;
+  machine?: string;
+}
+
+/** What is said of one besides its name: "shop · ChatGPT · on MacBook". */
+export function sourceWords(s: TeamSource): string {
+  return [
+    s.projectName,
+    s.assistant === 'chatgpt' ? 'ChatGPT' : '',
+    s.machineName ? tr('on {computer}', { computer: s.machineName }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** The sessions as a request names them. */
+export function asSources(list: readonly TeamSource[]): SourceAsk[] {
+  return list.map(({ session, machine }) => (machine ? { session, machine } : { session }));
+}
+
 /** Where one of a template's folders is, when a team starts. */
 export interface FolderBinding {
   path: string;
@@ -1720,6 +1759,8 @@ export interface StartTeamBody {
   /** The computer each check that names one runs on, where several are what
    * it names: a computer's id or name, by the check's id. */
   checkMachines?: Record<string, string>;
+  /** The sessions its roles may ask without a card. */
+  sources?: SourceAsk[];
 }
 
 /** `409 confirm_command`'s details: the command Mother Claude would run

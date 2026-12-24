@@ -266,6 +266,8 @@ pub struct RoleLaunch {
     pub account: String,
     /// It may run without permission prompts (who started the team may).
     pub may_dangerous: bool,
+    /// Its team may ask some of the user's sessions.
+    pub asks: bool,
 }
 
 /// The [`SpawnOptions`] of a role session from what it is launched with
@@ -314,7 +316,7 @@ pub fn launch_options(
         },
         // The board without a permission card per call: Mother Claude
         // decides who may do what on each one.
-        allowed_tools: super::mcp::allowed_tools(),
+        allowed_tools: super::mcp::allowed_tools(l.asks),
         guard_hooks: true,
         // Those tools come with Mother Claude's plugin: a session that
         // comes up without it is stopped.
@@ -359,6 +361,7 @@ pub fn role_options(
             .collect(),
         account: team.account_of(&role.id).to_string(),
         may_dangerous: team.starter.may_dangerous,
+        asks: !team.sources.is_empty(),
     };
     launch_options(
         &launch,
@@ -1228,6 +1231,7 @@ mod tests {
             paused: None,
             routines: Vec::new(),
             led_by: None,
+            sources: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

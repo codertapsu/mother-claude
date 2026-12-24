@@ -35,10 +35,12 @@ import {
   RoleDef,
   RoleOverride,
   RoleRunner,
+  TeamSource,
   TeamView,
   TemplateEntry,
   TemplateExample,
   applyOverrides,
+  asSources,
   byChatGpt,
   finalReviewWords,
   giveTo,
@@ -59,6 +61,7 @@ import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
 import { SheetComponent } from '../../shared/sheet.component';
 import { ChecksAskComponent } from './checks-ask.component';
+import { SessionChoiceComponent } from './session-choice.component';
 import { LinkPreset, StartLinkComponent } from './start-link.component';
 import { TeamJourneyComponent } from './team-journey.component';
 
@@ -84,6 +87,7 @@ export interface StartPreset {
   imports: [
     ChecksAskComponent,
     FormsModule,
+    SessionChoiceComponent,
     SheetComponent,
     StartLinkComponent,
     TeamJourneyComponent,
@@ -374,6 +378,22 @@ export interface StartPreset {
             }
           }
         </div>
+
+        <details class="how asks" [open]="sources().length > 0">
+          <summary>{{ 'Sessions it may ask' | t }}</summary>
+          <div class="stack">
+            <span class="field-hint">
+              {{
+                'One that knows the product or the project, for example. Its roles ask it when they need a fact, and you are not asked each time. The session stays as it is.'
+                  | t
+              }}
+              @if (theirs() && sources().length) {
+                {{ 'What they answer reaches ChatGPT too, so it goes to OpenAI.' | t }}
+              }
+            </span>
+            <mc-session-choice [(chosen)]="sources" />
+          </div>
+        </details>
 
         @if (!leader()) {
           <fieldset class="approver">
@@ -907,6 +927,8 @@ export class StartTeamSheetComponent {
     computation: () => [],
   });
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
+  /** The sessions it may ask without a card. */
+  protected readonly sources = signal<TeamSource[]>([]);
   /** Where each of the template's folders is, by its id. */
   protected readonly folders = signal<Record<string, FolderBinding>>({});
   /** The paths of each paired computer's projects, once read (by its id). */
@@ -1419,8 +1441,10 @@ export class StartTeamSheetComponent {
         ...answer,
         ...(Object.keys(checkMachines).length ? { checkMachines } : {}),
         ...(this.picked().length ? { routines: this.picked() } : {}),
+        ...(this.sources().length ? { sources: asSources(this.sources()) } : {}),
       });
       this.brief.set('');
+      this.sources.set([]);
       this.overrides.set({});
       this.folders.set({});
       this.checkMachines.set({});

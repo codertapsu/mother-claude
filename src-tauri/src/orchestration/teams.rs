@@ -480,6 +480,10 @@ pub struct Team {
     /// that work for a team").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_by: Option<super::links::LedBy>,
+    /// The sessions its roles may ask without a card (docs/TEAMS.md
+    /// "Sessions a team may ask").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<super::sources::Source>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1614,6 +1618,9 @@ pub struct TeamView {
     pub led_by: Option<super::links::LedByView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub leads: Vec<super::links::TeamName>,
+    /// The sessions its roles may ask ([`super::sources`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<super::sources::Source>,
     pub label: String,
     pub template_id: String,
     pub template_name: String,
@@ -1969,6 +1976,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         copy_of: state.teams.copies.of(&team.project),
         led_by,
         leads,
+        sources: team.sources.clone(),
         label: team.label.clone(),
         template_id: team.template_id.clone(),
         template_name: team.template.name.clone(),
@@ -2026,6 +2034,7 @@ mod tests {
             paused: None,
             routines: Vec::new(),
             led_by: None,
+            sources: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

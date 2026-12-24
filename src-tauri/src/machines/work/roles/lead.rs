@@ -39,6 +39,7 @@ use crate::machines::{self as m, moves};
 use crate::orchestration::board::{Begin, RemoteWork, Start, Task};
 use crate::orchestration::launcher::{self, StartError};
 use crate::orchestration::router;
+use crate::orchestration::sources::{self, Source};
 use crate::orchestration::teams::{RemoteSlot, RoleSlot, Team};
 use crate::orchestration::templates::RoleDef;
 use crate::orchestration::work::DiffError;
@@ -334,6 +335,8 @@ pub struct Place {
     /// folders there its session may use. `folder` is then where its
     /// session runs (that worktree, else the folder itself).
     pub in_place: Option<InPlace>,
+    /// The sessions its team may ask, as that computer reaches them.
+    pub sources: Vec<Source>,
 }
 
 /// Start (or resume) a role's session on another computer — the one its
@@ -643,6 +646,7 @@ pub async fn start(
         board3: peer.capabilities.iter().any(|c| c == super::BOARD3),
         fresh_code: super::sets_fresh_code(state, &peer.id),
         in_place: in_place.clone(),
+        sources: sources::for_computer(state, team, &peer.id),
     };
     // A computer that does not know what a team owns holds the role to one
     // list: its own, or else its team's (one with both was refused above).
@@ -665,6 +669,7 @@ pub async fn start(
         budget_usd: launcher::session_budget(state, team, role),
         priority: task.map(|t| t.priority).unwrap_or(2),
         assistant: role.assistant,
+        sources: place.sources.clone(),
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).

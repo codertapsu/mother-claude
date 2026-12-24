@@ -871,7 +871,7 @@ mod tests {
     fn the_tool_is_not_a_team_tool() {
         let d = definition();
         assert_eq!(d.input_schema["required"], json!(["template", "why"]));
-        assert!(!crate::orchestration::mcp::allowed_tools()
+        assert!(!crate::orchestration::mcp::allowed_tools(true)
             .iter()
             .any(|t| t.ends_with("team_template_propose")));
         assert!(crate::mcp::registry()

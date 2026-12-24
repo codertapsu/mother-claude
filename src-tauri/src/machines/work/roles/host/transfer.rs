@@ -175,6 +175,7 @@ pub(super) fn new_record(
         owns: Vec::new(),
         read_only: false,
         dangerous: false,
+        asks_ungated: false,
         denials: 0,
         results: 0,
         result_task: None,

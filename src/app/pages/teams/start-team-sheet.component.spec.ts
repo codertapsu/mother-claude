@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
@@ -12,7 +13,9 @@ import {
 import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { TeamView, TemplateEntry } from '../../core/teams';
-import { pairedMachines } from '../../core/mock/remote.testing';
+import { pairedMachines, remoteSession } from '../../core/mock/remote.testing';
+import { RealtimeService } from '../../core/realtime.service';
+import { RemoteSessionsService } from '../../core/remote-sessions.service';
 import { ViewportService } from '../../core/viewport.service';
 import { PEER_ID, machinesView, peer } from '../machines/machines.testing';
 import { StartTeamSheetComponent } from './start-team-sheet.component';
@@ -653,6 +656,42 @@ describe('StartTeamSheetComponent', () => {
       template: 'app-and-api',
       overrides: { backend: { account: MOCK_ACCOUNT_WORK } },
       folders: { api: { path: '/Users/me/dev/api' } },
+    });
+  });
+
+  it('names sessions its roles may ask, here and on another computer', async () => {
+    asDesktop();
+    const about = (id: string, over: object) => remoteSession(id, { lastActivityAt: 5, ...over });
+    Object.defineProperty(TestBed.inject(RemoteSessionsService), 'sessions', {
+      value: signal([about('far', { title: 'Shop facts', projectName: 'shop', machine: PEER_ID })]),
+    });
+    Object.defineProperty(TestBed.inject(RealtimeService), 'sessions', {
+      value: signal([
+        about('near', { title: 'Zebra audit', projectName: 'zebra' }),
+        about('gpt', { title: 'Zebra names', projectName: 'zebra', assistant: 'chatgpt' }),
+      ]),
+    });
+    await render([plain]);
+    await choose('project', 'shop');
+    const offered = () => [...el().querySelectorAll('.found .pick')].map((b) => text(b));
+    await type('input[name="find-session"]', 'zebra');
+    expect(offered()).toEqual(['Zebra audit zebra', 'Zebra names zebra · ChatGPT']);
+    (el().querySelector('.found .pick') as HTMLButtonElement).click();
+    await settle();
+    await type('input[name="find-session"]', 'facts');
+    (el().querySelector('.found .pick') as HTMLButtonElement).click();
+    await settle();
+    // Chosen, they are not offered again, and can be taken out.
+    expect([...el().querySelectorAll('.one')].map((o) => o.getAttribute('data-session'))).toEqual([
+      'near',
+      'far',
+    ]);
+    await type('input[name="find-session"]', 'audit');
+    expect(offered()).toEqual([]);
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toMatchObject({
+      sources: [{ session: 'near' }, { session: 'far', machine: PEER_ID }],
     });
   });
 

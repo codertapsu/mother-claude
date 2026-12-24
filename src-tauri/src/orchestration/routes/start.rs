@@ -29,6 +29,9 @@ pub struct StartBody {
     /// The team it works for, who answers its plans, and what it owns
     /// (docs/TEAMS.md "Teams that work for a team").
     pub led_by: Option<super::super::links::StartLink>,
+    /// The sessions its roles may ask without a card (docs/TEAMS.md
+    /// "Sessions a team may ask").
+    pub sources: Vec<super::super::sources::SourceAsk>,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
@@ -673,6 +676,7 @@ pub async fn start_team(
         .map(|b| super::super::board::clean(b, super::super::board::BRIEF_MAX))
         .filter(|b| !b.is_empty());
     let starter = who(&state, &ctx);
+    let sources = super::super::sources::settle(&state, &ctx, &body.sources).await?;
     // The template's routines its starter chose, for the roles the team
     // has (a role whose optional folder was left out has none).
     let roster: Vec<super::super::board::RoleRef> = template
@@ -735,6 +739,7 @@ pub async fn start_team(
         paused: None,
         routines,
         led_by,
+        sources,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -751,6 +756,7 @@ pub async fn start_team(
             "goal": team.brief_goal,
             "gateCommandSha256": team.gate_sha256,
             "routines": team.routines.len(),
+            "sources": team.sources.iter().map(|s| &s.session).collect::<Vec<_>>(),
             "ledBy": super::super::links::audited(team.led_by.as_ref()),
         }),
     );

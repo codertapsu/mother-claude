@@ -50,6 +50,7 @@ import { TeamLinksComponent } from './team-links.component';
 import { TeamNeedsComponent } from './team-needs.component';
 import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
+import { TeamSourcesComponent } from './team-sources.component';
 import { TeamRequestSheetComponent } from './team-request-sheet.component';
 import { TeamRoutinesComponent } from './team-routines.component';
 import { TeamThreadComponent } from './team-thread.component';
@@ -107,6 +108,7 @@ function wantedOf(q: ParamMap): Wanted | null {
     TeamApplicationComponent,
     TeamNeedsComponent,
     TeamRosterComponent,
+    TeamSourcesComponent,
     TeamThreadComponent,
     TeamBoardComponent,
     TeamPauseSheetComponent,
@@ -214,6 +216,7 @@ function wantedOf(q: ParamMap): Wanted | null {
             <p class="small">{{ t.brief }}</p>
           </details>
         }
+        <mc-team-sources [team]="t" (changed)="team.set($event)" />
         @if (t.checkMachines?.length && !t.stopped) {
           <details class="brief places" [open]="placesOff()">
             <summary class="muted small">{{ 'Where its checks run' | t }}</summary>

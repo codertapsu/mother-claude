@@ -659,6 +659,7 @@ impl Charter<'_> {
             "\n## How this team works\n\n".to_string(),
             self.board(),
             self.others(),
+            self.sources(),
             self.flow(),
             self.folders(),
             self.files(),
@@ -761,6 +762,11 @@ impl Charter<'_> {
             "- The work is on Mother Claude's task board: the {server} {}.\n",
             tool_list(self.role.lead, self.sends(), self.reviews_there())
         )
+    }
+
+    /// The sessions its user already has that its team may ask.
+    fn sources(&self) -> String {
+        super::sources::told(self.place.map_or(&self.team.sources, |p| &p.sources))
     }
 
     /// The other roles, and how to write to them.
@@ -2016,6 +2022,7 @@ mod tests {
             paused: None,
             routines: Vec::new(),
             led_by: None,
+            sources: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -2108,6 +2115,7 @@ mod tests {
             lead_machine: "MacBook".into(),
             messages,
             in_place: None,
+            sources: Vec::new(),
         }
     }
 
@@ -2168,6 +2176,7 @@ mod tests {
                 worktree: r.worktree,
                 add_folders: team.added_folders(r),
             }),
+            sources: Vec::new(),
         }
     }
 

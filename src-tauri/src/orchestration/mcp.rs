@@ -2328,11 +2328,16 @@ pub use crate::mcp::plugin::TOOL_PREFIX;
 /// `--allowedTools`: Mother Claude decides who may do what on every call
 /// ([`member`]), so a call needs no permission card. Exact names only,
 /// never the server's name, which would allow every other tool of the
-/// server too (the browser's among them).
-pub fn allowed_tools() -> Vec<String> {
+/// server too (the browser's among them). `asks`: its team may ask some of
+/// the user's sessions, so the tools for that are too: which sessions, Mother
+/// Claude decides on its own card (`mcp::sessions::approve`).
+pub fn allowed_tools(asks: bool) -> Vec<String> {
+    let to_ask = ["session_ask", "session_read"];
     definitions()
         .iter()
-        .map(|d| format!("{TOOL_PREFIX}{}", d.name))
+        .map(|d| d.name.as_str())
+        .chain(to_ask.into_iter().filter(|_| asks))
+        .map(|tool| format!("{TOOL_PREFIX}{tool}"))
         .collect()
 }
 
@@ -2440,7 +2445,7 @@ mod tests {
 
     #[test]
     fn a_role_session_may_call_exactly_the_team_tools() {
-        let allowed = allowed_tools();
+        let allowed = allowed_tools(false);
         assert_eq!(allowed.len(), definitions().len());
         assert!(allowed.contains(&"mcp__plugin_mother-claude_mc__task_list".to_string()));
         assert!(allowed.contains(&"mcp__plugin_mother-claude_mc__task_done".to_string()));

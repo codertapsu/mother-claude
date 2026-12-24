@@ -203,6 +203,30 @@ describe('TeamComponent', () => {
     expect(roles[1]).toContain('Stop');
   });
 
+  it('lists the sessions it may ask, and names others while it runs', async () => {
+    const named = { ...team, sources: [{ session: 's-shop', name: 'Shop', projectName: 'shop' }] };
+    backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: named }));
+    backend.routes.set(`/teams/${team.id}/sources`, () => ({
+      status: 200,
+      body: { ...team, sources: [] },
+    }));
+    const el = await render();
+    const line = () => el.querySelector('mc-team-sources') as HTMLElement;
+    const link = line().querySelector('a.src') as HTMLAnchorElement;
+    expect(link.textContent).toContain('Shop');
+    expect(link.getAttribute('href')).toBe('/session/s-shop');
+    (line().querySelector('button[name="change-sources"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (line().querySelector('.one button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (line().querySelector('button[name="save-sources"]') as HTMLButtonElement).click();
+    await flush();
+    fixture.detectChanges();
+    expect(backend.bodyOf(`PUT /teams/${team.id}/sources`)).toEqual({ sources: [] });
+    expect(line().querySelector('a.src')).toBeNull();
+    expect(line().textContent).toContain('no session of yours without asking you');
+  });
+
   it('says which roles ChatGPT runs, which have no permission mode', async () => {
     const both = {
       ...team,

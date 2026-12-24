@@ -143,6 +143,7 @@ import {
   normalizeMoves,
   normalizePreflight,
 } from './moves';
+import { asSources } from './teams';
 import type {
   AnswerBody,
   AppliedSuggestion,
@@ -183,6 +184,7 @@ import type {
   TemplateRevisionRow,
   VerdictDraft,
   WorkDiff,
+  TeamSource,
 } from './teams';
 import type { ChecksAnswer } from './team-checks';
 import type { CopyBody, CopyPreview, LinkPlans, ProjectCopy, TeamRequest } from './team-links';
@@ -1697,6 +1699,14 @@ export class ApiService {
 
   startTeam(body: StartTeamBody): Promise<TeamView> {
     return this.post<TeamView>('/teams', body);
+  }
+
+  /** The sessions a team may ask without a card from now on, all of them. */
+  setTeamSources(id: string, sources: readonly TeamSource[]): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/sources`, {
+      method: 'PUT',
+      body: JSON.stringify({ sources: asSources(sources) }),
+    });
   }
 
   /** A new project folder for a team (the desktop only): a git repository

@@ -163,6 +163,10 @@ pub fn router() -> axum::Router<AppState> {
             "/teams/{id}/role-requests/{request}",
             post(super::requests::decide),
         )
+        .route(
+            "/teams/{id}/sources",
+            axum::routing::put(super::sources::put),
+        )
         .route("/teams/{id}/roles/{role}/start", post(start_role))
         .route("/teams/{id}/roles/{role}/stop", post(stop_role))
         .route(

@@ -649,6 +649,7 @@ pub async fn start(
         r.owns = spec.owns.clone();
         r.read_only = spec.read_only;
         r.dangerous = dangerous;
+        r.asks_ungated = ctx.may_dangerous();
         r.account = theirs.is_none().then(|| account.id.clone());
         r.account_name = theirs.is_none().then(|| account.name.clone());
         r.via_lan = Some(matches!(ctx.principal, Principal::Peer { lan: true, .. }));
@@ -757,6 +758,7 @@ async fn claude_session(
             .collect(),
         account: account.id.clone(),
         may_dangerous,
+        asks: !b.spec.sources.is_empty(),
     };
     let agents = write_agents(state, &h.binding, b.spec.agents.as_ref());
     let choice = ModelChoice::new(&b.spec.model, b.spec.effort.as_deref());
@@ -1434,6 +1436,7 @@ mod tests {
             budget_usd: Some(5.0),
             priority: 2,
             assistant: None,
+            sources: Vec::new(),
         }
     }
 

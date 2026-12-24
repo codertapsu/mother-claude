@@ -95,6 +95,7 @@ use crate::machines::code::TaskTip;
 use crate::orchestration::capacity::RunningWorker;
 use crate::orchestration::guard::Rule;
 use crate::orchestration::runner;
+use crate::orchestration::sources::Source;
 use crate::server::devices::audit::AuditEntry;
 use crate::state::AppState;
 
@@ -620,6 +621,10 @@ pub struct RoleSpec {
     /// Who runs it, when it is not Claude ([`CHATGPT`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant: Option<Assistant>,
+    /// The sessions its team may ask, as this computer reaches them
+    /// (`orchestration::sources`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
 }
 
 /// A role this computer runs for another one, as it keeps it (`role.json`;
@@ -683,6 +688,11 @@ pub struct HostedRecord {
     /// It runs without permission prompts.
     #[serde(default)]
     pub dangerous: bool,
+    /// Whoever's right it was started with may write to sessions that run
+    /// without permission prompts here: what it may ask of such ones
+    /// (`orchestration::sources::of_role`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_ungated: bool,
     /// Writes the guard denied.
     #[serde(default)]
     pub denials: u32,

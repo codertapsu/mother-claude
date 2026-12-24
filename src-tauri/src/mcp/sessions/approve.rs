@@ -300,10 +300,34 @@ pub(crate) fn strip_nulls(v: Value) -> Value {
     }
 }
 
-/// A permission covers it, else a person allows it on the card (or it is
-/// refused, unanswered or withdrawn).
+/// The calling session is a role whose team was started with this session
+/// among the ones it may ask (`orchestration::sources`): naming it was the
+/// consent to read it and to ask it. In words, who agreed.
+fn team_may_ask(state: &AppState, c: &Card<'_>) -> Option<String> {
+    let t = c.target?;
+    if !matches!(c.action, Action::Read | Action::Ask) || state.rules.paused() {
+        return None;
+    }
+    let (team, sources) = crate::orchestration::sources::of_role(state, &c.me.session)?;
+    let is_it = |s: &&crate::orchestration::sources::Source| {
+        s.session == t.id && s.machine.as_deref() == t.place.machine()
+    };
+    let named = sources.iter().find(is_it)?;
+    let may = c.dangerous.is_none() || named.ungated;
+    may.then(|| format!("the start of the team on {team} (a session it may ask)"))
+}
+
+/// A permission covers it, or the start of its team, else a person allows it
+/// on the card (or it is refused, unanswered or withdrawn).
 pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, ToolError> {
     let dangerous = c.dangerous.is_some();
+    if let Some(by) = team_may_ask(state, &c) {
+        return Ok(Allowed {
+            by: Some(by),
+            rule: None,
+            dangerous,
+        });
+    }
     // A dangerous card (its target runs without permission prompts) is
     // covered only by a permission that says so, saved with the dangerous
     // right: the delivery then acts with that right.

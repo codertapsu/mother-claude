@@ -673,6 +673,7 @@ mod tests {
             paused: None,
             routines: Vec::new(),
             led_by: None,
+            sources: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

@@ -87,6 +87,18 @@ async fn team_in(
     project: PathBuf,
     more: Value,
 ) -> Team {
+    team_asking(m, on, codex, project, more, json!([])).await
+}
+
+/// … started with the sessions it may ask (`sources`).
+async fn team_asking(
+    m: Machine,
+    on: Option<Machine>,
+    codex: Fake,
+    project: PathBuf,
+    more: Value,
+    sources: Value,
+) -> Team {
     m.trusts(&project);
     let mut writer = json!({
         "id": "writer", "title": "Writer", "assistant": "chatgpt",
@@ -106,7 +118,7 @@ async fn team_in(
         )
         .await;
     assert!(s.is_success(), "{v}");
-    let start = json!({ "project": project, "template": "posts" });
+    let start = json!({ "project": project, "template": "posts", "sources": sources });
     let (s, v) = m.call("POST", "/teams", Some(start)).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let id = v["id"].as_str().unwrap().to_string();
@@ -506,14 +518,7 @@ async fn a_role_without_paths_of_its_own_works_in_its_folder() {
 async fn its_pictures_become_files_of_its_own() {
     let t = team(json!({})).await;
     let id = t.works().await;
-    // What the last call of Mother Claude's tools answered.
-    let answered = || {
-        let ended = t.codex.log("out").into_iter().rfind(|m| {
-            m["method"] == "item/completed" && m["params"]["item"]["type"] == "mcpToolCall"
-        });
-        let text = ended.unwrap()["params"]["item"]["result"]["content"][0]["text"].clone();
-        text.as_str().unwrap().to_string()
-    };
+    let answered = || t.answered().to_string();
     // Its own folder, though the usual one is not its to write in.
     t.unasked(&id, "[picture A red kite][mc image_save {}]")
         .await;
@@ -798,4 +803,136 @@ async fn an_older_computer_never_runs_chatgpts_role_as_claude() {
     assert!(why.contains("No paired computer"), "{why}");
     assert!(t.slot().session_id.is_none() && t.slot().remote.is_none());
     assert!(there.audited("machine.role.start").is_empty());
+}
+
+/// A session of Claude's on `m` that runs, its first turn over; `mode`: how.
+async fn claudes(m: &Machine, folder: &str, mode: &str) -> String {
+    let cwd = m.folder(folder);
+    let body = json!({ "cwd": cwd, "prompt": "hello", "permissionMode": mode });
+    let (s, v) = m.call("POST", "/sessions", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    for _ in 0..400 {
+        if runner::quiet(&m.st, &id).await {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the Claude session does not answer");
+}
+
+impl Team {
+    /// The writer asks session `of`; what the tool answered.
+    async fn asks(&self, id: &str, of: &str, on: Option<&str>) -> Value {
+        let mut args = json!({ "session": of, "question": "What is new?", "timeout_s": 20 });
+        if let Some(on) = on {
+            args["computer"] = json!(on);
+        }
+        self.unasked(id, &format!("[mc session_ask {args}]")).await;
+        self.answered()
+    }
+
+    /// What the last call of Mother Claude's tools answered.
+    fn answered(&self) -> Value {
+        let ended = self.codex.log("out").into_iter().rfind(|m| {
+            m["method"] == "item/completed" && m["params"]["item"]["type"] == "mcpToolCall"
+        });
+        let text = ended.unwrap()["params"]["item"]["result"]["content"][0]["text"].clone();
+        let text = text.as_str().unwrap();
+        serde_json::from_str(text).unwrap_or_else(|_| json!(text))
+    }
+
+    /// … about something somebody is asked first: refused here.
+    async fn asked_first(&self, id: &str, of: &str) {
+        let args = json!({ "session": of, "question": "What is new?", "timeout_s": 20 });
+        self.say(id, &format!("[mc session_ask {args}]")).await;
+        let card = self.there().card().await;
+        assert_eq!(card["toolName"], "session_ask", "{card}");
+        let no = json!({ "decision": "deny" });
+        self.there().answer(&card, no).await;
+        self.quiet(id).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_team_asks_the_sessions_it_was_started_with() {
+    sessions_run();
+    let m = machine(&MemoryLookup::new()).await;
+    let codex = chatgpt_on(&m, json!({})).await;
+    // One that knows the product, one that runs without permission prompts,
+    // and one nobody named.
+    let knows = claudes(&m, "shop", "default").await;
+    let free = claudes(&m, "tools", "bypassPermissions").await;
+    let other = claudes(&m, "diary", "default").await;
+    let named = json!([{ "session": knows }, { "session": free }]);
+    let project = m.folder("campaign");
+    let t = team_asking(m, None, codex, project, json!({}), named).await;
+    let view = t.m.get(&format!("/teams/{}", t.id)).await;
+    assert_eq!(view["sources"][0]["session"], json!(knows), "{view:#}");
+    assert_eq!(view["sources"][0]["projectName"], "shop");
+    let id = t.works().await;
+    let start = t
+        .codex
+        .log("in")
+        .into_iter()
+        .find(|m| m["method"] == "thread/start");
+    let told = start.unwrap()["params"]["developerInstructions"].clone();
+    let told = told.as_str().unwrap().to_string();
+    assert!(
+        told.contains("sessions this team may ask") && told.contains(&knows),
+        "{told}"
+    );
+
+    // Asked, and nobody has to allow it: the user named it.
+    let v = t.asks(&id, &knows, None).await;
+    assert_eq!(v["answer"], "You asked: What is new?", "{v}");
+    let by = v["approvedBy"].as_str().unwrap_or_default();
+    assert!(by.contains("a session it may ask"), "{v}");
+    let v = t.asks(&id, &free, None).await;
+    assert_eq!(v["answer"], "You asked: What is new?", "{v}");
+    assert_eq!(t.m.audited("session.ask").len(), 2);
+    // Anything else is asked about as ever: another session, a message, and
+    // everything while the user paused what is allowed without asking.
+    t.asked_first(&id, &other).await;
+    t.say(
+        &id,
+        &format!(r#"[mc session_send {{"session": "{knows}", "message": "Do it."}}]"#),
+    )
+    .await;
+    let card = t.m.card().await;
+    assert_eq!(card["toolName"], "session_send", "{card}");
+    t.m.answer(&card, json!({ "decision": "deny" })).await;
+    t.quiet(&id).await;
+    t.m.st.rules.set_paused(true);
+    t.asked_first(&id, &knows).await;
+    t.m.st.rules.set_paused(false);
+
+    // Changed while it runs: it hears of it, and it holds at once.
+    let path = format!("/teams/{}/sources", t.id);
+    let only = json!({ "sources": [{ "session": other }] });
+    let (s, v) = t.m.call("PUT", &path, Some(only)).await;
+    assert!(s.is_success(), "{v}");
+    assert_eq!(v["sources"].as_array().unwrap().len(), 1, "{v:#}");
+    t.quiet(&id).await;
+    let heard = t.last_told();
+    assert!(
+        heard.contains("changed the sessions this team may ask"),
+        "{heard}"
+    );
+    let v = t.asks(&id, &other, None).await;
+    assert_eq!(v["finished"], true, "{v}");
+    t.asked_first(&id, &knows).await;
+
+    // What no session may be asked for is refused by name.
+    for (session, code) in [(id.clone(), "session_is_role"), (uuid(), "not_found")] {
+        let body = json!({ "sources": [{ "session": session }] });
+        let (s, v) = t.m.call("PUT", &path, Some(body)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+        assert_eq!(v["error"]["code"], code, "{v}");
+        assert_eq!(v["error"]["session"], json!(session));
+    }
+}
+
+fn uuid() -> String {
+    "0f1e2d3c-4b5a-4968-8776-655443322110".into()
 }

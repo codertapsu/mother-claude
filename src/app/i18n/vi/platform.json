@@ -1934,5 +1934,15 @@
   "They use the ChatGPT plan of {computer} ({plan}).": "Các vai trò này dùng gói ChatGPT của {computer} ({plan}).",
   "They use the ChatGPT plan of {computer}.": "Các vai trò này dùng gói ChatGPT của {computer}.",
   "Its plan is used up for now: they wait until there is room again.": "Gói ChatGPT tạm thời đã dùng hết: các vai trò này chờ đến khi có thể dùng lại.",
-  "No computer of yours has a ChatGPT that is ready: they wait until one has.": "Chưa máy nào của bạn có ChatGPT sẵn sàng: các vai trò này chờ đến khi có."
+  "No computer of yours has a ChatGPT that is ready: they wait until one has.": "Chưa máy nào của bạn có ChatGPT sẵn sàng: các vai trò này chờ đến khi có.",
+  "Sessions it may ask": "Các phiên nhóm được hỏi",
+  "One that knows the product or the project, for example. Its roles ask it when they need a fact, and you are not asked each time. The session stays as it is.": "Ví dụ: một phiên hiểu rõ sản phẩm hoặc dự án. Các vai trò hỏi phiên đó khi cần một thông tin, và bạn không bị hỏi mỗi lần. Phiên đó giữ nguyên như cũ.",
+  "Its roles ask these sessions when they need a fact, and you are not asked each time. The sessions stay as they are.": "Các vai trò hỏi những phiên này khi cần một thông tin, và bạn không bị hỏi mỗi lần. Các phiên giữ nguyên như cũ.",
+  "What they answer reaches ChatGPT too, so it goes to OpenAI.": "Câu trả lời của chúng cũng đến ChatGPT, nên sẽ được gửi đến OpenAI.",
+  "May ask": "Được hỏi",
+  "no session of yours without asking you": "không phiên nào của bạn nếu chưa hỏi bạn",
+  "Find a session by its name or project": "Tìm phiên theo tên hoặc dự án",
+  "No session matches.": "Không có phiên nào khớp.",
+  "Take out {name}": "Bỏ {name}",
+  "Untitled session": "Phiên chưa đặt tên"
 }
