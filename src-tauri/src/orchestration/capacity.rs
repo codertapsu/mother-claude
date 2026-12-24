@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use super::host::{self, HostSample};
 use super::limits::Limits;
 use super::scheduler::{lock, now_ms, RateLimitNote};
+use crate::claude::model::Assistant;
 use crate::claude::paths;
 use crate::state::AppState;
 
@@ -75,6 +76,11 @@ pub struct StartRequest {
     /// places. `None`: its project stands for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
+    /// Whose session it is, when it is not Claude's: it takes a place as any
+    /// other, and nothing of Claude's plan, of a budget in dollars or of
+    /// memory (one Codex runs every conversation) makes it wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
 }
 
 /// A role session that runs now (the teams side knows them).
@@ -179,6 +185,10 @@ pub struct QueueEntry {
     pub team: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Whose session it is, when it is not Claude's
+    /// ([`StartRequest::assistant`]); it has no account of these then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
     pub admitted: bool,
     /// Why it waits (empty once admitted).
     pub reasons: Vec<String>,
@@ -509,6 +519,7 @@ impl Queue {
                 lead: req.lead,
                 team: None,
                 account: None,
+                assistant: None,
                 admitted: false,
                 reasons: Vec::new(),
                 waiting_since: None,
@@ -522,7 +533,8 @@ impl Queue {
         entry.priority = req.priority;
         entry.lead = req.lead;
         entry.team.clone_from(&req.team);
-        entry.account = Some(account.to_string());
+        entry.account = req.assistant.is_none().then(|| account.to_string());
+        entry.assistant = req.assistant;
         entry.at = now;
         entry.asks = entry.asks.saturating_add(1);
         match &verdict.admission {
@@ -880,6 +892,13 @@ pub fn five_hour_of(state: &AppState, account: &str) -> Option<(f64, Option<i64>
 
 /// Gather what a decision about `req` reads now.
 pub fn signals_for(state: &AppState, req: &StartRequest, account: &str, now: i64) -> Signals {
+    if req.assistant.is_some() {
+        // Its own plan was asked before (`launcher::start_role`).
+        return Signals {
+            now,
+            ..Signals::default()
+        };
+    }
     let limits = state.scheduler.limits();
     Signals {
         now,

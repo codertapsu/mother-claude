@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::outcomes::OutcomeRecord;
 use super::router::{ModelChoice, TaskClass};
 use super::scheduler::{lock, now_ms};
+use crate::claude::model::Assistant;
 use crate::state::AppState;
 
 /// How a task ended.
@@ -62,6 +63,10 @@ pub struct TaskOutcome {
     /// for its first review, one more each time it was sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_round: Option<u8>,
+    /// Who worked on it, when it was not Claude: ChatGPT's work is paid by
+    /// its own plan, so it has no price here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
 }
 
 /// How long after a task's end its usage is read (the transcript's last
@@ -69,6 +74,8 @@ pub struct TaskOutcome {
 const JOIN_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 /// Messages up to this long after the end still count (clock skew).
 const END_GRACE_MS: i64 = 5_000;
+/// Why work of ChatGPT's has no price.
+pub const ON_CHATGPT: &str = "on the ChatGPT plan";
 /// Longest task id, project path and role kept.
 const ID_MAX: usize = 200;
 const PATH_MAX: usize = 4096;
@@ -140,6 +147,23 @@ pub fn record_outcome(state: &AppState, outcome: &TaskOutcome) {
         model = %outcome.choice.model,
         "task ended"
     );
+    if outcome.assistant.is_some() {
+        // Not priced, and nothing learned from it: the policy is about
+        // Claude's models.
+        lock(&state.scheduler.tasks).remove(&outcome.task_id);
+        return state.scheduler.outcomes.push(OutcomeRecord {
+            outcome,
+            recorded_at: now,
+            account: None,
+            pays_per_token: None,
+            usage: None,
+            cost_usd: None,
+            window_pct: None,
+            note: Some(ON_CHATGPT.into()),
+            escalation: None,
+            joined: true,
+        });
+    }
     let policy = state.scheduler.policy();
     let escalation = lock(&state.scheduler.learned).note(&outcome, &policy, now);
     lock(&state.scheduler.tasks).remove(&outcome.task_id);
@@ -297,6 +321,7 @@ mod tests {
             gate_passed: None,
             escalations: 0,
             review_round: None,
+            assistant: None,
         };
         let s = sanitize(&o, 5_000);
         assert_eq!(s.task_id.len(), ID_MAX);

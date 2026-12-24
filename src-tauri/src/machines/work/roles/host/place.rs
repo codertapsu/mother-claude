@@ -210,6 +210,7 @@ pub(super) async fn prepare_in_place(
         account: Some(account),
         lead: false,
         team: Some(super::super::team_there(from, &b.team)),
+        assistant: None,
     };
     if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
         return Ok(json!({

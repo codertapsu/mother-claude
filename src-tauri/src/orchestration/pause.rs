@@ -10,7 +10,8 @@
 //! inside a step unless the person chose *now* — with what runs shown and
 //! confirmed first (`409 confirm_pause`). A session started elsewhere, or
 //! one on another computer, can't be paused from here: one in a turn is
-//! told to stop between steps.
+//! told to stop between steps. So is a role ChatGPT runs, which *now*
+//! interrupts: Codex takes a word between two steps.
 //!
 //! Going on resumes each session the team's pause still holds
 //! (`usage_guard::resume_session`: told what stopped, handed what it
@@ -263,7 +264,8 @@ pub(crate) async fn hold(state: &AppState, team_id: &str, role_id: &str) -> bool
             }
         }
     } else if busy {
-        entry.told = super::delegation::tell_now(state, &team, role_id, PAUSED_NOTICE).await;
+        entry.told = (p.now && cut_off(state, &sid).await)
+            || super::delegation::tell_now(state, &team, role_id, PAUSED_NOTICE).await;
     }
     let made = entry.pause.clone();
     let kept = state
@@ -291,6 +293,16 @@ pub(crate) async fn hold(state: &AppState, team_id: &str, role_id: &str) -> bool
     kept
 }
 
+/// Stop the turn of a ChatGPT conversation of this computer: whether it is
+/// one, and stopped.
+async fn cut_off(state: &AppState, session: &str) -> bool {
+    let threads = &state.chatgpt.threads;
+    threads.is_working(session)
+        && crate::chatgpt::threads::interrupt(state, session)
+            .await
+            .is_ok()
+}
+
 /// Paused already, asked again with *now*: the sessions that still wait
 /// for their safe moment stop at once.
 async fn hurry(state: &AppState, team_id: &str, by: &str) {
@@ -299,6 +311,7 @@ async fn hurry(state: &AppState, team_id: &str, by: &str) {
     };
     for r in p.roles.values() {
         let Some(pid) = r.pause.as_deref() else {
+            cut_off(state, &r.session).await;
             continue;
         };
         let waits = state

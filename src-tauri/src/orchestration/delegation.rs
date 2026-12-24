@@ -478,6 +478,7 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         gate_passed,
         escalations: t.escalations,
         review_round: t.review.as_ref().map(|r| r.round).filter(|r| *r > 0),
+        assistant: role.and_then(|r| r.assistant),
     })
 }
 

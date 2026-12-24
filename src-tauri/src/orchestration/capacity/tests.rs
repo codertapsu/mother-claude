@@ -27,6 +27,7 @@ fn req(project: &str, role: &str, priority: u8, lead: bool) -> StartRequest {
         account: None,
         lead,
         team: None,
+        assistant: None,
     }
 }
 
@@ -415,6 +416,7 @@ fn waiting(project: &str, role: &str, priority: u8, lead: bool, at: i64) -> Queu
         lead,
         team: None,
         account: None,
+        assistant: None,
         admitted: false,
         reasons: vec!["3 role sessions run already (your limit is 3)".into()],
         waiting_since: Some(at),
@@ -1120,6 +1122,7 @@ fn phase_3_exit_criterion_a_synthetic_load_of_12_tasks_across_4_roles() {
                 gate_passed: Some(!failed_gate),
                 escalations: t.escalation,
                 review_round: None,
+                assistant: None,
             };
             if let Some(why) = learned.note(&outcome, &policy, now) {
                 escalation_reason = Some((t.id, why));
@@ -1410,6 +1413,7 @@ fn recorded_outcomes_escalate_through_the_contract() {
         gate_passed: gate,
         escalations: 0,
         review_round: None,
+        assistant: None,
     };
     crate::orchestration::metrics::record_outcome(&st, &outcome(TaskResult::Failed, Some(false)));
     assert_eq!(router::escalation_for(&st, "task-7"), 0);

@@ -190,6 +190,7 @@ fn outcome(task: &str, result: TaskResult) -> TaskOutcome {
         gate_passed: Some(result == TaskResult::Done),
         escalations: 0,
         review_round: None,
+        assistant: None,
     }
 }
 

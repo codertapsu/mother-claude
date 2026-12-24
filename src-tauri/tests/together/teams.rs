@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::chatgpt;
-use mother_claude_lib::orchestration::{launcher, runner};
+use mother_claude_lib::orchestration::{launcher, runner, scheduler};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
@@ -165,6 +165,27 @@ impl Team {
     /// The last thing the conversation was told.
     fn last_told(&self) -> String {
         self.told().pop().unwrap_or_default()
+    }
+
+    /// ChatGPT says how full its 5-hour window is.
+    fn plan_at(&self, pct: u64) {
+        let soon = mother_claude_lib::claude::registry::now_ms() / 1000 + 3600;
+        let window = |pct: u64, mins: u64| json!({ "usedPercent": pct, "windowDurationMins": mins, "resetsAt": soon });
+        let limits = json!({ "rateLimits": {
+            "limitId": "codex", "primary": window(pct, 300), "secondary": window(4, 10_080),
+        } });
+        chatgpt::account::told(&self.m.st, "account/rateLimits/updated", &limits);
+    }
+
+    /// One turn of it runs.
+    async fn in_a_turn(&self, id: &str) {
+        for _ in 0..200 {
+            if self.m.st.chatgpt.threads.is_working(id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no turn began");
     }
 }
 
@@ -449,4 +470,126 @@ async fn its_pictures_become_files_of_its_own() {
     assert!(why.contains("(not_yours)"), "{why}");
     assert!(!t.project.join("art").exists());
     assert_eq!(t.m.audited("team.guard.deny").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_waits_for_its_plan_and_goes_on_when_there_is_room() {
+    let t = team(json!({})).await;
+    let id = t.works().await;
+    let told = t.told().len();
+    // Used up while it holds a task: it is not asked why it stopped, and its
+    // team says what it waits for.
+    t.plan_at(100);
+    for _ in 0..3 {
+        launcher::tick(&t.m.st).await;
+    }
+    let role = t.role().await;
+    let why = role["waitReasons"][0].as_str().unwrap_or_default();
+    assert!(why.contains("has used up its plan for now"), "{role:#}");
+    assert!(role.get("quietSince").is_none(), "{role:#}");
+    assert_eq!(t.told().len(), told);
+    // Room again: told to go on, once.
+    t.plan_at(20);
+    for _ in 0..3 {
+        launcher::tick(&t.m.st).await;
+        t.quiet(&id).await;
+        t.plan_at(20);
+    }
+    assert_eq!(t.told().len(), told + 1, "{:#?}", t.told());
+    let last = t.last_told();
+    assert!(
+        last.contains("has room again: go on with task 1 «A post»"),
+        "{last}"
+    );
+    assert!(t
+        .role()
+        .await
+        .get("waitReasons")
+        .is_none_or(|w| w == &json!([])));
+
+    // Nor does one start meanwhile, though Claude's limits say nothing.
+    let stop = format!("/teams/{}/roles/writer/stop", t.id);
+    assert!(t.m.call("POST", &stop, None).await.0.is_success());
+    t.plan_at(100);
+    let start = format!("/teams/{}/roles/writer/start", t.id);
+    let (_, v) = t.m.call("POST", &start, None).await;
+    assert_eq!(v["state"], "waiting", "{v}");
+    let why = v["reasons"][0].as_str().unwrap();
+    assert!(why.contains("has used up its plan"), "{v}");
+    t.plan_at(20);
+    // What Claude's plan and the memory left would hold back does not.
+    scheduler::note_rate_limited(&t.m.st, "default");
+    let (_, v) = t.m.call("POST", &start, None).await;
+    assert_eq!(v["state"], "started", "{v}");
+    let queue = t.m.get("/capacity").await;
+    let writer = |q: &Value| {
+        let all = q["queue"].as_array().unwrap().clone();
+        all.into_iter().find(|e| e["role"] == "writer").unwrap()
+    };
+    assert_eq!(writer(&queue)["assistant"], "chatgpt", "{queue:#}");
+    assert!(writer(&queue).get("account").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_team_lets_it_finish_its_step_or_cuts_it_off() {
+    let t = team(json!({})).await;
+    let id = t.works().await;
+    let team = |does: &str, body: Value| {
+        let path = format!("/teams/{}/{does}", t.id);
+        let m = &t.m;
+        async move {
+            let (s, v) = m.call("POST", &path, Some(body)).await;
+            assert!(s.is_success(), "{v}");
+        }
+    };
+    t.say(&id, "[wait]").await;
+    t.in_a_turn(&id).await;
+    team("pause", json!({ "confirmed": true })).await;
+    t.quiet(&id).await;
+    let told = t.last_told();
+    assert!(told.contains("The user paused the team"), "{told}");
+    assert_eq!(t.role().await["paused"], "told");
+    assert_eq!(t.calls("turn/interrupt"), 0);
+    // Handed nothing meanwhile.
+    let before = t.told().len();
+    launcher::tick(&t.m.st).await;
+    assert_eq!(t.told().len(), before);
+    team("unpause", json!({})).await;
+    t.quiet(&id).await;
+    assert!(t.last_told().contains("The team goes on"));
+
+    // At once: its turn is cut off, and it hears of it when the team goes on.
+    t.say(&id, "[wait]").await;
+    t.in_a_turn(&id).await;
+    let before = t.told().len();
+    team("pause", json!({ "now": true, "confirmed": true })).await;
+    t.quiet(&id).await;
+    assert_eq!(t.calls("turn/interrupt"), 1);
+    assert_eq!(t.told().len(), before);
+    team("unpause", json!({})).await;
+    t.quiet(&id).await;
+    assert!(t.last_told().contains("The team goes on"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn its_work_is_on_the_chatgpt_plan() {
+    let t = team(json!({})).await;
+    let id = t.works().await;
+    let done = r#"[mc task_done {"id": 1, "summary": "Wrote it.", "outcome": "done"}]"#;
+    t.unasked(&id, done).await;
+    let task = t.board(1).await;
+    assert_eq!(task["status"], "review", "{task:#}");
+    let path = format!("/teams/{}/tasks/1", t.id);
+    let (s, v) =
+        t.m.call("PATCH", &path, Some(json!({ "status": "done" })))
+            .await;
+    assert!(s.is_success(), "{v}");
+    let kept = std::fs::read_to_string(t.m.dir.join("data/outcomes.jsonl")).unwrap();
+    let end: Value = serde_json::from_str(kept.lines().last().unwrap()).unwrap();
+    assert_eq!(end["assistant"], "chatgpt", "{end:#}");
+    assert_eq!(end["note"], "on the ChatGPT plan");
+    assert!(end.get("costUsd").is_none() && end["joined"] == true);
+    let costs = t.m.get(&format!("/teams/{}/costs", t.id)).await;
+    assert_eq!(costs["total"]["chatgpt"], 1, "{costs:#}");
+    assert_eq!(costs["total"]["costUsd"], 0.0);
 }

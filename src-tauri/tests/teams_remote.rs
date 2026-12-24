@@ -2114,6 +2114,7 @@ async fn a_role_elsewhere_gives_its_place_there_to_a_team_that_waits_for_it() {
         account: None,
         lead: false,
         team: Some("tm_blog".into()),
+        assistant: None,
     };
     let answer = capacity::admit(&w.b.st, &ask, &running);
     assert!(matches!(answer, Admission::Wait { .. }), "{answer:?}");

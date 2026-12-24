@@ -451,6 +451,7 @@ mod tests {
             gate_passed: gate,
             escalations: 0,
             review_round: None,
+            assistant: None,
         }
     }
 

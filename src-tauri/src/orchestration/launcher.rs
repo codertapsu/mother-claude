@@ -442,9 +442,10 @@ pub(super) fn request(
         priority: task
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
-        account: Some(team.account_of(&role.id).to_string()),
+        account: (!role.is_chatgpt()).then(|| team.account_of(&role.id).to_string()),
         lead: role.lead,
         team: Some(team.id.clone()),
+        assistant: role.assistant,
     }
 }
 

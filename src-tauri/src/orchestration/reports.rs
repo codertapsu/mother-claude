@@ -83,6 +83,8 @@ pub struct Row {
     pub minutes_per_completed: Option<f64>,
     /// Ends on accounts that pay per token.
     pub per_token: u64,
+    /// Ends of ChatGPT's work, paid by its own plan: no dollars for them.
+    pub chatgpt: u64,
     #[serde(skip)]
     completed_ms: i64,
 }
@@ -121,6 +123,7 @@ impl Row {
         if r.pays_per_token == Some(true) {
             self.per_token += 1;
         }
+        self.chatgpt += u64::from(o.assistant.is_some());
         if let Some(u) = &r.usage {
             self.with_usage += 1;
             self.cost_usd += r.cost_usd.unwrap_or(u.cost_usd);
@@ -495,6 +498,7 @@ mod tests {
                 gate_passed: gate,
                 escalations: 0,
                 review_round: None,
+                assistant: None,
             },
             recorded_at: 2_000,
             account: Some("default".into()),
