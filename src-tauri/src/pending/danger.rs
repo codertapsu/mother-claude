@@ -20,6 +20,16 @@
 //!   `Grep` rooted at (or above) it: its local-script token, CA key, hook
 //!   credential and push key would let the model approve its own prompts.
 //!
+//! Two places in that data dir are none of its own data: the folder a session
+//! works in when another computer sent it a task or a team's role
+//! ([`crate::machines::work`]; for that session alone), and, to look at, the
+//! pictures another computer's ChatGPT made for a session here
+//! ([`crate::chatgpt::elsewhere`]).
+//!
+//! Names are compared as the disk reads them: `.Claude/settings.json` is
+//! `.claude/settings.json` on a Mac and on Windows, and a link is followed to
+//! where it leads, also when nothing is there yet.
+//!
 //! Suggestions are classified separately ([`super::is_standing`]): choosing a
 //! standing one is dangerous even on a harmless item.
 
@@ -159,6 +169,28 @@ fn app_dir_forms(env: &DangerEnv) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The folder of Mother Claude's data dir this session works in, as given and
+/// symlink-resolved: the code of a task or a role another computer sent.
+/// Nothing for any other session.
+fn own_work(env: &DangerEnv) -> Vec<PathBuf> {
+    let Some(cwd) = &env.cwd else {
+        return Vec::new();
+    };
+    let cwds = [cwd.clone(), resolve_existing(cwd)];
+    let dirs = app_dir_forms(env);
+    let folders = cwds.iter().flat_map(|c| {
+        let of = |d: &PathBuf| crate::machines::work::project_folder(d, c);
+        dirs.iter().filter_map(of)
+    });
+    folders.collect()
+}
+
+/// `path` is Mother Claude's own data (tokens, keys, devices).
+fn is_app_data(path: &Path, env: &DangerEnv) -> bool {
+    app_dir_forms(env).iter().any(|d| path.starts_with(d))
+        && !own_work(env).iter().any(|w| path.starts_with(w))
+}
+
 /// `raw` is inside Mother Claude's own data dir (tokens, the CA key, the hook
 /// credential, the push key).
 fn reads_app_data(raw: &str, env: &DangerEnv) -> Option<String> {
@@ -167,10 +199,14 @@ fn reads_app_data(raw: &str, env: &DangerEnv) -> Option<String> {
     }
     let lexical = lexical_path(raw, env);
     let resolved = resolve_existing(&lexical);
-    let dirs = app_dir_forms(env);
+    let pictures: Vec<PathBuf> = app_dir_forms(env)
+        .iter()
+        .map(|d| d.join(crate::chatgpt::elsewhere::BROUGHT))
+        .collect();
+    let secret = |p: &PathBuf| is_app_data(p, env) && !pictures.iter().any(|d| p.starts_with(d));
     [lexical, resolved]
         .iter()
-        .any(|p| dirs.iter().any(|d| p.starts_with(d)))
+        .any(secret)
         .then(|| "Mother Claude's own data (tokens and keys)".to_string())
 }
 
@@ -237,21 +273,46 @@ pub fn sensitive_folder(raw: &str, env: &DangerEnv) -> Option<String> {
         .then(|| "a folder that holds what starts by itself".into())
 }
 
+/// A file's or folder's name as a disk that takes any case reads it (a
+/// Mac's, Windows'): in lower case, with the letters such a disk takes for
+/// two or for another one, without the marks a Mac's older one passes over
+/// and without the ending Windows drops (`.claude.`, `.claude::$DATA`).
+fn as_read(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        match c {
+            '\u{17f}' => out.push('s'),
+            '\u{df}' | '\u{1e9e}' => out.push_str("ss"),
+            '\u{fb00}' => out.push_str("ff"),
+            '\u{fb01}' => out.push_str("fi"),
+            '\u{fb02}' => out.push_str("fl"),
+            '\u{fb03}' => out.push_str("ffi"),
+            '\u{fb04}' => out.push_str("ffl"),
+            '\u{fb05}' | '\u{fb06}' => out.push_str("st"),
+            '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => {}
+            c => out.extend(c.to_lowercase()),
+        }
+    }
+    let plain = out.split(':').next().unwrap_or_default();
+    plain.trim_end_matches(['.', ' ']).to_string()
+}
+
 fn sensitive_resolved(path: &Path, env: &DangerEnv) -> Option<String> {
     let comps: Vec<String> = path
         .components()
         .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::Normal(s) => Some(as_read(&s.to_string_lossy())),
             _ => None,
         })
         .collect();
     let name = comps.last().map(String::as_str).unwrap_or_default();
     let has_pair = |a: &str, b: &str| comps.windows(2).any(|w| w[0] == a && w[1] == b);
 
-    for dir in &env.app_dirs {
-        if path.starts_with(dir) || path.starts_with(resolve_existing(dir)) {
-            return Some("Mother Claude's own data (devices, hook credentials)".into());
-        }
+    if is_app_data(path, env) {
+        return Some("Mother Claude's own data (devices, hook credentials)".into());
     }
     for dir in env.config_dirs.iter().filter(|d| config_dir_ok(d, env)) {
         if path.starts_with(dir) || path.starts_with(resolve_existing(dir)) {
@@ -289,7 +350,7 @@ fn sensitive_resolved(path: &Path, env: &DangerEnv) -> Option<String> {
     if SHELL_RC.contains(&name) {
         return Some(format!("a shell startup file ({name})"));
     }
-    if has_pair("Library", "LaunchAgents") || comps.iter().any(|c| c == "LaunchDaemons") {
+    if has_pair("library", "launchagents") || comps.iter().any(|c| c == "launchdaemons") {
         return Some("a launch agent (runs at login)".into());
     }
     if has_pair(".git", "hooks") {
@@ -391,13 +452,14 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
     if runs_admin(&lower, "codex", &codex) {
         return Some("changes Codex's plugins, MCP servers, settings or sign-in".into());
     }
+    let others = without_own_work(&lower, env, windows);
     for dir in &env.app_dirs {
         let d = command_text(&dir.to_string_lossy(), windows);
-        if !d.is_empty() && lower.contains(&d) {
+        if !d.is_empty() && others.contains(&d) {
             return Some("touches Mother Claude's own data".into());
         }
     }
-    if mentions("dev.motherclaude") {
+    if others.contains("dev.motherclaude") {
         return Some("touches Mother Claude's own data".into());
     }
     for dir in env.config_dirs.iter().filter(|d| config_dir_ok(d, env)) {
@@ -448,6 +510,27 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
         }
     }
     None
+}
+
+/// A command without the paths in the folder of Mother Claude's data dir its
+/// session works in ([`own_work`]), which is a project's code — but not when
+/// one leads out of it again.
+fn without_own_work(lower: &str, env: &DangerEnv, windows: bool) -> String {
+    let mut out = lower.to_string();
+    if lower.contains("..") {
+        return out;
+    }
+    for folder in own_work(env) {
+        let plain = command_text(&folder.to_string_lossy(), windows);
+        // As a shell's word is written without quotes, too.
+        for form in [plain.replace(' ', "\\ "), plain] {
+            for end in ["/", "\"", "'", " ", ";", "&", "|", ")", "\n"] {
+                out = out.replace(&format!("{form}{end}"), end);
+            }
+            out = out.strip_suffix(&form).map_or(out.clone(), str::to_string);
+        }
+    }
+    out
 }
 
 /// `<program> <sub> …` (`claude plugin …`, `codex mcp …`) anywhere in the
@@ -537,31 +620,10 @@ fn lexical_path(raw: &str, env: &DangerEnv) -> PathBuf {
     out
 }
 
-/// Canonicalize the longest existing ancestor (following symlinks) and
-/// re-append the rest, so a file that does not exist yet still resolves
-/// through a symlinked directory.
+/// Where a path leads ([`crate::claude::paths::leads_to`]); itself when
+/// nobody can tell, and then nothing can be opened by it either.
 fn resolve_existing(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(real) = std::fs::canonicalize(&existing) {
-            let mut out = real;
-            for part in rest.iter().rev() {
-                out.push(part);
-            }
-            return out;
-        }
-        match (
-            existing.file_name().map(|n| n.to_os_string()),
-            existing.parent(),
-        ) {
-            (Some(name), Some(parent)) if !parent.as_os_str().is_empty() => {
-                rest.push(name);
-                existing = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
+    crate::claude::paths::leads_to(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -853,6 +915,114 @@ mod tests {
         };
         assert!(sensitive_path("src/main.rs", &odd).is_none());
         assert!(sensitive_command_on("ls ~/notes", &odd, false).is_none());
+    }
+
+    #[test]
+    fn a_name_is_read_as_the_disk_reads_it() {
+        for (name, read) in [
+            (".Claude", ".claude"),
+            (".\u{df}h", ".ssh"),
+            (".\u{1e9e}h", ".ssh"),
+            (".MCP.json", ".mcp.json"),
+            (".\u{17f}\u{17f}h", ".ssh"),
+            ("con\u{fb01}g", "config"),
+            (".g\u{200c}it", ".git"),
+            (".claude. ", ".claude"),
+            (".claude::$INDEX_ALLOCATION", ".claude"),
+            ("Notes.md", "notes.md"),
+            ("caf\u{e9}", "caf\u{e9}"),
+        ] {
+            assert_eq!(as_read(name), read, "{name}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let e = env(tmp.path());
+        for path in [
+            ".Claude/settings.json",
+            ".GIT/hooks/pre-commit",
+            ".Git/Config",
+            "sub/.Mcp.Json",
+            "~/.ZSHRC",
+            "~/library/launchagents/x.plist",
+        ] {
+            assert!(sensitive_path(path, &e).is_some(), "{path}");
+        }
+        assert_eq!(sensitive_path("src/Claude/settings.json", &e), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_that_is_not_there_yet_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(tmp.join("repo")).unwrap();
+        let link = |to: &str, at: &str| {
+            std::os::unix::fs::symlink(to, tmp.join("repo").join(at)).unwrap();
+        };
+        link(".claude/settings.json", "notes.md");
+        link("notes.md", "again.md");
+        link("copy/later.md", "fine.md");
+        let e = env(&tmp);
+        for path in ["notes.md", "again.md"] {
+            assert!(sensitive_path(path, &e).is_some(), "{path}");
+        }
+        assert_eq!(sensitive_path("fine.md", &e), None);
+    }
+
+    #[test]
+    fn the_project_another_computer_sent_is_none_of_our_own_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().canonicalize().unwrap();
+        let mut e = env(&tmp);
+        let data = e.app_dirs[0].clone();
+        let role = data.join("machines/work/roles/rb_0123456789abcdef");
+        let app = role.join("app");
+        std::fs::create_dir_all(app.join("copy")).unwrap();
+        let at = |p: &Path| p.to_string_lossy().into_owned();
+        let own = [at(&app.join("copy/post.md")), "copy/new/post.md".into()];
+        // Its own session's files there, by either way to name them.
+        e.cwd = Some(app.clone());
+        for path in &own {
+            assert_eq!(sensitive_path(path, &e), None, "{path}");
+            assert_eq!(reads_app_data(path, &e), None, "{path}");
+        }
+        let grep = item("Grep", json!({ "pattern": "x" }));
+        assert_eq!(classify(&grep, &e), None);
+        for command in [
+            format!("cd \"{}\" && ls copy", at(&app)),
+            format!("cat '{}/copy/post.md'", at(&app)),
+            format!("ls {}", at(&app).replace(' ', "\\ ")),
+        ] {
+            assert_eq!(sensitive_command_on(&command, &e, false), None, "{command}");
+        }
+        // Not what is beside it, nor what a project may not change either.
+        let beside = [
+            at(&role.join("role.json")),
+            at(&data.join("devices.json")),
+            "../role.json".into(),
+            at(&data.join("machines/work/roles/rb_fedcba9876543210/app/x")),
+            ".claude/settings.json".into(),
+        ];
+        for path in &beside {
+            assert!(sensitive_path(path, &e).is_some(), "{path}");
+        }
+        for path in &beside[..4] {
+            assert!(reads_app_data(path, &e).is_some(), "{path}");
+            let command = format!("cat '{path}'");
+            let named = path.starts_with('/');
+            assert!(!named || sensitive_command_on(&command, &e, false).is_some());
+        }
+        let out = format!("cat '{}/../role.json'", at(&app));
+        assert!(sensitive_command_on(&out, &e, false).is_some());
+        // For any other session it is.
+        e.cwd = Some(tmp.join("repo"));
+        assert!(sensitive_path(&own[0], &e).is_some());
+
+        // Pictures brought here may be looked at, by anybody; not changed.
+        let picture = at(&data.join("pictures/m/c/x.png"));
+        assert_eq!(reads_app_data(&picture, &e), None);
+        assert!(sensitive_path(&picture, &e).is_some());
+        let out = at(&data.join("pictures/../devices.json"));
+        assert!(reads_app_data(&out, &e).is_some());
     }
 
     #[test]

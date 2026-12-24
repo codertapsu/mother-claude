@@ -946,8 +946,6 @@ pub fn write_targets(cmd: &str, cwd: Option<&Parts>, home: Option<&Parts>, ps: b
 
 /// How a refusal starts when it is the team's limit, not the role's.
 const TEAM_OWNS: &str = "this team owns";
-/// Links that lead to a link followed for one path.
-const LINKS_MAX: usize = 16;
 
 /// Why a path is outside a rule, or `None` when the rule allows it. Inside
 /// the role's base its globs decide (wherever the base is, a temp folder
@@ -1004,42 +1002,14 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
     ))
 }
 
-/// This machine's form of a path with its symlinks resolved, where it (or
-/// a folder above it) exists. A link to something that is not there yet is
-/// followed too: a write through it makes that.
+/// This machine's form of a path with its symlinks resolved, whether it is
+/// there or not ([`crate::claude::paths::leads_to`]).
 fn resolved_here(p: &Parts) -> Option<Parts> {
     if p.windows != cfg!(windows) {
         return None;
     }
-    let display = p.display();
-    let mut existing = std::path::PathBuf::from(&display);
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    let mut links = 0;
-    loop {
-        if let Ok(real) = crate::claude::paths::canonicalize(&existing) {
-            let mut out = real;
-            for part in rest.iter().rev() {
-                out.push(part);
-            }
-            return Parts::absolute(&out.to_string_lossy());
-        }
-        if let Ok(to) = std::fs::read_link(&existing) {
-            links += 1;
-            if links > LINKS_MAX {
-                return None;
-            }
-            // (An absolute one stands for itself.)
-            existing = existing.parent()?.join(to);
-            continue;
-        }
-        let name = existing.file_name()?.to_os_string();
-        let parent = existing.parent()?.to_path_buf();
-        if parent.as_os_str().is_empty() {
-            return None;
-        }
-        rest.push(name);
-        existing = parent;
-    }
+    let real = crate::claude::paths::leads_to(Path::new(&p.display()))?;
+    Parts::absolute(&real.to_string_lossy())
 }
 
 /// A denial: why, and the path it was about.
@@ -1370,8 +1340,8 @@ fn folder_named(glob: &str) -> Option<&str> {
     Some(&glob[..end]).filter(|f| !f.is_empty())
 }
 
-/// Whether `path` (a relative one starts in `folder`) is in `folder`: by
-/// where their links lead on this computer, else as the two are written.
+/// Whether `path` (a relative one starts in `folder`) is in `folder`, by
+/// where their links lead: not when nobody can tell.
 fn is_inside(folder: &str, path: &str) -> bool {
     let Some(base) = Parts::absolute(folder) else {
         return false;
@@ -1381,7 +1351,7 @@ fn is_inside(folder: &str, path: &str) -> bool {
     };
     match (resolved_here(&base), resolved_here(&file)) {
         (Some(base), Some(file)) => file.below(&base).is_some(),
-        _ => file.below(&base).is_some(),
+        _ => false,
     }
 }
 

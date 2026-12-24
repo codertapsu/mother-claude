@@ -81,7 +81,7 @@ pub mod target;
 pub mod tasks;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -165,6 +165,25 @@ pub fn team_work_id(source: &str, project: &str, team: &str) -> String {
         "wk_{}",
         &crate::claude::secrets::sha256_hex(text.as_bytes())[..16]
     )
+}
+
+/// The folder a task's or a role's session works in that another computer
+/// sent here, when `at` is that or inside it: `machines/work/tasks/<task_…>/
+/// <project>` or `machines/work/roles/<rb_…>/<project>` of the data folder
+/// `data`. What is in it is a project's code, not Mother Claude's own data.
+pub fn project_folder(data: &Path, at: &Path) -> Option<PathBuf> {
+    let work = data.join("machines").join(DIR);
+    let names: Vec<_> = at.strip_prefix(&work).ok()?.components().take(3).collect();
+    let [Component::Normal(kind), Component::Normal(id), Component::Normal(name)] = names[..]
+    else {
+        return None;
+    };
+    let ours = match kind.to_str()? {
+        tasks::DIR => tasks::is_task_id(id.to_str()?),
+        roles::DIR => roles::is_binding_id(id.to_str()?),
+        _ => false,
+    };
+    ours.then(|| work.join(kind).join(id).join(name))
 }
 
 /// The program a command line starts (its first word, without a folder or

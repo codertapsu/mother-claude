@@ -35,8 +35,9 @@ pub fn suggested_name(name: &str) -> String {
 }
 
 /// Why `path` is no place for the file: not a full path, or inside one of
-/// `reserved` — compared as given and through its folder's real path, so a
-/// link to a config directory is no way in.
+/// `reserved` — compared as given and by where its folder leads, there or
+/// not, so a link to a config directory is no way in, nor is a new folder
+/// behind one.
 pub fn check_place(path: &Path, reserved: &[PathBuf]) -> Result<(), String> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!("{} is not a file's place.", path.display()));
@@ -45,7 +46,7 @@ pub fn check_place(path: &Path, reserved: &[PathBuf]) -> Result<(), String> {
         return Err(format!("{} is not a full path.", path.display()));
     }
     let mut seen = vec![path.to_path_buf()];
-    if let Ok(real) = std::fs::canonicalize(folder) {
+    if let Some(real) = crate::claude::paths::leads_to(folder) {
         seen.push(real.join(name));
     }
     let inside = seen.iter().any(|p| {
@@ -138,6 +139,9 @@ mod tests {
             let real = std::fs::canonicalize(&config).unwrap();
             let reserved = vec![real];
             assert!(check_place(&link.join("t.json"), &reserved).is_err());
+            // So is a folder behind it that is not there yet.
+            let new = link.join("new/deeper/t.json");
+            assert!(check_place(&new, &reserved).is_err());
         }
     }
 

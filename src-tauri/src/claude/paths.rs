@@ -279,6 +279,39 @@ fn is_verbatim(p: &Path) -> bool {
         .is_some_and(|s| s.starts_with(r"\\?\"))
 }
 
+/// More links than any system follows for one path (macOS 32, Linux 40,
+/// Windows 63): what needs more cannot be opened.
+const LINKS_MAX: usize = 64;
+
+/// Where `p` leads, whether it is there or not: the links of the part that
+/// is there followed — one to something that is not there yet too, as a
+/// write through it makes that — and the rest as it is written. `None` when
+/// nobody can tell: links in a circle, or a relative path that is not there.
+pub fn leads_to(p: &Path) -> Option<PathBuf> {
+    let mut there = p.to_path_buf();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut links = 0;
+    loop {
+        if let Ok(real) = canonicalize(&there) {
+            return Some(rest.iter().rev().fold(real, |at, part| at.join(part)));
+        }
+        if let Ok(to) = std::fs::read_link(&there) {
+            links += 1;
+            if links > LINKS_MAX {
+                return None;
+            }
+            // (An absolute one stands for itself.)
+            there = there.parent()?.join(to);
+            continue;
+        }
+        rest.push(there.file_name()?.to_os_string());
+        there = there.parent()?.to_path_buf();
+        if there.as_os_str().is_empty() {
+            return None;
+        }
+    }
+}
+
 /// [`canonicalize`], or the path as given where that fails (it is not there).
 pub fn canonical_or_given(p: &Path) -> PathBuf {
     canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
@@ -869,6 +902,38 @@ mod tests {
         assert_eq!(canonical_or_given(&missing), missing);
         assert!(same_dir(&dir, &dir.join("..").join("NAS")));
         assert!(!same_dir(&dir, &missing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_leads_where_its_links_do_there_or_not() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(dir.join("real/in")).unwrap();
+        symlink("real", dir.join("link")).unwrap();
+        symlink("link/in/not-yet/file", dir.join("ahead")).unwrap();
+        symlink("circle-b", dir.join("circle-a")).unwrap();
+        symlink("circle-a", dir.join("circle-b")).unwrap();
+        for (path, leads) in [
+            ("real/in", "real/in"),
+            ("link/in/new", "real/in/new"),
+            ("link/new/deeper", "real/new/deeper"),
+            // A write through it would make this.
+            ("ahead", "real/in/not-yet/file"),
+            ("nothing/at/all", "nothing/at/all"),
+        ] {
+            assert_eq!(leads_to(&dir.join(path)), Some(dir.join(leads)), "{path}");
+        }
+        assert_eq!(leads_to(&dir.join("circle-a/x")), None);
+        assert_eq!(leads_to(Path::new("not-there/x")), None);
+        // As many as a system follows, and more.
+        for n in 0..70 {
+            symlink(format!("chain-{}", n + 1), dir.join(format!("chain-{n}"))).unwrap();
+        }
+        let far = leads_to(&dir.join("chain-30"));
+        assert_eq!(far, Some(dir.join("chain-70")));
+        assert_eq!(leads_to(&dir.join("chain-0")), None);
     }
 
     /// The CLI's own function run on these (Node, from the 2.1.318 binary).

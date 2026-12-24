@@ -406,7 +406,7 @@ pub async fn draw_there(
 
 /// Where pictures of other computers' conversations are kept here, in the
 /// data folder: `<machine>/<conversation>/`.
-const BROUGHT: &str = "pictures";
+pub(crate) const BROUGHT: &str = "pictures";
 /// How long one that was brought is kept.
 const BROUGHT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Of one answer, at most.
