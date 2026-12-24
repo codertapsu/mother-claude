@@ -467,12 +467,13 @@ impl TranscriptIndex {
                     .chain(s.subagents.values().map(|a| a.path.clone()))
             })
             .collect();
+        // Checkpoints of transcripts that are gone (deleted, or Claude Code
+        // pruned them) hold their last prompt and answer: they leave the
+        // cache file at the next write, not only when something else changes.
+        let held = g.files.len() + g.cache.len();
         g.files.retain(|p, _| known.contains(p));
-        // Checkpoints of transcripts that are gone (Claude Code prunes them
-        // after 30 days) would otherwise be carried into every cache write.
-        let cached = g.cache.len();
         g.cache.retain(|p, _| known.contains(p));
-        if g.cache.len() != cached {
+        if g.files.len() + g.cache.len() != held {
             g.dirty = true;
         }
         g.jobs.retain(|j| known.contains(&j.path));
@@ -1424,6 +1425,18 @@ mod tests {
         idx.load_cache();
         idx.discover(&home);
         assert!(idx.persist(true), "pruning marks the cache dirty");
+        assert!(cached().is_empty());
+        // So does one deleted in this very run.
+        layout(tmp.path());
+        idx.discover(&home);
+        idx.queue_all();
+        idx.drain_jobs_blocking();
+        assert!(idx.persist(true));
+        assert!(cached().contains(&main));
+        std::fs::remove_file(&main).unwrap();
+        std::fs::remove_dir_all(&sdir).unwrap();
+        idx.discover(&home);
+        assert!(idx.persist(true), "its last prompt does not stay there");
         assert!(cached().is_empty());
     }
 

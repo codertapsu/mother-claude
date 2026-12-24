@@ -1747,6 +1747,16 @@ the folder its summary shows. Phones and the local-script token read it too.
   `.claude.json`: prompt history and a folder's settings and trust stay, so a
   delete writes no shared file and runs while Claude Code runs elsewhere in
   the same directory.
+- **Its temporary files too:** `<temp>/claude-<uid>/<project>/<id>/`
+  (`<temp>\claude\…` on Windows, `CLAUDE_CODE_TMPDIR` when set;
+  `claude::temp`), where Claude Code keeps a copy of every picture the
+  conversation was sent, its tasks' output and its scratchpad, and the loose
+  files beside the projects that are named after it. It cleans up only files
+  that are a week old, never with a transcript that is deleted. Found by the
+  id, moved whole once every conversation of the job went, a link in it never
+  followed. They are one place for every account, so they stay while another
+  directory has the conversation, or cannot be looked at. What cannot be
+  removed is a `warnings` line; the conversation is gone all the same.
 - **Where from:** with `from`, that account's conversations (a shared-folder
   account's: those attributed to it); without it, every directory that has
   them (a project: every account's conversations of that folder), one job per
@@ -1760,7 +1770,9 @@ the folder its summary shows. Phones and the local-script token read it too.
   move's source does (a rename; copy and remove across volumes), the job
   offers Undo for seven days, and the undo directory is pruned after that — the
   space comes back then. Undo puts every file back where it was and refuses
-  (`undo_conflict`) where something new is there now. `undo: false`: the files
+  (`undo_conflict`) where something new is there now (a temporary file that is
+  there is left as it is, the missing ones join it, and none keeps an undo
+  from working). `undo: false`: the files
   are removed at the end of the job, after every one of them was taken out
   (all or nothing up to that point); the job has no Undo.
 - **Jobs:** kind `delete`, `account` set to the directory's account, `result:

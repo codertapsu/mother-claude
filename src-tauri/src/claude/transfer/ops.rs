@@ -242,7 +242,10 @@ pub async fn undo(state: &AppState, job_id: &str) -> Result<(), TransferError> {
                     });
                 Ok((m, warning))
             }
-            None => super::undo_with(&root, &id, &live).map(|m| (m, None)),
+            None => super::undo_with(&root, &id, &live).map(|mut m| {
+                let warning = m.undo_warning.take();
+                (m, warning)
+            }),
         }
     })
     .await

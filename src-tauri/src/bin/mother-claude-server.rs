@@ -110,6 +110,7 @@ fn serve() -> Outcome {
             server::auth::Auth::load_or_create(),
         );
         headless::watch(st.clone());
+        st.claude_temp.enable_for_real();
         let exit_state = st.clone();
         let result = tokio::select! {
             r = server::serve(st) => r.map_err(|e| e.to_string()),

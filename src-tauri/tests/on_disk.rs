@@ -661,6 +661,64 @@ async fn a_delete_skips_what_runs_and_its_undo_brings_everything_back() {
     assert_eq!(s, StatusCode::OK, "listed again");
 }
 
+/// Claude Code's temporary files of a conversation, its copies of the
+/// pictures it was sent among them, are counted in the plan, go with its last
+/// copy and come back with Undo.
+#[tokio::test]
+async fn a_conversations_pictures_go_with_its_last_copy() {
+    let f = boot().await;
+    let (_, work) = f.account_dir("work");
+    let proj = f.cwd("proj");
+    for home in [f.home.path(), &work] {
+        write_session(home, &proj, S1);
+    }
+    write_session(f.home.path(), &proj, S2);
+    let temp = f.scratch.path().join("claude-temp");
+    f.st.claude_temp.use_roots(vec![temp.clone()]);
+    for id in [S1, S2] {
+        let own = temp.join("0a0aea5c9120ba97").join(id);
+        std::fs::create_dir_all(own.join("images")).unwrap();
+        std::fs::write(own.join("images/1.jpg"), "a board").unwrap();
+    }
+    f.refresh().await;
+    let before = tree(&temp);
+    let of = |sessions: Value, dry: bool| json!({"items": {"sessions": sessions}, "dryRun": dry});
+
+    // Counted once: with the directory that goes last.
+    let (_, v) = f.delete(of(json!([S1]), true)).await;
+    let files: Vec<u64> = v["plan"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["files"].as_u64().unwrap())
+        .collect();
+    assert_eq!((files.len(), files.iter().sum::<u64>()), (2, 11), "{v}");
+
+    // From one account: the other's copy keeps them.
+    let mut one = of(json!([S1]), false);
+    one["from"] = json!("default");
+    let (s, v) = f.delete(one).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    f.finished(v["job"]["id"].as_str().unwrap()).await;
+    assert_eq!(tree(&temp), before);
+
+    let (_, v) = f.delete(of(json!([S1, S2]), false)).await;
+    let mut jobs = Vec::new();
+    for j in v["jobs"].as_array().unwrap() {
+        let done = f.finished(j["id"].as_str().unwrap()).await;
+        assert_eq!(done["state"], "done", "{done}");
+        assert!(done["result"].get("warnings").is_none(), "{done}");
+        jobs.push(done["id"].as_str().unwrap().to_string());
+    }
+    assert!(tree(&temp).is_empty(), "{:?}", tree(&temp));
+    for job in &jobs {
+        let path = format!("/data/jobs/{job}/undo");
+        let (s, v) = f.call("POST", &path, &f.desktop(), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    assert_eq!(tree(&temp), before, "every picture is back");
+}
+
 /// §14.3: a project's every conversation goes, and its folder with them
 /// when that leaves it empty (back with Undo); `undo: false` keeps no copy
 /// and offers no Undo.

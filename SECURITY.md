@@ -433,9 +433,11 @@ you sign in* is audited too (`app.autostart`).
   asks for no undo, and then removed only once every file was taken out. It
   never touches `history.jsonl` or `.claude.json`, skips a conversation that
   runs (checked right before and after its files move), never follows a
-  symlink, and is audited with counts, never paths. Showing a transcript or a
-  project's folder in Finder or File Explorer is desktop-only, and the path is
-  the index's, never the request's.
+  symlink, and is audited with counts, never paths. Claude Code's temporary
+  files of the conversation go too, its copies of every picture it was sent
+  among them, while no other account's directory has it. Showing a
+  transcript or a project's folder in Finder or File Explorer is desktop-only,
+  and the path is the index's, never the request's.
 - Customizations (`CLAUDE.md`, settings, skills, agents, commands, output
   styles, keybindings, MCP servers, prompt history) are only ever copied,
   between accounts in different directories, each replaced file kept for the

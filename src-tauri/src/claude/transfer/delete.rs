@@ -5,7 +5,9 @@
 //! `projects/*/<id>.jsonl` of the conversation in that directory, its
 //! `projects/<enc>/<id>/` folder, `file-history/<id>/`, `session-env/<id>`
 //! and its todo lists — and a project folder its conversations left empty
-//! (with a `.DS_Store` Finder left there). Never `history.jsonl` or
+//! (with a `.DS_Store` Finder left there). With the last copy of it, Claude
+//! Code's temporary files of the conversation too ([`temp`]: a copy of every
+//! picture it was sent, its tasks' output). Never `history.jsonl` or
 //! `.claude.json`: prompt history and a folder's settings and trust stay, so a
 //! delete writes no shared file and runs while Claude Code runs elsewhere in
 //! the same directory.
@@ -36,7 +38,7 @@ use serde_json::{json, Value};
 use super::moves::{Location, LIST_CAP};
 use super::{JobState, JobView, Manifest, Mode, Moved, Progress, Skipped, TransferError, What};
 use crate::claude::accounts::{AccountKind, DEFAULT_ID, UNREGISTERED_TOKEN_ID};
-use crate::claude::{disk, paths, ClaudeHome};
+use crate::claude::{disk, paths, temp, ClaudeHome};
 use crate::state::AppState;
 
 /// A delete job's kind, and its manifest's.
@@ -93,7 +95,7 @@ pub struct PlanSession {
     /// The account whose conversation it is (in the shared folder, the one
     /// it is attributed to).
     pub account: String,
-    /// Its files, and their size.
+    /// Its files (Claude Code's temporary ones too), and their size.
     pub files: usize,
     pub bytes: u64,
 }
@@ -241,6 +243,24 @@ fn left_empty(folder: &Path, going: &HashSet<&str>) -> bool {
         })
 }
 
+/// Whether a directory of `homes` other than `home` has conversation `id`:
+/// its temporary files then stay with that copy. `Err`: one could not be
+/// looked at, so it may.
+fn held_by_another<'a>(
+    homes: impl IntoIterator<Item = &'a ClaudeHome>,
+    home: &ClaudeHome,
+    id: &str,
+) -> std::io::Result<bool> {
+    for h in homes.into_iter().filter(|h| h.base() != home.base()) {
+        let there = super::find_transcripts(h, id)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", h.base().display())))?;
+        if !there.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The project folders taking `ids` would leave empty.
 fn emptied_folders(home: &ClaudeHome, ids: &[String]) -> Vec<PathBuf> {
     let going: HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -297,6 +317,8 @@ fn plan_dirs(
             ))),
         }
     }
+    let homes: Vec<ClaudeHome> = state.accounts.homes().into_iter().map(|(_, h)| h).collect();
+    let temp_roots = state.claude_temp.roots(&homes);
     let dirs: Vec<(String, ClaudeHome, Option<String>)> = match from {
         Some(a) => {
             let home = state
@@ -319,7 +341,14 @@ fn plan_dirs(
     let mut found_ids: HashSet<String> = HashSet::new();
     let mut found_cwds: HashSet<String> = HashSet::new();
     let mut groups = Vec::new();
-    for (dir_account, home, only) in dirs {
+    let order: Vec<ClaudeHome> = dirs.iter().map(|(_, h, _)| h.clone()).collect();
+    for (at, (dir_account, home, only)) in dirs.into_iter().enumerate() {
+        // The copies left once this directory's went: every other one's, or
+        // those of the directories whose turn comes later.
+        let later: &[ClaudeHome] = match only {
+            Some(_) => &homes,
+            None => &order[at + 1..],
+        };
         let account = only.clone().unwrap_or_else(|| dir_account.clone());
         let owner = |id: &str| disk::owner_in(state, &dir_account, id);
         let ours = |id: &str| only.as_deref().is_none_or(|a| owner(id) == a);
@@ -383,13 +412,22 @@ fn plan_dirs(
                 skipped.push(Skipped::of(&id, &TransferError::SessionLive(id.clone())));
                 continue;
             }
+            let temp: Vec<(usize, u64)> = match held_by_another(later, &home, &id) {
+                Ok(false) => temp::of(&temp_roots, &id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|d| temp::size_of(d))
+                    .collect(),
+                _ => Vec::new(),
+            };
             match super::plan_session(&home, &home, &id) {
                 Ok(p) => g.sessions.push(PlanSession {
                     account: owner(&id),
                     cwd: p.cwd,
                     title: titles.get(&id).cloned(),
-                    files: p.files.len(),
-                    bytes: p.files.iter().map(|f| f.size).sum(),
+                    files: p.files.len() + temp.iter().map(|t| t.0).sum::<usize>(),
+                    bytes: p.files.iter().map(|f| f.size).sum::<u64>()
+                        + temp.iter().map(|t| t.1).sum::<u64>(),
                     id,
                 }),
                 Err(e) => skipped.push(Skipped::of(&id, &e)),
@@ -548,6 +586,11 @@ pub struct TakeInputs<'a> {
     /// The token account a conversation is attributed to, if any (its undo
     /// records it again).
     pub attributed: &'a dyn Fn(&str) -> Option<String>,
+    /// Where Claude Code's temporary files are ([`temp::roots`]).
+    pub temp: &'a [PathBuf],
+    /// Whether another directory has the conversation too: its temporary
+    /// files then stay (`Err`: it could not be looked at, so it may).
+    pub elsewhere: &'a dyn Fn(&str) -> std::io::Result<bool>,
     pub progress: &'a Progress,
 }
 
@@ -698,6 +741,68 @@ fn take_one(
     Ok(Taken::Gone)
 }
 
+/// Take Claude Code's temporary files of a conversation that went, a folder
+/// whole: into the undo directory, or gone at once without undo. What cannot
+/// go is told; the conversation is gone all the same.
+fn take_temp(
+    inp: &TakeInputs<'_>,
+    undo_dir: &Path,
+    m: &mut Manifest,
+    save: &dyn Fn(&Manifest) -> Result<(), TransferError>,
+    id: &str,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut stays = |place: String, e: String| {
+        tracing::warn!(session = id, error = %e, "a deleted conversation's temporary files stay");
+        warnings.push(format!(
+            "Claude Code's temporary files of a deleted conversation (copies of its pictures \
+             among them) could not all be removed{place} ({e})."
+        ));
+    };
+    let found = match (inp.elsewhere)(id) {
+        Ok(true) => Ok(Vec::new()),
+        Ok(false) => temp::of(inp.temp, id),
+        Err(e) => Err(e),
+    };
+    let found = found.unwrap_or_else(|e| {
+        stays(String::new(), e.to_string());
+        Vec::new()
+    });
+    for path in found {
+        let (files, bytes) = temp::size_of(&path);
+        let left = if inp.keep_undo {
+            let saved = PathBuf::from("temp").join(m.temp.len().to_string());
+            m.temp.push(Moved {
+                original: path.clone(),
+                saved: saved.clone(),
+            });
+            // The undo lists it before it moves.
+            let moved = save(m).map_err(|e| e.to_string()).and_then(|()| {
+                temp::take(&path, &undo_dir.join(&saved)).map_err(|e| e.to_string())
+            });
+            match moved {
+                Ok(left) => left.map(|e| e.to_string()),
+                Err(e) => {
+                    m.temp.pop();
+                    let _ = save(m);
+                    Some(e)
+                }
+            }
+        } else {
+            temp::remove(&path).err().map(|e| e.to_string())
+        };
+        match left {
+            None => {
+                let done = &inp.progress;
+                done.files_done.fetch_add(files as u64, Ordering::Relaxed);
+                done.bytes_done.fetch_add(bytes, Ordering::Relaxed);
+            }
+            Some(e) => stays(format!(" from {}", path.display()), e),
+        }
+    }
+    warnings
+}
+
 /// Delete one directory's conversations. Blocking.
 pub fn take(inp: &TakeInputs<'_>) -> Result<TakeReport, TransferError> {
     let home = inp.home;
@@ -755,6 +860,12 @@ pub fn take(inp: &TakeInputs<'_>) -> Result<TakeReport, TransferError> {
     if report.deleted.is_empty() {
         let _ = std::fs::remove_dir_all(&undo_dir);
         return Ok(report);
+    }
+    // Only now: a job that stopped on the way, and offers Undo for what it
+    // took, has touched none of these.
+    for id in &report.deleted {
+        let warnings = take_temp(inp, &undo_dir, &mut m, &save, id);
+        report.warnings.extend(warnings);
     }
     if !inp.keep_undo {
         // Gone for good: the manifest first, so no Undo is offered for what
@@ -861,6 +972,7 @@ async fn run_locked(
     keep: bool,
 ) -> Result<TakeReport, TransferError> {
     let (st, g2, job2) = (state.clone(), g.clone(), job.to_string());
+    let homes: Vec<ClaudeHome> = state.accounts.homes().into_iter().map(|(_, h)| h).collect();
     let progress = state.jobs.progress(job).unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         super::prune_undo(&root);
@@ -883,6 +995,7 @@ async fn run_locked(
                 .is_some_and(|a| a.kind == AccountKind::Token)
                 .then_some(owner)
         };
+        let elsewhere = |id: &str| held_by_another(&homes, &g2.home, id);
         take(&TakeInputs {
             home: &g2.home,
             ids: &ids,
@@ -893,6 +1006,8 @@ async fn run_locked(
             is_live: &live,
             may_go: &may_go,
             attributed: &attributed,
+            temp: &st.claude_temp.roots(&homes),
+            elsewhere: &elsewhere,
             progress: &progress,
         })
     })

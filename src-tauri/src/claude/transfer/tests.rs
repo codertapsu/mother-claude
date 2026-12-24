@@ -1479,6 +1479,19 @@ fn delete_from_a(
     is_live: &dyn Fn(&str) -> bool,
     may_go: &dyn Fn(&str) -> Result<(), Skipped>,
 ) -> Result<(String, delete::TakeReport), TransferError> {
+    delete_with(w, ids, keep_undo, is_live, may_go, &[])
+}
+
+/// [`delete_from_a`], Claude Code's temporary files being in `temp`: they
+/// stay while `b` has the conversation too.
+fn delete_with(
+    w: &World,
+    ids: &[&str],
+    keep_undo: bool,
+    is_live: &dyn Fn(&str) -> bool,
+    may_go: &dyn Fn(&str) -> Result<(), Skipped>,
+    temp: &[PathBuf],
+) -> Result<(String, delete::TakeReport), TransferError> {
     let job = new_job_id();
     let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
     let r = delete::take(&delete::TakeInputs {
@@ -1491,9 +1504,24 @@ fn delete_from_a(
         is_live,
         may_go,
         attributed: &|id| (id == SID).then(|| "acc_0123456789ab".to_string()),
+        temp,
+        elsewhere: &|id| find_transcripts(&w.b, id).map(|t| !t.is_empty()),
         progress: &Progress::default(),
     })?;
     Ok((job, r))
+}
+
+/// A folder of Claude Code's temporary files with one conversation in it:
+/// two pictures and a task's output.
+fn temporary_files(w: &World, id: &str) -> (PathBuf, PathBuf) {
+    let root = w.undo.parent().unwrap().join("claude-temp");
+    let own = root.join("-p-app").join(id);
+    std::fs::create_dir_all(own.join("images")).unwrap();
+    std::fs::create_dir_all(own.join("tasks")).unwrap();
+    std::fs::write(own.join("images/1.jpg"), "board").unwrap();
+    std::fs::write(own.join("images/2.jpg"), "another").unwrap();
+    std::fs::write(own.join("tasks/b1.output"), "done").unwrap();
+    (root, own)
 }
 
 fn any_may_go(_: &str) -> Result<(), Skipped> {
@@ -1573,6 +1601,102 @@ fn a_delete_takes_a_conversations_files_and_nothing_shared() {
         w.a.session_env_dir().join(SID).is_dir(),
         "the empty env dir too"
     );
+}
+
+/// Claude Code's temporary files of a conversation go with it — the copies
+/// of its pictures — and come back with Undo; another conversation's stay.
+/// Without undo nothing of them is left anywhere.
+#[test]
+fn its_pictures_go_with_a_conversation() {
+    let w = world();
+    for id in [SID, S2] {
+        session(w.a.base(), id, CWD);
+    }
+    let (root, own) = temporary_files(&w, SID);
+    let (_, others) = temporary_files(&w, S2);
+    let before = snapshot_of(&root);
+    let roots = [root.clone()];
+    let delete =
+        |ids: &[&str], undo| delete_with(&w, ids, undo, &not_live, &any_may_go, &roots).unwrap();
+    let (job, r) = delete(&[SID], true);
+    assert_eq!((r.deleted.len(), r.warnings.len()), (1, 0), "{r:?}");
+    assert!(!own.exists(), "gone from where Claude Code put them");
+    assert!(others.join("images/1.jpg").is_file());
+    assert_eq!(manifest(&w.undo, &job).unwrap().temp.len(), 1);
+    undo(&w.undo, &job).unwrap();
+    assert_eq!(snapshot_of(&root), before, "every one back");
+
+    let (job, r) = delete(&[SID, S2], false);
+    assert_eq!((r.deleted.len(), r.warnings.len()), (2, 0), "{r:?}");
+    assert!(!own.parent().unwrap().exists(), "nor the empty project");
+    assert!(root.is_dir() && !others.exists());
+    assert!(!w.undo.join(&job).exists(), "and in no undo folder");
+}
+
+/// They are one folder for every account: while another directory has the
+/// conversation too, or cannot be looked at, they stay. An undo leaves what is
+/// there again as it is, and brings the rest back beside it.
+#[test]
+fn pictures_stay_while_another_copy_needs_them() {
+    let w = world();
+    session(w.a.base(), SID, CWD);
+    session(w.b.base(), SID, CWD);
+    let (root, own) = temporary_files(&w, SID);
+    let roots = [root];
+    let delete = || delete_with(&w, &[SID], true, &not_live, &any_may_go, &roots).unwrap();
+    let (job, r) = delete();
+    assert_eq!(r.deleted, [SID]);
+    assert!(r.warnings.is_empty());
+    assert!(own.join("images/1.jpg").is_file(), "b's need them");
+    undo(&w.undo, &job).unwrap();
+
+    // Its disk is not connected: it may have it.
+    let away = w.b.base().with_extension("away");
+    std::fs::rename(w.b.base(), &away).unwrap();
+    let (job, r) = delete();
+    assert_eq!((r.deleted.len(), r.warnings.len()), (1, 1), "{r:?}");
+    assert!(own.join("images/1.jpg").is_file());
+    undo(&w.undo, &job).unwrap();
+    std::fs::rename(&away, w.b.base()).unwrap();
+
+    std::fs::remove_file(&transcripts_of(&w.b, SID)[0]).unwrap();
+    let (job, _) = delete();
+    assert!(!own.exists());
+    std::fs::create_dir_all(own.join("images")).unwrap();
+    std::fs::write(own.join("images/2.jpg"), "again").unwrap();
+    let m = undo(&w.undo, &job).unwrap();
+    assert_eq!(m.undo_warning, None);
+    assert_eq!(transcripts_of(&w.a, SID).len(), 1, "the conversation is");
+    let picture = |n: u8| std::fs::read_to_string(own.join(format!("images/{n}.jpg"))).unwrap();
+    assert_eq!(
+        (picture(1).as_str(), picture(2).as_str()),
+        ("board", "again")
+    );
+}
+
+/// Without undo they go once every conversation went: a job that stopped on
+/// the way offers Undo for what it took, and has touched none of them.
+#[test]
+fn a_delete_that_stops_leaves_the_pictures() {
+    let w = world();
+    for id in [SID, S2] {
+        session(w.a.base(), id, CWD);
+    }
+    let (root, own) = temporary_files(&w, SID);
+    let before = snapshot_of(w.a.base());
+    // The manifest as it starts, before and after the first one: then the
+    // disk is full.
+    fail_at("save", 3);
+    let roots = [root];
+    let stopped = delete_with(&w, &[SID, S2], false, &not_live, &any_may_go, &roots);
+    clear_failures();
+    assert_eq!(stopped.unwrap_err().code(), "transfer_incomplete");
+    assert!(transcripts_of(&w.a, SID).is_empty());
+    assert!(own.join("images/1.jpg").is_file());
+    let jobs: Vec<_> = std::fs::read_dir(&w.undo).unwrap().flatten().collect();
+    let job = jobs[0].file_name().to_string_lossy().into_owned();
+    undo(&w.undo, &job).unwrap();
+    assert_eq!(snapshot_of(w.a.base()), before);
 }
 
 /// A project folder its conversations left empty goes too (a `.DS_Store`

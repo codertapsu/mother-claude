@@ -191,6 +191,9 @@ pub struct Inner {
     /// only recorded until the app switches it on, so no test touches the
     /// real login items.
     pub autostart: crate::autostart::Autostart,
+    /// Claude Code's temporary files (`claude::temp`): where a delete looks
+    /// for a conversation's, nowhere until the app switches it on.
+    pub claude_temp: crate::claude::temp::Temp,
 }
 
 impl std::fmt::Debug for Inner {
@@ -281,6 +284,7 @@ impl Inner {
             machines: crate::machines::MachinesState::load(data_dir),
             chatgpt: crate::chatgpt::ChatGpt::load(data_dir),
             autostart: crate::autostart::Autostart::default(),
+            claude_temp: crate::claude::temp::Temp::default(),
             auth,
         })
     }

@@ -320,6 +320,8 @@ pub fn run() {
     app_state.autostart.enable_for_real();
     // The ChatGPT app's Codex (a test uses its own stand-in).
     app_state.chatgpt.enable_for_real();
+    // A deleted conversation's temporary files go too (tests name their own).
+    app_state.claude_temp.enable_for_real();
     let in_tray = std::env::args().any(|a| a == autostart::TRAY_ARG);
     if in_tray {
         app_state.autostart.note_started_in_tray();

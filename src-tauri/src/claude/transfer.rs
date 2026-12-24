@@ -270,6 +270,51 @@ pub(crate) fn transcripts_of(home: &ClaudeHome, id: &str) -> Vec<PathBuf> {
     out
 }
 
+/// A folder's entries: none when it is not there. `Err`: it could not be
+/// read, or it is a link to one that is not there now (a disk that is not
+/// connected) — which is not the same as empty.
+pub(crate) fn entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(list) => list.collect(),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(dir).is_err() =>
+        {
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What is at `path` itself, a link as a link (`None`: nothing).
+pub(crate) fn kind_of(path: &Path) -> std::io::Result<Option<std::fs::FileType>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`transcripts_of`] for what must not take "could not look" for "has
+/// none": `Err` when the directory, or a project folder in it, cannot be
+/// read, or is not there at all.
+pub(crate) fn find_transcripts(home: &ClaudeHome, id: &str) -> std::io::Result<Vec<PathBuf>> {
+    std::fs::metadata(home.base())?;
+    let name = format!("{id}.jsonl");
+    let mut out = Vec::new();
+    for project in entries(&home.projects_dir())? {
+        if !project.file_type()?.is_dir() {
+            continue;
+        }
+        let path = project.path().join(&name);
+        if kind_of(&path)?.is_some_and(|k| k.is_file()) {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// A regular file, not through a symlink.
 pub(crate) fn is_plain_file(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
@@ -1093,7 +1138,9 @@ impl Manifest {
             assigned: Vec::new(),
             storage_to: None,
             added_set_entries: Vec::new(),
+            temp: Vec::new(),
             token_accounts: Vec::new(),
+            undo_warning: None,
         }
     }
 
@@ -1210,11 +1257,18 @@ pub struct Manifest {
     /// (its undo takes them out again).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_set_entries: Vec<(String, String)>,
+    /// A delete: Claude Code's temporary files of what it took
+    /// ([`super::temp`]), each folder moved whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temp: Vec<Moved>,
     /// A delete: the token account each conversation it took was attributed
     /// to, which its undo records again (the memory of it is pruned an hour
     /// after a transcript is gone).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_accounts: Vec<(String, String)>,
+    /// What an undo just run could not put back (never written).
+    #[serde(skip)]
+    pub undo_warning: Option<String>,
 }
 
 /// Progress of a running transfer.
@@ -2037,10 +2091,28 @@ pub fn undo_with_before(
     before(&m)?;
     restore_source(&m, &undo_dir)?;
     rollback(&m)?;
+    m.undo_warning = put_back_temp(&m, &undo_dir);
     m.undone_at = Some(now_ms());
     crate::persist::write_json_private(&undo_dir.join("manifest.json"), &m)
         .map_err(|e| io("writing", &undo_dir, e))?;
     Ok(m)
+}
+
+/// Claude Code's temporary files of what a delete took, back where they
+/// were. They are temporary: an undo never fails for them, it says so.
+fn put_back_temp(m: &Manifest, undo_dir: &Path) -> Option<String> {
+    let mut warning = None;
+    for mv in &m.temp {
+        if let Err(e) = super::temp::put_back(&undo_dir.join(&mv.saved), &mv.original) {
+            tracing::warn!(job = %m.job_id, error = %e, "a conversation's temporary files are not all back");
+            warning = Some(format!(
+                "The conversations are back, but not all of Claude Code's temporary files of \
+                 them (copies of their pictures among them) could go back to {} ({e}).",
+                mv.original.display()
+            ));
+        }
+    }
+    warning
 }
 
 /// Put the source back as it was: the emptied directories, the moved files

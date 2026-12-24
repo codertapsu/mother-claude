@@ -3214,6 +3214,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         notes: [
           'Deleting always needs the desktop app, or a device allowed dangerous actions. A conversation that is running is skipped.',
+          "With a conversation go Claude Code's temporary files of it, such as its copies of the pictures you sent. Undo brings them back too.",
         ],
       },
       {

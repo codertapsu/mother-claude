@@ -319,6 +319,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
         notes: [
           'Việc xóa luôn cần ứng dụng máy tính, hoặc một thiết bị được phép làm thao tác nguy hiểm. Cuộc trò chuyện đang chạy sẽ bị bỏ qua.',
+          'Các tệp tạm của Claude Code thuộc cuộc trò chuyện, như bản sao những hình ảnh bạn đã gửi, cũng bị xóa theo. Hoàn tác sẽ đưa chúng trở lại.',
         ],
       },
       {

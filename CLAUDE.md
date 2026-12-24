@@ -592,6 +592,7 @@ undocumented research-preview internals.
 | Subagents | `projects/<enc>/<id>/subagents/agent-<aid>.{jsonl,meta.json}` | per-agent transcripts (written per block, so live), type, parent tool use |
 | Workflows | `projects/<enc>/<id>/subagents/workflows/<run>/journal.jsonl`, `workflows/<run>.json` | running (`started` − `result`) / finished workflow agents |
 | Background task output | owned sessions: `get_task_output` (the CLI's own 8 KiB tail, Monitor tasks too); else `<tmp>/claude-<uid>/<enc>/<id>/tasks/<task>.output` | shell output tail (read on demand, 16 KB) |
+| A conversation's temporary files | `<tmp>/claude-<uid>/<project>/<id>/`, on Windows `%TEMP%\claude\<hash of the project>\<id>\`; elsewhere with `CLAUDE_CODE_TMPDIR` | a copy of every picture it was sent (`images/`), its tasks' output, its scratchpad; loose files named after it beside the projects (`cache-break-state-<id>.json`: hashes). Claude Code cleans up only files there that are a week old, never with the transcript, and nothing at all from processes without user settings (an API server's, `--setting-sources` empty; so its 30-day transcript clean-up): a delete takes them along (`claude/temp.rs`, found by the id; nowhere in tests unless they name a folder) |
 | MCP inventory | `~/.claude.json` `mcpServers` | configured MCP servers (`env`/`headers` values redacted before serving) |
 | Trusted folders | `~/.claude.json` `projects[<dir>].hasTrustDialogAccepted` | where non-desktop callers may spawn/continue |
 | Claude sign-in | `claude auth status --json` | account, checked at startup (`claude/auth.rs`) |
@@ -1048,7 +1049,8 @@ their proxy, `view`), each changed on the computer that keeps it.
   shared file at all (never `history.jsonl` or `.claude.json`), so it runs
   alongside too; it skips a conversation that runs, checked right before and
   after its files move, renames what it takes into the undo directory, and
-  keeps that copy unless the user chose `undo: false`. Nothing writes to a config directory in the
+  keeps that copy unless the user chose `undo: false`; with the last copy of a
+  conversation go its temporary files. Nothing writes to a config directory in the
   background, ever. One exception runs without a user action:
   the plan-usage helper (`claude/usage.rs`), a short-lived `claude -p` that gets
   `initialize` and `get_usage` and never a message. It runs while a dashboard is

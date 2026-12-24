@@ -465,25 +465,6 @@ pub async fn fleet(Authed(_ctx): Authed, State(state): State<AppState>) -> impl 
 /// Largest task output tail served.
 const OUTPUT_TAIL: u64 = 16 * 1024;
 
-/// Directories background task output may live in: the CLI's per-user temp
-/// root (`/tmp/claude-<uid>`, also under `$TMPDIR`).
-fn claude_tmp_roots() -> Vec<PathBuf> {
-    #[cfg(unix)]
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::getuid() };
-    #[cfg(not(unix))]
-    let uid = 0u32;
-    let name = format!("claude-{uid}");
-    let mut roots = vec![
-        PathBuf::from("/tmp").join(&name),
-        std::env::temp_dir().join(&name),
-    ];
-    if let Ok(t) = std::env::var("CLAUDE_CODE_TMPDIR") {
-        roots.push(PathBuf::from(t).join(&name));
-    }
-    roots
-}
-
 /// Read the last `max` bytes of a file, returning (text, truncated, size).
 fn tail_file(path: &FsPath, max: u64) -> std::io::Result<(String, bool, u64)> {
     let mut f = std::fs::File::open(path)?;
@@ -508,7 +489,7 @@ fn tail_file(path: &FsPath, max: u64) -> std::io::Result<(String, bool, u64)> {
 /// temp directory the shell was given); for every other session, and for a
 /// CLI that predates the request, it is the last 16 KB of the file the
 /// transcript names (`outputFile` / `<output-file>` / `task_status`), which
-/// must lie under the CLI's temp root.
+/// must lie where the CLI keeps its temporary files (`claude::temp`).
 pub async fn task_output(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
@@ -560,9 +541,11 @@ pub async fn task_output(
         })
         .flatten()
         .ok_or_else(|| ApiError::not_found("no_output", "No output is recorded for this task."))?;
+    let homes = state.accounts.homes().into_iter().map(|(_, h)| h);
+    let homes: Vec<claude::ClaudeHome> = homes.collect();
     let out = tokio::task::spawn_blocking(move || {
         let candidate = PathBuf::from(&recorded);
-        let real = claude_tmp_roots()
+        let real = claude::temp::roots(&homes)
             .iter()
             .find_map(|root| ids::under_root(root, &candidate))?;
         tail_file(&real, OUTPUT_TAIL).ok()

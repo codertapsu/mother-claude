@@ -64,15 +64,15 @@ fn fixture(base: &Path) -> Cleanup {
     std::fs::create_dir_all(sdir.join("subagents/workflows/wf_run-9")).unwrap();
     std::fs::create_dir_all(base.join("sessions")).unwrap();
 
-    // Task output under the CLI's temp root (the per-user dir in $TMPDIR),
-    // named as `claude_tmp_roots` names it: no uid on Windows, so 0.
+    // Task output where Claude Code keeps its temporary files, in $TMPDIR: a
+    // folder for each user, but on Windows.
     #[cfg(unix)]
     // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
+    let own = format!("claude-{}", unsafe { libc::getuid() });
     #[cfg(not(unix))]
-    let uid = 0u32;
+    let own = "claude";
     let out_dir = std::env::temp_dir()
-        .join(format!("claude-{uid}"))
+        .join(own)
         .join(format!("mc-data-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(out_dir.join("tasks")).unwrap();
     let out_file = out_dir.join("tasks/bsh1.output");
