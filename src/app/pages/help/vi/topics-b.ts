@@ -1217,6 +1217,25 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         links: [{ label: 'Xem “Giao tác vụ cho máy tính khác”', path: '/help/machines-task' }],
       },
       {
+        heading: 'Chia một nhóm ra các máy của bạn',
+        intro:
+          'Khi đã ghép đôi các máy khác, các vai trò của một nhóm có thể chạy ở nơi còn nhiều chỗ nhất, để không máy nào phải gánh tất cả.',
+        steps: [
+          'Trên mỗi máy được phép nhận việc, cấp cho máy này quyền **Chạy** trong **Máy tính**.',
+          'Trong **Bắt đầu một nhóm**, chọn **Chia các vai trò của nhóm ra các máy của bạn**. Lựa chọn này được nhớ cho từng mẫu.',
+          'Bắt đầu nhóm. Mỗi vai trò nhận máy của mình khi khởi chạy lần đầu, và ô của nó cho biết máy nào và vì sao.',
+        ],
+        points: [
+          'Chỗ trống là bộ nhớ còn trống, bộ xử lý đang rảnh và giới hạn số phiên vai trò của máy đó. Khi máy này còn nhiều chỗ bằng máy kia, vai trò ở lại đây.',
+          'Một vai trò ở lại máy nó đã khởi chạy: cuộc trò chuyện của nó nằm ở đó. Trưởng nhóm luôn ở cùng nhóm.',
+          'Để đưa một vai trò đến máy có một chương trình, chọn **Máy có Docker** (hoặc chương trình khác) làm **Máy tính** của nó, ở trang bắt đầu hoặc trong mẫu.',
+          'Máy chưa có dự án sẽ nhận mã nguồn cùng với việc, trong một thư mục riêng của Mother Claude. Kết quả quay về đây thành một nhánh để trưởng nhóm gộp.',
+          'Khi không máy nào nhận được một vai trò, nó chờ và ô của nó cho biết mỗi máy thiếu gì.',
+          '**Các vai trò của nhóm chạy** trên trang của nhóm thay đổi điều này cho những vai trò chưa khởi chạy. **Nhóm › Công suất › Cài đặt** đặt sẵn cho các nhóm mới, và **Công suất** cho thấy chỗ trống trên mỗi máy.',
+        ],
+        links: [{ label: 'Xem Mỗi máy có gì', path: '/help/machines-setup' }],
+      },
+      {
         heading: 'Giao vai trò cho một phiên đang chạy sẵn',
         steps: ['Trên một vai trò đang không chạy, mở **Giao cho phiên…**.', 'Chọn phiên.'],
         points: [

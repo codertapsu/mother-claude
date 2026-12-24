@@ -2944,6 +2944,41 @@ Notes:
   comes from*). The gate Mother Claude runs runs in the worktree (*The
   gate*): a role with one keeps its own.
 
+## Where a role runs
+
+On the team's computer, unless its template, or whoever starts the team, says
+otherwise (`RoleDef.machine`; a start's `overrides.<role>.machine`). The lead
+always does.
+
+| `machine` | Where |
+|---|---|
+| none | the team's computer |
+| `DESKTOP-PC`, `os:windows` | that paired computer, or a paired one of that system: *A role on another computer* |
+| `any`, `has:docker`, `os:windows has:docker` | the one with the most room now that has it, the team's own too ([MACHINES.md](MACHINES.md#where-there-is-room)) |
+
+**Spread a team.** *Spread its workers over your computers* on the start sheet
+(`Team.spread`; `spread` on `POST /api/teams`) does the same for every worker
+that names no computer. The sheet remembers it for each template. Teams › Capacity
+› *Settings* sets what new teams do (`spreadTeams` in `scheduler.json`, off by
+default: work never moves by itself). *Its workers run* on the team's page
+changes it later (`PUT /api/teams/{id}/spread`), for the workers that have not
+started yet.
+
+**Chosen once** (`launcher/place.rs`), as the role first starts, and then it stays:
+a role is where its conversation is. Its card says where and why. While no
+computer can take it, it waits with what each lacks, and is looked at again at the
+next pass. A role of ChatGPT's goes where ChatGPT is instead (*Who runs a role*).
+
+**What the choice means for its work.** Here it runs as its template says, in the
+folder or in its worktree. On another computer it works on a copy at the team's
+code, and each finished task comes back as a branch the lead merges, so the lead
+of such a team is told so from the start and the board follows those merges. A
+folder that is in no git repository cannot travel: its roles stay here.
+
+A check may ask the same way (`Check.machine: "has:docker"`): the computer is
+settled and confirmed as the team starts, this one when it has it, and kept until
+you change it (*Checks on other computers*).
+
 ## A role on another computer
 
 A role may run on another of your computers ([MACHINES.md](MACHINES.md),
@@ -2970,7 +3005,8 @@ launcher stay on the computer that started it.
   its own `capacity::admit`** (every role session it runs, its own memory,
   plan window and caps) and starts it as an owned session in a worktree of
   its own (`machines/work/roles/<binding>/<project>` in its data folder, a
-  detached worktree of its checkout at that commit — never `-w`).
+  detached worktree of its checkout at that commit, or of Mother Claude's own
+  repository where it has none — never `-w`).
   Its options are a local role's: its name, charter (saying where it runs,
   that the thread and the board are on the team's computer and that
   `SendMessage` does not reach the other roles from there), its settings,
@@ -2983,7 +3019,7 @@ launcher stay on the computer that started it.
 * **Waiting and refusals.** When that computer's admission says not now,
   the role waits here with its reasons (*on DESKTOP-PC: 3 role sessions run
   already…*). A refusal — Machines off on either computer, offline, no Run
-  permission, no checkout there, *Claude Code tools* off there — is the
+  permission, *Claude Code tools* off there — is the
   role's last error on the team page, tried again a minute later.
 * **Running it.** This computer looks at it every few seconds (what its
   session does feeds the team's view and the loop: hand it the next task,
@@ -3704,6 +3740,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
 | `…/tasks/{n}/deliverables/{k}/reveal` (`POST`) | the desktop only: that file selected in the file manager (`409 not_delivered` when no folder here has it) |
 | `…/sources` (`PUT {sources: [{session, machine?}]}`) | `ManageData`: the sessions the team may ask, all of them (*Sessions a team may ask*); `422 too_many_sessions`, `session_is_role`, `not_supported`, `unknown_session` |
+| `…/spread` (`PUT {spread}`) | `ManageData`: whether the workers that have not started yet go where there is room (*Where a role runs*) |
 | `…/tasks/{n}/gate` (`GET ?check=`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log, or a check's on another computer (`404 gate_not_run`), and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/goals/{n}/gate` (`GET ?check=`, `DELETE`) | any authenticated caller reads and cancels the checks on a goal's whole change, as a task's (`404 gate_not_run`, `409 gate_not_running`) |
 | `…/tasks/{n}/gate/skip`, `…/goals/{n}/gate/skip` (`POST {machine}`) | any authenticated caller, as cancelling: the checks go on without a computer that keeps them waiting, no pass and said for good (`409 gate_not_waiting`); no session can |

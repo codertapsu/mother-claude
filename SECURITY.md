@@ -947,6 +947,14 @@ runs a command on another of your computers at the session's code.
   `refs/mother-claude/moves/wk_…/` (the last three). Git runs as for a
   move: from an argument list, its environment scrubbed, and a private,
   empty hooks folder for every call, so no hook of the repository runs.
+- **A project this computer does not have** comes with the work, for a run, a
+  task or a team's role: its commits go into a repository of Mother Claude's
+  own (`machines/work/repos/wr_…/` in the data dir, 0700, nothing checked
+  out), never into a folder of yours. It takes no permission besides the
+  **Run** one the work needs anyway, and none on a nearly full disk. It is
+  removed when nothing used it for 30 days, or to keep all of them under 10
+  GB. On the computer that sends, the approval card says that the project's
+  code, with its history, goes there.
 - **Its environment** is scrubbed as for the sessions Mother Claude starts:
   the asking session's identity, Mother Claude's tokens, the accounts'
   tokens, API keys, provider switches and the git variables that point at

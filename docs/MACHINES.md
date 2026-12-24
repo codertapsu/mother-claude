@@ -287,6 +287,63 @@ with an older Mother Claude says nothing until it updates.
 | `GET /api/machines/resources` | the same | `{here, machines: [{machine, name, os, online, has?, heardAt?, silent?}]}`; `silent` says why nothing new is heard: `offHere`, `offThere`, `offline`, `update`, `notAllowed`, `unheard` |
 | `GET /peer/resources` | a paired computer with *See* | this computer (the capability `resources`) |
 
+## Where there is room
+
+Work may go to a computer you did not name: a team's role, a team's check, a
+command or a task of a session's. It says what the computer must have, and Mother
+Claude chooses one (`machines/choice.rs`).
+
+**What it may ask for**, wherever a computer is named:
+
+| Written | Means |
+|---|---|
+| `any` | any of your computers, this one too |
+| `has:docker` | one that has Docker, running; `has:` takes the programs of *What each computer has*, and `chatgpt` |
+| `os:windows has:docker` | both: a Windows computer that has it |
+
+`os:windows` alone keeps its meaning for a role: a *paired* Windows computer.
+
+**Who can take it**: this computer, and each paired one that is on, gave this one
+its **Run** permission and runs a Mother Claude that can (the capability
+`workRepo`). What each has is what it said within the last twenty seconds; one
+that was not heard for longer is asked first.
+
+**Which one**: the one with the most room now, and this one when it has as much.
+Room is how many more sessions fit: by its free memory, by an idle processor for
+each and, for a role, by the limit on role sessions its user set there (*Teams ›
+Capacity*). What was sent to a computer in the last half minute counts there
+already, so a team that starts at once does not land on one of them.
+
+**It says why**, on the approval card, in the answer, on the role's card and in
+*Teams › Capacity*: *DESKTOP-PC has the most room now (12 more fit there, 2
+here)*. When none can take it, it says what each lacks — *MacBook has no Docker;
+DESKTOP-PC is offline* — and a role waits. Nothing that runs is ever moved, and
+nothing goes to a computer that is off or did not allow it.
+
+- **A team's role**: *Where a role runs* in [TEAMS.md](TEAMS.md#where-a-role-runs),
+  with the switch that spreads a whole team.
+- **A command or a task**: `machine_run` and `machine_task` take the same words
+  for `machine`. You approve it on the computer that was chosen, and a permission
+  you saved for that computer covers it as ever. Where this computer has as much
+  room, the session is told to do it here itself.
+
+### A project that travels with the work
+
+The other computer need not have the project. When it does not, the code comes
+with the work — the commits it is built on and the changes of the session or the
+task, as always — into a repository of Mother Claude's own there
+(`<app data>/machines/work/repos/`), and the work folder is made from that. The
+next work sends only what is new. Nothing is made in a folder of yours, and once
+you clone the project there, that checkout is used instead.
+
+The first time takes the whole history, so a large project takes a while. Files
+git ignores do not travel: a build there installs its own dependencies.
+
+It goes with its work: when nothing used it for 30 days, or sooner, the one used
+longest ago first, while all of them take more than 10 GB. Never while a run, a
+task or a role still has its folder made of it. A computer whose disk is nearly
+full takes none.
+
 ## Moving a session to another computer
 
 A session can go on on another of your computers: the same conversation,
@@ -822,9 +879,10 @@ the worktree's entry, the snapshots' objects and refs under
 own repository keeps its last three snapshots under the same refs.
 Submodules are not checked out in the work folder.
 
-No checkout there, and the run is refused: clone the project there first
-(*Computers › Options › Accounts and folders*, *Clone it on DESKTOP-PC*), or
-add the shared folder it is under.
+No checkout there, and the project's code comes with the run (*A project that
+travels with the work*). To have it use a checkout of yours, clone the project
+there (*Computers › Options › Accounts and folders*, *Clone it on DESKTOP-PC*),
+or add the shared folder it is under.
 
 ### How it runs
 
@@ -1414,10 +1472,13 @@ slow relay.
 - **"DESKTOP-PC has not given this computer the Run permission."** Tick
   *Run* for this computer on DESKTOP-PC's Computers page, in the column of
   the network you use now.
-- **"app isn't on DESKTOP-PC: … Clone it on DESKTOP-PC first."** That computer has
-  no checkout of the project, or no shared folder maps it there: *Computers ›
-  Options › Accounts and folders*, *Clone it on DESKTOP-PC* (or add the shared
-  folder it is under), then run it again.
+- **"app isn't on DESKTOP-PC: … Clone it on DESKTOP-PC first."** Its Mother Claude
+  is older and takes no work on a project it does not have: update it, or clone
+  the project there (*Computers › Options › Accounts and folders*, *Clone it on
+  DESKTOP-PC*).
+- **"No computer of yours can take it now: …"** Each is named with what it lacks: a
+  program (*What it has* on its card), the *Run* permission, an update, or it is
+  off. *Docker, which is not running*: start its engine there.
 - **"Update Mother Claude on DESKTOP-PC: it does not run commands for other
   computers yet."** Its Mother Claude is older: update it there.
 - **`npm` fails on Windows: "running scripts is disabled on this

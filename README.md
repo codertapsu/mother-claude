@@ -26,6 +26,15 @@ without turning on Claude's own Remote Control.
   your own plan, and let the two ask each other for a text or a picture. Off
   until you turn it on. See
   [docs/CHATGPT.md](docs/CHATGPT.md).
+- **Teams**: a lead plans a goal and hands its tasks to other sessions, each in
+  its own files, with reviews and your approval in between. A role may be
+  ChatGPT's, and a team may ask sessions you already have. Templates for
+  software, content, research and business come with worked examples. See
+  [docs/TEAMS.md](docs/TEAMS.md).
+- **Your computers as one**: pair a Mac and a Windows PC, end-to-end encrypted.
+  See and drive the other one's sessions, move one with its code, keep a project
+  in sync, run its tests there, and let work go to the computer that has what it
+  needs and room for it. See [docs/MACHINES.md](docs/MACHINES.md).
 - **Phone-first**: an Inbox of everything waiting for you, pairing by QR code,
   an installable Home Screen app, and Web Push when a session needs you or
   finishes.

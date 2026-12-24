@@ -4131,6 +4131,25 @@ const TOPICS: HelpTopicSource[] = [
         links: [{ label: 'See Hand a task to another computer', path: '/help/machines-task' }],
       },
       {
+        heading: 'Spread a team over your computers',
+        intro:
+          'With other computers paired, a team’s workers can run where there is most room, so that no single computer carries them all.',
+        steps: [
+          'On each computer that may take work, give this one the **Run** permission in **Computers**.',
+          'In **Start a team**, tick **Spread its workers over your computers**. It is remembered for the template.',
+          'Start the team. Each worker gets its computer as it first starts, and its card says which and why.',
+        ],
+        points: [
+          'Room is free memory, idle processors and that computer’s limit on role sessions. When this computer has as much, the worker stays here.',
+          'A worker stays on the computer it started on: its conversation is there. The lead always stays with the team.',
+          'To send one role to a computer that has something, choose **One with Docker** (or another program) as its **Computer**, in the start sheet or in the template.',
+          'A computer that does not have the project gets its code with the work, in a folder of Mother Claude’s own. The work comes back here as a branch the lead merges.',
+          'When no computer can take a role, it waits and its card says what each one lacks.',
+          '**Its workers run** on the team’s page changes it for the workers that have not started yet. **Teams › Capacity › Settings** sets what new teams do, and **Capacity** shows the room on each computer.',
+        ],
+        links: [{ label: 'See What each computer has', path: '/help/machines-setup' }],
+      },
+      {
         heading: 'Give a role to a session that runs already',
         steps: ['On a role that is not running, open **Take role…**.', 'Pick the session.'],
         points: [

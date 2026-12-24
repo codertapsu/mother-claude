@@ -241,6 +241,9 @@ drive a fake Codex through a whole team here and between two computers; the real
 **M4** (2026-12-24). As written. Who runs a role that may be either's is settled when its team
 starts, and the start shows it first (change 3).
 
+**M5** (2026-12-24). As written. A role is placed once, as it first starts, and stays where its
+conversation is (change 4).
+
 ## Changes to this plan
 
 1. **One capability, `chatgptShared`**, instead of `chatgptPictures` (M2). It says that a computer
@@ -252,3 +255,6 @@ starts, and the start shows it first (change 3).
    (`RoleDef.prefers`, M4), not something only the built-in campaign team knows. The writers of
    *Marketing campaign* use it. Its designer is ChatGPT's: where no computer has one it waits and
    says why, and the start offers to give it to Claude, which then describes each picture instead.
+4. **"Room" counts the limit on role sessions a computer's user set** (M5), besides memory and idle
+   processors: that limit is what holds a team back first, so a computer that is at it has no room
+   for a role, however idle it is.

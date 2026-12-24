@@ -535,7 +535,15 @@ without permission prompts only when whoever named it has the dangerous
 right (`Source.ungated`). It is never started, stopped, paused or given a
 task by the team, and is never a member. A role on another computer hears
 of those on its lead's computer and on its own, never a third's
-(`sources::for_computer`). A role may name another computer (`machine`: a
+(`sources::for_computer`). **Where a role runs** when nobody named its
+computer (`Team::open_to`: it says what one must have, or its team spreads,
+`Team.spread`, at the start or `PUT /api/teams/{id}/spread`; new teams as
+`scheduler.json` `spreadTeams` says, off by default) is chosen once, as it
+first starts (`launcher::place`, `RoleSlot.placed`: why), and it stays there:
+never the lead, never a role whose folder is on a computer, and ChatGPT's go
+where ChatGPT is. `Team::runs_elsewhere` is true of one only once it was
+given a computer, so ask `open_to` for what may be. A role may name another
+computer (`machine`: a
 paired computer's name or id, `os:windows|macos|linux`; never the lead):
 the launcher starts it there through the peer link
 (`machines::work::roles::lead`), that computer admits it with its own
@@ -1586,6 +1594,24 @@ developed on `main`, as the rest of the app is. Invariants:
   with the grant or the pairing. `machine_list` gives it to sessions
   (`has`). Programs are looked for only once `lib.rs` called
   `resources.enable_for_real()`: tests name them (`use_programs`).
+- **Where there is room** (`machines::choice`, docs/MACHINES.md): a
+  `machine` may say what a computer must be and have (`any`, `has:docker`,
+  `os:windows has:docker`: `Needs`) instead of naming one, for a role, a
+  check, `machine_run` and `machine_task`. `choose` takes this computer or a
+  paired one that is on, gave its `run` grant and lists `workRepo`: the one
+  with the most room now (memory, idle processors, for a role its user's
+  limit too), this one when it has as much, with a sentence that says why —
+  shown on the card, the answer and the role. Never one that is off or does
+  not allow it, never moving what runs, never another assistant: what
+  nothing can take waits and says what each computer lacks. A check's is
+  settled and confirmed as its team starts, and kept.
+- **A project that travels** (`machines::work::repos`, the capability
+  `workRepo`): of a project this computer does not have, `target::locate`
+  gives a repository of ours (`<app data>/machines/work/repos/<wr_…>/
+  <name>`, nothing checked out), filled by what the work brings — never a
+  folder of the user's. `repos::sweep` removes one nobody used for 30 days,
+  and the oldest over 10 GiB, with the runs' folders made of it, never one a
+  run, task or role still uses.
 - **Revoke everywhere only removes trust** (`machines::revocation`):
   revoked here, then every paired computer is asked (`/peer/revoke`, any
   paired computer); kept in `machines.json` (`revocations`) until each took

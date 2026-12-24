@@ -262,7 +262,9 @@ code, whose work comes back as a branch here.
 
 The arguments:
 
-* `machine` — a paired computer's name (any case) or id.
+* `machine` — a paired computer's name (any case) or id, or what it must have:
+  `any`, `has:docker`, `os:windows has:docker` ([Where there is
+  room](MACHINES.md#where-there-is-room)).
 * `command` — one command line, at most 8000 bytes, for that computer's
   shell (`machine_list`'s `shell`: `zsh`, `pwsh`, `powershell`, `bash`,
   `sh`).
@@ -296,12 +298,19 @@ How a call goes:
   computer paired (`unknown_machine`), and — else `not_allowed`, saying
   why — online, on a build that runs commands ("Update Mother Claude on …")
   and holding this one's `run` grant on the path in use (saying where to
-  turn it on). That computer then says where the project is there; without
-  a checkout it refuses (`work_no_checkout`), and an older build that does
-  not know the route gives `update_needed`.
+  turn it on). `machine` may also say what the computer must have (`any`,
+  `has:docker`, `os:windows has:docker`): the one with the most room is
+  chosen ([MACHINES.md](MACHINES.md#where-there-is-room)), the card and the
+  answer say why, and it is `do_it_here` when that is this computer,
+  `no_computer` when none can take it, with what each lacks. That computer
+  then says where the project is there, or that its code comes with the work
+  (`travels`); an older build refuses without a checkout
+  (`work_no_checkout`), and one that does not know the route gives
+  `update_needed`.
 * **The approval**: a `crate::pending` item (`source: "machine"`,
   `toolName: "machine_run"`, its `input` the computer, checkout, folder,
-  command, shell, time limit and glob), dangerous when
+  command, shell, time limit and glob, `chosen` — why, when nobody named the
+  computer — and `travels`), dangerous when
   `pending::sensitive_command` flags the command, with the offer to
   remember the answer (`grant`: `{kind: "run", patterns: "command",
   suggested: [<prefix>], project, machine, blocked?}`,
