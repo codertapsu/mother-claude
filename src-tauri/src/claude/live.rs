@@ -12,6 +12,8 @@
 //!   and trimmed on both sides — `ps` pads days and appends spaces). The `ps`
 //!   answer is cached per `(pid, procStart)`. If `ps` fails or prints nothing
 //!   parseable the check falls back to `kill` only: never "dead" on doubt.
+//!   Elsewhere a process that is not the one that wrote the pidfile, but got
+//!   its number, is told by its start too ([`is_another`]).
 //! * **Torn reads**: the CLI rewrites the file in place, so a JSON error is
 //!   retried once after 50 ms.
 //! * `spare` pidfiles (pre-spawned background workers) are ignored.
@@ -865,6 +867,64 @@ pub fn pid_exists(pid: u32) -> bool {
     pid != 0
 }
 
+/// When process `pid` began (epoch seconds), as the system says.
+fn began_at(pid: u32) -> Option<i64> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let at = i64::try_from(sys.process(pid)?.start_time()).ok()?;
+    (at > 0).then_some(at)
+}
+
+/// The start of process `pid` as Linux counts it (clock ticks since the
+/// computer started): what a pidfile's `procStart` is there.
+#[cfg(target_os = "linux")]
+fn start_ticks(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The program's name, in brackets, may hold anything.
+    let after = stat.rsplit_once(')')?.1;
+    after.split_whitespace().nth(19).map(str::to_string)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_ticks(_pid: u32) -> Option<String> {
+    None
+}
+
+/// Whether the living process `pid` is another one than the one that wrote a
+/// pidfile: that one was killed and left it, and its number was given out
+/// again (in a container that starts anew they begin at 1 each time). By the
+/// start the pidfile names (`procStart`), where that can be compared; else by
+/// the time it says it began at (`startedAt`, epoch ms). Never on doubt, and
+/// never by a pidfile that does not say where its number counts
+/// (`pidDomain`).
+pub fn is_another(
+    pid: u32,
+    domain: Option<&str>,
+    proc_start: Option<&str>,
+    started_at: Option<i64>,
+) -> bool {
+    /// The pidfile is written a moment after its process began.
+    const SLACK_MS: i64 = 10_000;
+    let Some(domain) = domain else {
+        return false;
+    };
+    if domain.starts_with("linux") {
+        if let (Some(theirs), Some(own)) = (proc_start, start_ticks(pid)) {
+            return theirs != own;
+        }
+    }
+    let Some(at) = started_at.filter(|at| *at > 0) else {
+        return false;
+    };
+    began_at(pid).is_some_and(|began| began * 1000 > at + SLACK_MS)
+}
+
 /// `ps -o <field>= -p <pid>` with a C locale in UTC. `None` when `ps` failed
 /// or printed nothing.
 #[cfg(unix)]
@@ -1235,7 +1295,9 @@ impl LiveRoster {
                                 None => true, // ps failed: kill-only, never dead on doubt
                             }
                         }
-                        _ => true,
+                        (domain, start) => {
+                            !is_another(pid, domain.as_deref(), start.as_deref(), rec.started_at)
+                        }
                     };
                     new_checks.push((key.clone(), ok));
                     ok
@@ -2130,6 +2192,26 @@ mod tests {
         let roster = LiveRoster::new();
         roster.refresh(&home);
         assert!(roster.is_live(SID));
+    }
+
+    /// Where a pidfile names no start to compare (`procStart`, on a Mac),
+    /// the time it says the session began at does.
+    #[test]
+    fn a_number_given_out_again_is_no_session() {
+        let me = std::process::id();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::with_base(tmp.path());
+        let live = |started_at: i64| {
+            let v = serde_json::json!({ "pid": me, "sessionId": SID,
+                "pidDomain": "elsewhere", "startedAt": started_at });
+            let name = format!("{me}.json");
+            write(&tmp.path().join("sessions"), &name, &v.to_string());
+            let roster = LiveRoster::new();
+            roster.refresh(&home);
+            roster.is_live(SID)
+        };
+        assert!(live(chrono::Utc::now().timestamp_millis()));
+        assert!(!live(1_000_000_000_000));
     }
 
     #[test]

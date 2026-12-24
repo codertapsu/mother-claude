@@ -1699,6 +1699,29 @@ fn a_delete_that_stops_leaves_the_pictures() {
     assert_eq!(snapshot_of(w.a.base()), before);
 }
 
+/// A killed process leaves its pidfile, and its number may be another
+/// process's by then (a container that starts anew): that one runs nothing
+/// of it.
+#[test]
+fn a_number_given_out_again_runs_nothing() {
+    let w = world();
+    std::fs::create_dir_all(w.a.sessions_dir()).unwrap();
+    let me = std::process::id();
+    let pidfile = w.a.sessions_dir().join(format!("{me}.json"));
+    let running = |started_at: Option<i64>, domain: Option<&str>| {
+        let v = serde_json::json!({ "pid": me, "sessionId": SID,
+            "startedAt": started_at, "pidDomain": domain });
+        std::fs::write(&pidfile, v.to_string()).unwrap();
+        delete::running_in(&w.a).contains(SID)
+    };
+    let long_ago = now_ms() - 30 * 24 * 3600 * 1000;
+    assert!(!running(Some(long_ago), Some("here")));
+    assert!(running(Some(now_ms()), Some("here")));
+    for doubt in [(None, Some("here")), (Some(long_ago), None)] {
+        assert!(running(doubt.0, doubt.1), "on doubt it runs");
+    }
+}
+
 /// A project folder its conversations left empty goes too (a `.DS_Store`
 /// with it) and comes back with Undo; one that holds anything else — the
 /// project's memory, say — stays.

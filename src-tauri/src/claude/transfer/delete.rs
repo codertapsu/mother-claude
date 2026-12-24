@@ -189,7 +189,7 @@ impl Group {
 /// The conversations a living process of `home` runs now, read from its
 /// pidfiles (the roster may be a tick behind). Only `<pid>.json` files are
 /// read; one that cannot be parsed (being rewritten) is left to the roster.
-fn running_in(home: &ClaudeHome) -> HashSet<String> {
+pub(super) fn running_in(home: &ClaudeHome) -> HashSet<String> {
     let mut out = HashSet::new();
     for e in std::fs::read_dir(home.sessions_dir())
         .into_iter()
@@ -210,12 +210,15 @@ fn running_in(home: &ClaudeHome) -> HashSet<String> {
         let Ok(bytes) = std::fs::read(e.path()) else {
             continue;
         };
-        if let Some(id) = serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| v.get("sessionId")?.as_str().map(str::to_string))
-        {
-            out.insert(id);
+        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let text = |name: &str| v.get(name).and_then(Value::as_str);
+        let at = v.get("startedAt").and_then(Value::as_i64);
+        if crate::claude::live::is_another(pid, text("pidDomain"), text("procStart"), at) {
+            continue;
         }
+        out.extend(text("sessionId").map(str::to_string));
     }
     out
 }
