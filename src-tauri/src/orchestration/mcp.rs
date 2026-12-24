@@ -2286,6 +2286,24 @@ pub async fn run_remote(
     }))
 }
 
+/// What a role that is not the lead does with the board: the tools its
+/// charter names (`charter::tool_list`), and the ones a role ChatGPT runs is
+/// offered (`chatgpt::tools::offers_role`).
+pub const WORKER_TOOLS: [&str; 12] = [
+    "task_create",
+    "task_list",
+    "task_get",
+    "task_claim",
+    "task_update",
+    "task_done",
+    "task_diff",
+    "task_review",
+    "team_roles",
+    "team_status",
+    "team_playbook",
+    "team_send",
+];
+
 /// Whether `name` is one of the team tools.
 pub fn is_team_tool(name: &str) -> bool {
     definitions().iter().any(|d| d.name == name)

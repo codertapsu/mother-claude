@@ -54,13 +54,16 @@ pub struct Caller {
     pub owned: bool,
     /// A ChatGPT conversation (`chatgpt::tools`); absent: Claude Code.
     pub assistant: Option<crate::claude::model::Assistant>,
+    /// A ChatGPT conversation that is a role of a running team.
+    pub role: bool,
 }
 
 impl Caller {
     /// Whether this caller is offered a tool: ChatGPT gets the ones meant
     /// for it, Claude Code every one.
     pub fn may_use(&self, tool: &str) -> bool {
-        self.assistant.is_none() || crate::chatgpt::tools::offers(tool)
+        use crate::chatgpt::tools;
+        self.assistant.is_none() || tools::offers(tool) || (self.role && tools::offers_role(tool))
     }
 }
 

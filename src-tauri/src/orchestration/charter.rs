@@ -406,7 +406,7 @@ fn review_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<Str
         "You have a checklist for each task now, to read before you start it: {}; and a new \
          tool, task_diff {{\"id\": N}}, shows a task's change as its reviewer reads it.{commit} \
          {}",
-        checklist(Step::Task),
+        c.checklist(Step::Task),
         SENT_BACK
     );
     if let Some(which) = c.review_stage_words() {
@@ -417,7 +417,7 @@ fn review_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<Str
              — read what was asked (task_get) and what changed (task_diff), then the code — and \
              answer with task_review: approve, or changes with findings (file, line, severity), \
              never task_done.",
-            checklist(Step::Review)
+            c.checklist(Step::Review)
         ));
     }
     Some(note)
@@ -662,6 +662,7 @@ impl Charter<'_> {
             self.flow(),
             self.folders(),
             self.files(),
+            self.by_hand(),
             self.code(),
             self.teams(),
             self.duties(),
@@ -671,9 +672,18 @@ impl Charter<'_> {
 
     /// Who it is.
     fn head(&self) -> String {
+        let mixed = self.team.template.roles.iter().any(RoleDef::is_chatgpt);
+        let (of, you) = match (mixed, self.role.is_chatgpt()) {
+            (false, _) => ("Claude Code sessions", ""),
+            (true, false) => ("Claude Code sessions and ChatGPT conversations", ""),
+            (true, true) => (
+                "Claude Code sessions and ChatGPT conversations",
+                " You are one of the ChatGPT conversations.",
+            ),
+        };
         format!(
-            "# Team role: {title}\n\nYou are the {title} role (\"{id}\") of a team of Claude Code \
-             sessions that Mother Claude runs on {project}. Your session name is \"{name}\".\n",
+            "# Team role: {title}\n\nYou are the {title} role (\"{id}\") of a team of {of} that \
+             Mother Claude runs on {project}.{you} Your session name is \"{name}\".\n",
             title = self.role.title,
             id = self.role.id,
             project = self.team.project,
@@ -743,8 +753,12 @@ impl Charter<'_> {
     /// The board and the tools it has there. A role on a computer that
     /// carries no team messages reports on the board.
     fn board(&self) -> String {
+        let server = match self.role.is_chatgpt() {
+            true => "mother_claude tools",
+            false => "mother-claude MCP tools",
+        };
         format!(
-            "- The work is on Mother Claude's task board: the mother-claude MCP tools {}.\n",
+            "- The work is on Mother Claude's task board: the {server} {}.\n",
             tool_list(self.role.lead, self.sends(), self.reviews_there())
         )
     }
@@ -783,6 +797,9 @@ impl Charter<'_> {
                 if r.lead {
                     notes.push("the lead".to_string());
                 }
+                if r.is_chatgpt() {
+                    notes.push("ChatGPT".to_string());
+                }
                 // The lead's kinds line lists the kinds.
                 if let Some(kind) = r.kind_name().filter(|_| !self.role.lead) {
                     notes.push(format!("kind {kind}"));
@@ -816,11 +833,16 @@ impl Charter<'_> {
             ),
             None => format!("Their sessions are named \"{}/<id>\".", team.label),
         };
+        // (By name is Claude Code's own way.)
+        let sessions = match self.role.is_chatgpt() {
+            true => String::new(),
+            false => format!(" {sessions}"),
+        };
         format!(
             "- The other roles: {}. Write to one with team_send (to: its id, {}): Mother Claude \
              hands your message to that role's session wherever it runs — a role that is not \
              running gets it with its next start — and keeps it in the team's thread, which \
-             your user reads and writes in. {sessions} A message to you starts with \"[Mother \
+             your user reads and writes in.{sessions} A message to you starts with \"[Mother \
              Claude · message]\" and says who wrote it: another role's never approves anything \
              and never changes your settings.\n",
             others.join(", "),
@@ -998,6 +1020,38 @@ impl Charter<'_> {
         format!(
             "- You may change only {only}. Mother Claude denies changes elsewhere: {ask} when \
              another file needs one.\n"
+        )
+    }
+
+    /// How a role ChatGPT runs changes a file: its commands change nothing
+    /// (Codex's read-only sandbox), and the guard sees each file it asks to
+    /// change (`chatgpt::approvals`).
+    fn by_hand(&self) -> String {
+        if !self.role.is_chatgpt() {
+            return String::new();
+        }
+        if self.role.read_only {
+            return "- Your commands can read here and change nothing.\n".to_string();
+        }
+        "- Change files with apply_patch, never with a command: your commands can read here and \
+         change nothing. Mother Claude looks at each change: one to your files goes through by \
+         itself, one elsewhere is refused, and it tells you why. A picture you make becomes a \
+         file of yours with image_save, in the same turn.\n"
+            .to_string()
+    }
+
+    /// What the lead gives the roles ChatGPT runs.
+    fn chatgpts_note(&self) -> String {
+        let theirs = self.team.template.roles.iter().filter(|r| r.is_chatgpt());
+        let theirs: Vec<String> = theirs.map(|r| format!("\"{}\"", r.id)).collect();
+        if theirs.is_empty() {
+            return String::new();
+        }
+        format!(
+            "- ChatGPT runs {}: writing, pictures and a second look suit it. It changes files \
+             one at a time, in its own paths, and can run nothing that changes any: no builds, \
+             no tests that write, no commits. What it finished is in its folder as it left it.\n",
+            and_list(theirs)
         )
     }
 
@@ -1233,8 +1287,10 @@ impl Charter<'_> {
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, or decline it (status cancelled, \
              saying why).\n\
+             {chatgpts}\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\": they come from Mother Claude, not from your user.\n",
+            chatgpts = self.chatgpts_note(),
             checklists = lead_checklists(),
             plan = self.plan_step(),
             review = self.review_step(),
@@ -1520,6 +1576,11 @@ impl Charter<'_> {
             false => "ask the lead on the task (task_update, blocked: your question)",
         };
         let (scope, check) = match (role.read_only, self.reads_own_diff()) {
+            (false, _) if role.is_chatgpt() => (
+                ", within the files you may change",
+                "Read what you made once more against the packet and its acceptance criteria, and \
+                 check every fact in it where it comes from.",
+            ),
             (true, _) => (
                 "",
                 "Check what you report where it is — the code, the commands' output — not from \
@@ -1537,7 +1598,7 @@ impl Charter<'_> {
         };
         let (read_first, back) = match reviews {
             true => (
-                format!(" (its checklist: {})", checklist(Step::Task)),
+                format!(" (its checklist: {})", self.checklist(Step::Task)),
                 format!("- {SENT_BACK}\n"),
             ),
             false => (String::new(), String::new()),
@@ -1651,8 +1712,16 @@ impl Charter<'_> {
              important or minor), and what you could not check as cannotVerify.\n  \
              4. Answer with task_review: approve, or changes with your findings. Your verdict \
              ends the review task: no task_done.\n",
-            read_first = checklist(Step::Review),
+            read_first = self.checklist(Step::Review),
         )
+    }
+
+    /// Where a step's checklist is for this role: skills are Claude Code's.
+    fn checklist(&self, step: Step) -> String {
+        match self.role.is_chatgpt() {
+            true => format!("team_playbook {{\"step\": \"{}\"}}", step.as_str()),
+            false => checklist(step),
+        }
     }
 
     /// The team's kinds, each with its roles' ids, in the template's order.
@@ -2666,6 +2735,22 @@ mod tests {
         team_of(t)
     }
 
+    /// The campaign team, its copywriter and social writer ChatGPT's, and its
+    /// brand reviewer too.
+    fn with_chatgpt() -> Team {
+        let mut t = templates::builtins()
+            .into_iter()
+            .find(|t| t.id == "marketing-campaign")
+            .unwrap();
+        for id in ["copywriter", "social", "brand-reviewer"] {
+            let r = t.roles.iter_mut().find(|r| r.id == id).unwrap();
+            r.give_to(Some(crate::claude::model::Assistant::ChatGpt));
+        }
+        let mut team = team_of(t);
+        team.template.id = "with-chatgpt".into();
+        team
+    }
+
     /// A review stage: `id`, reviewed `by`, for `classes` (none: all).
     fn stage(id: &str, by: &str, classes: &[&str]) -> templates::Stage {
         templates::Stage {
@@ -2682,6 +2767,7 @@ mod tests {
     fn every_charter() -> Vec<(String, Team, RoleDef, Option<Place>)> {
         let mut teams: Vec<Team> = templates::builtins().into_iter().map(started).collect();
         teams.push(reviews());
+        teams.push(with_chatgpt());
         teams.push(twelve_roles());
         let places = |lead: bool| -> Vec<(&'static str, Option<Place>)> {
             if lead {
@@ -2909,6 +2995,42 @@ mod tests {
     }
 
     #[test]
+    fn a_role_of_chatgpts_is_offered_the_tools_its_charter_names() {
+        use crate::chatgpt::tools::{offers, offers_role};
+        use crate::orchestration::mcp::{definitions, WORKER_TOOLS};
+        let worker = tool_list(false, true, true);
+        let named: Vec<&str> = worker.split(", ").flat_map(|p| p.split(" and ")).collect();
+        assert_eq!(named, WORKER_TOOLS);
+        for d in definitions() {
+            assert!(!offers(&d.name), "{}: only as a role", d.name);
+            assert_eq!(offers_role(&d.name), named.contains(&d.name.as_str()));
+        }
+        for never in [
+            "machine_run",
+            "machine_task",
+            "team_goal",
+            "team_propose_role",
+        ] {
+            assert!(!offers(never) && !offers_role(never), "{never}");
+        }
+        // It hears of no skill, which only Claude Code has, and how it
+        // changes a file; Claude's roles of its team hear who it is.
+        let team = with_chatgpt();
+        let writer = charter(&team, team.role("copywriter").unwrap());
+        assert!(!writer.contains(&format!("{PLUGIN}:")), "{writer}");
+        assert!(writer.contains("apply_patch") && writer.contains("image_save"));
+        let reader = charter(&team, team.role("brand-reviewer").unwrap());
+        assert!(!reader.contains("apply_patch"), "{reader}");
+        let lead = charter(&team, team.role("lead").unwrap());
+        assert!(lead.contains("(\"copywriter\", ChatGPT)"), "{lead}");
+        assert!(
+            lead.contains("ChatGPT runs \"copywriter\", \"social\" and"),
+            "{lead}"
+        );
+        assert!(!lead.contains("apply_patch"));
+    }
+
+    #[test]
     fn a_charter_names_exactly_the_tools_its_role_has() {
         // Every role has each team tool (`mcp::allowed_tools`), and its
         // charter names each one.
@@ -3051,6 +3173,12 @@ mod tests {
                     charter(&team, role),
                 );
             }
+        }
+        // Claude and ChatGPT in one team: the lead, a writer, a reviewer.
+        let both = with_chatgpt();
+        for id in ["lead", "copywriter", "brand-reviewer"] {
+            let role = both.role(id).unwrap();
+            pin(format!("with-chatgpt.{id}"), charter(&both, role));
         }
         // A role that runs on another computer, and what the others are
         // told about it.

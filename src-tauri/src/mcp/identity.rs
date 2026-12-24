@@ -136,6 +136,7 @@ pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketA
             cwd,
             owned,
             assistant: None,
+            role: false,
         };
     }
     if let Some(session_id) = claimed {
@@ -148,6 +149,7 @@ pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketA
                 pid,
                 owned: true,
                 assistant: None,
+                role: false,
             };
         }
         tracing::debug!(

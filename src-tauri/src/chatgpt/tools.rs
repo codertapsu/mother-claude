@@ -13,7 +13,8 @@
 //!   on the loopback listener), there only as that conversation, and only on
 //!   a connection our Codex, or what it runs, holds ([`caller`]).
 //! * **Not every tool is for ChatGPT** ([`offers`]): the ones that act on
-//!   the person's other computers or shape teams stay Claude's. The
+//!   the person's other computers or shape teams stay Claude's; one that a
+//!   team's role is ([`offers_role`]) works on its board as any worker. The
 //!   browser's are the same for both, with one set of sites, approvals and
 //!   Stop; the ChatGPT app's own browser stays off in these conversations.
 
@@ -128,6 +129,12 @@ pub fn offers(tool: &str) -> bool {
         )
 }
 
+/// Whether a conversation that is a role of a team is offered `tool` too:
+/// what a worker has on its board, never what the lead has.
+pub fn offers_role(tool: &str) -> bool {
+    crate::orchestration::mcp::WORKER_TOOLS.contains(&tool)
+}
+
 /// What a conversation is told about the tools.
 const ABOUT: &str = "\
 This conversation runs in Mother Claude, an app on the user's computer that runs their Claude \
@@ -194,7 +201,9 @@ pub async fn caller(state: &AppState, token: &str, peer: Option<SocketAddr>) -> 
     let Some(id) = owner.filter(|id| state.chatgpt.threads.has(id)) else {
         return Some(nobody);
     };
+    let role = state.teams.owned_role(&id).is_some();
     Some(Caller {
+        role,
         cwd: state.chatgpt.threads.cwd_of(&id),
         session_id: Some(id),
         pid,
