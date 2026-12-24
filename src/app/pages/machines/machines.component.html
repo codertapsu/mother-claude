@@ -119,6 +119,7 @@
       }
       <p class="muted small">{{ versionsLine(v.self) }}</p>
       <p class="muted small mono">{{ 'Key {key}||identity' | t: { key: v.self.key } }}</p>
+      <mc-computer-has />
 
       <!-- macOS's permissions and Claude Code tools, at a glance. -->
       @if (permissions().length || tools()) {
@@ -238,6 +239,7 @@
           }
         </div>
         <p class="muted small">{{ versionsLine(p) }}</p>
+        <mc-computer-has [machine]="p.id" />
         @if (sessionCounts(p); as c) {
           <div class="row sessions">
             <span class="small">{{ countsText(c) }}</span>

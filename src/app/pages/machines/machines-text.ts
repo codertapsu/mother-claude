@@ -607,6 +607,8 @@ export function capabilityText(cap: string): string {
       return tr('answer each acceptance criterion of a team’s task');
     case 'teamFreshCode':
       return tr('give a team’s role the newest code for each task');
+    case 'resources':
+      return tr('say what is on it and how busy it is');
     case 'introductions':
       return tr('be introduced to your other computers');
     case 'revokeEverywhere':

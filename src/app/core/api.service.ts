@@ -96,6 +96,7 @@ import {
   normalizeChatGptConversations,
   normalizeChatGptModels,
 } from './chatgpt';
+import type { AllResources } from './resources';
 import { RestartsView, normalizeRestarts } from './restarts';
 import { TeamApplication, normalizeApplication } from './application';
 import {
@@ -347,7 +348,8 @@ import {
  *   Servers   addBridgeServer(body) · updateBridgeServer(id, patch) ·
  *             removeBridgeServer(id) · startBridgeServer(id, defaults) ·
  *             stopBridgeServer(id) · setBridgeServerThread(id, threadId)
- *   Machines  getMachines() · pollMachineSessions(etag) · renameThisMachine(name) ·
+ *   Machines  getMachines() · getResources() · pollMachineSessions(etag) ·
+ *             renameThisMachine(name) ·
  *             startPairing() · cancelPairing() · joinMachine(code, name?) ·
  *             confirmPairing(grants, digits?) · nearbyMachines() ·
  *             getMachinesSetup(fresh?) · recheckMachines() ·
@@ -2143,6 +2145,11 @@ export class ApiService {
 
   getMachines(): Promise<MachinesView> {
     return this.req<MachinesView>('/machines');
+  }
+
+  /** What each of the user's computers has, this one included. */
+  getResources(): Promise<AllResources> {
+    return this.req<AllResources>('/machines/resources');
   }
 
   /** Polling fallback: the other computers' sessions as this computer last

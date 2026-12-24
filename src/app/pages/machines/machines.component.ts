@@ -37,6 +37,7 @@ import { SheetComponent } from '../../shared/sheet.component';
 import { RelativeTimePipe } from '../../shared/time.pipes';
 import { ServicesDetailsComponent } from '../services/services-details.component';
 import { CheckListComponent } from './check-list.component';
+import { ComputerHasComponent } from './computer-has.component';
 import { ComputersHeadComponent } from './computers-head.component';
 import { CopiesCardComponent } from './copies-card.component';
 import { GrantsMatrixComponent } from './grants-matrix.component';
@@ -55,7 +56,7 @@ import {
  * *Computers › Overview* (docs/UI-REDESIGN.md §6.5; docs/PLAN-MACHINES.md,
  * spikes/machines/UX.md §1): a line when what your other computers asked of
  * this one waits in the Inbox; while it is off, the card that sets it up
- * (UX §1.1); this computer — its versions, its macOS permissions, Claude
+ * (UX §1.1); this computer — its versions, what it has, its macOS permissions, Claude
  * Code tools, the checks that fail with their fix, and Claude Code's
  * background service (*Details*: the daemon, MCP servers, background jobs);
  * each paired computer with how it is reached, its versions (an older one
@@ -72,6 +73,7 @@ import {
     FormsModule,
     RouterLink,
     CheckListComponent,
+    ComputerHasComponent,
     ComputersHeadComponent,
     CopiesCardComponent,
     GrantsMatrixComponent,

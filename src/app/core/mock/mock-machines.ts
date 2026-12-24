@@ -31,6 +31,7 @@ import {
   defaultGrants,
 } from '../machines';
 import { MockCopies } from './mock-copies';
+import { mockResources } from './mock-resources';
 
 const S = 1000;
 const MIN = 60 * S;
@@ -55,6 +56,7 @@ const ALL_CAPABILITIES = [
   'teamReview',
   'teamBoard3',
   'teamFreshCode',
+  'resources',
   'sync',
   'introductions',
   'revokeEverywhere',
@@ -333,6 +335,7 @@ export class MockMachines {
               'teamReview',
               'teamBoard3',
               'teamFreshCode',
+              'resources',
               'introductions',
               'revokeEverywhere',
             ],
@@ -398,6 +401,9 @@ export class MockMachines {
     const desk = () =>
       this.opts.desktop ? null : err(403, 'desktop_only', 'Only the desktop app can do this.');
     if (path === '/machines' && method === 'GET') return json(this.view());
+    if (path === '/machines/resources' && method === 'GET') {
+      return json(mockResources(this.view().self, this.peers));
+    }
     if (path === '/machines/setup' && method === 'GET') return json(this.setup());
     if (path === '/machines/settings' && method === 'GET') return json(this.settingsView());
     if (path === '/machines/accounts' && method === 'GET') return json(this.accounts());
