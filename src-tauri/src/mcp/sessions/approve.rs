@@ -177,7 +177,7 @@ pub(crate) fn title(c: &Card) -> String {
     let name = c.target.map(|t| clip(&t.name, 60)).unwrap_or_default();
     let who = noun(c.to);
     match c.action {
-        Action::Picture => "Make a picture with ChatGPT".to_string(),
+        Action::Picture => format!("Make a picture with ChatGPT{on}"),
         Action::List => "See which sessions you have".to_string(),
         Action::Read => format!("Read the {who} “{name}”{on}"),
         Action::Send => format!("Message the {who} “{name}”{on}"),

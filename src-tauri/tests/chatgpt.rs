@@ -8,6 +8,8 @@
 //! `~/.codex` or opens a browser.
 #![cfg(unix)]
 
+#[path = "support/codex.rs"]
+mod codex;
 #[path = "chatgpt/conversations.rs"]
 mod conversations;
 #[path = "support/extension.rs"]
@@ -17,10 +19,11 @@ mod kept;
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use codex::Fake;
 use mother_claude_lib::chatgpt::rpc::RpcError;
 use mother_claude_lib::chatgpt::{self, FILE};
 use mother_claude_lib::claude::ClaudeHome;
@@ -30,62 +33,6 @@ use mother_claude_lib::server::ws::ServerEvent;
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
-
-/// A fake Codex with a folder of its own.
-struct Fake {
-    dir: PathBuf,
-}
-
-impl Fake {
-    fn new(options: Value) -> Self {
-        let dir = kept::tempdir().unwrap().keep();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.py");
-        let program = dir.join("codex");
-        std::fs::write(
-            &program,
-            format!(
-                "#!/bin/sh\nFAKE_CODEX_DIR='{}' exec python3 '{}' \"$@\"\n",
-                dir.display(),
-                fixture.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let fake = Self { dir };
-        fake.plays(options);
-        fake
-    }
-
-    /// What its next start plays.
-    fn plays(&self, options: Value) {
-        std::fs::write(self.dir.join("options.json"), options.to_string()).unwrap();
-    }
-
-    fn program(&self) -> PathBuf {
-        self.dir.join("codex")
-    }
-
-    fn log(&self, key: &str) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.join("log.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter_map(|v| v.get(key).cloned())
-            .collect()
-    }
-
-    /// The methods it was called with.
-    fn called(&self) -> Vec<String> {
-        self.log("in")
-            .iter()
-            .filter_map(|m| m["method"].as_str().map(str::to_string))
-            .collect()
-    }
-
-    fn starts(&self) -> usize {
-        self.log("start").len()
-    }
-}
 
 /// Claude's part of this program, once: a fake CLI, and a config directory
 /// that is never the user's own.

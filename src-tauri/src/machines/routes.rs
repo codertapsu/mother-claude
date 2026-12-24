@@ -151,6 +151,8 @@ pub fn peer_router() -> Router<AppState> {
         .merge(super::copies::routes::peer_router())
         // What this computer has (docs/PLAN-TOGETHER.md).
         .merge(super::resources::peer_router())
+        // Pictures from this computer's ChatGPT (docs/CHATGPT.md).
+        .merge(crate::chatgpt::elsewhere::peer_router())
         // The paired machine's view of this one's sessions (plan §5.6).
         .route("/ws", get(peer_ws))
         // `/api/*` is served from the fallback, so no path parameter of this

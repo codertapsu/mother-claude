@@ -1,5 +1,6 @@
 //! `image_create`: a picture from ChatGPT for a Claude session, saved into
-//! the folder the session works in (`chatgpt::draw`).
+//! the folder the session works in: made by this computer's ChatGPT
+//! (`chatgpt::draw`), or by that of a paired one (`chatgpt::elsewhere`).
 //!
 //! What it describes, and the pictures it shows, go to OpenAI: approved as
 //! what else goes from a Claude session to ChatGPT is ([`approve`]: a card,
@@ -15,11 +16,11 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::approve::{self, Action, Card};
-use super::target::Me;
-use crate::chatgpt::{draw, images};
+use super::target::{self, Me};
+use crate::chatgpt::{draw, elsewhere, images};
 use crate::claude::model::{Assistant, ImageInput};
 use crate::extension::upload;
-use crate::mcp::{Caller, ToolError};
+use crate::mcp::ToolError;
 use crate::state::AppState;
 
 /// References at most.
@@ -32,6 +33,8 @@ pub(super) struct Args {
     pub references: Vec<String>,
     pub folder: Option<String>,
     pub name: Option<String>,
+    /// Whose ChatGPT makes it: a computer's name or id.
+    pub computer: Option<String>,
 }
 
 /// The pictures to show ChatGPT: their names and what is sent.
@@ -83,26 +86,20 @@ fn may_write(state: &AppState, me: &Me, cwd: &str, folder: &str) -> Result<(), T
 }
 
 /// `image_create`.
-pub(super) async fn create(
-    state: &AppState,
-    me: &Me,
-    caller: &Caller,
-    a: Args,
-) -> Result<Value, ToolError> {
+pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, ToolError> {
     me.may_use_chatgpt()?;
-    if !state.chatgpt.is_on() {
-        return Err(super::talk::chatgpt_off(&me.computer));
-    }
-    let cwd = caller
-        .cwd
-        .clone()
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| {
-            ToolError::new(
+    let named = a
+        .computer
+        .as_deref()
+        .map(|c| target::place_for(state, me, c))
+        .transpose()?;
+    let place = elsewhere::find(state, named, elsewhere::Use::Picture).await?;
+    let cwd = me.folder.clone().ok_or_else(|| {
+        ToolError::new(
             "no_folder",
             "Mother Claude does not know this session's folder, so it cannot save a picture there.",
         )
-        })?;
+    })?;
     let folder = a.folder.unwrap_or_else(|| FOLDER.into());
     images::inside(&folder).map_err(|e| ToolError::new(e.code, e.message))?;
     may_write(state, me, &cwd, &folder)?;
@@ -122,8 +119,8 @@ pub(super) async fn create(
             me,
             target: None,
             to: Some(Assistant::ChatGpt),
-            computer: me.computer.clone(),
-            machine: None,
+            computer: place.name(state),
+            machine: place.machine().map(str::to_string),
             folder: Some(Path::new(&cwd).join(&folder).to_string_lossy().into_owned()),
             project_name: me.project_name.clone(),
             message: Some(&told),
@@ -134,15 +131,16 @@ pub(super) async fn create(
         },
     )
     .await?;
-    let picture = draw::draw(
-        state,
-        draw::Ask {
-            prompt: a.prompt.clone(),
-            references: shown,
-        },
-    )
-    .await
-    .map_err(|e| ToolError::new(e.code, e.message))?;
+    let ask = draw::Ask {
+        prompt: a.prompt.clone(),
+        references: shown,
+    };
+    let picture = match place.machine() {
+        Some(there) => elsewhere::draw_there(state, there, &ask).await?,
+        None => draw::draw(state, ask)
+            .await
+            .map_err(|e| ToolError::new(e.code, e.message))?,
+    };
     let name = [
         a.name.as_deref(),
         picture.prompt.as_deref(),
@@ -173,7 +171,7 @@ pub(super) async fn create(
         "image.create",
         me,
         None,
-        None,
+        place.machine(),
         Some(&a.prompt),
         json!({ "file": saved.file, "references": names.len(), "rule": allowed.rule }),
     );
@@ -181,6 +179,7 @@ pub(super) async fn create(
         "file": saved.file,
         "path": saved.path,
         "madeFrom": picture.prompt,
+        "madeOn": place.machine().map(|_| place.name(state)),
         "approvedBy": allowed.by,
         "note": "Look at it with Read before you use it.",
     })))

@@ -44,6 +44,7 @@ pub const CAPABILITIES: &[&str] = &[
     super::work::roles::FRESH_CODE,
     super::work::roles::OWNS,
     super::resources::CAPABILITY,
+    crate::chatgpt::elsewhere::SHARED,
     SYNC,
     INTRODUCTIONS,
     REVOKE_EVERYWHERE,

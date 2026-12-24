@@ -18,7 +18,9 @@ everything that knows Claude Code's files is in `src-tauri/src/claude/`.
   chatgpt`, so a key saved in it does not count, and without
   `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in its
   environment; the Anthropic tokens and Mother Claude's own are left out too.
-- **This computer only.** ChatGPT is never reachable through an API server,
+- **The person's own computers only.** A paired computer they let drive this
+  one's sessions uses its ChatGPT too ("From your other computers"). ChatGPT
+  is never reachable through an API server,
   the Claude API or `mother-claude-server`: OpenAI permits this sign-in for a
   local application and "has never" permitted it "for commercial or hosted
   services". A server without a desktop never looks for Codex, and a
@@ -256,6 +258,27 @@ approvals and Stop, a tab group of the conversation's own (*ChatGPT · its name*
 and the side panel connects it like any session. A site that may be read may be
 read by ChatGPT too, and what it reads there goes to OpenAI; the Browser page
 says so while ChatGPT is turned on.
+
+## From your other computers
+
+A computer without ChatGPT uses the one of a paired computer
+(`chatgpt/elsewhere.rs`). That computer decides: it takes the **Drive**
+permission it gives the other one ([MACHINES.md](MACHINES.md)), which starting
+a conversation there takes too. The plan used is the one signed in there.
+
+**Which one** (`elsewhere::find`): the computer somebody names; else this one's
+own; else the paired computer whose ChatGPT is ready and whose plan has the most
+left. Never one that is off, signed out, used up or not allowed, and the card
+says which it is. What is known of another computer's ChatGPT is what it says it
+has ([MACHINES.md](MACHINES.md#what-each-computer-has)): asking starts nothing
+there.
+
+**A picture** (`image_create`) is drawn there as it would be here, in a
+conversation kept nowhere, and comes back as bytes: it is saved into the calling
+session's folder on this computer (`POST /peer/chatgpt/picture {prompt,
+references}`, the capability `chatgptShared`, 30 MB at most). There it leaves an
+audit line with the asking computer's name (`chatgpt.picture`, the description
+only as its SHA-256); nothing is written into a folder there but Codex's own.
 
 ## Tests
 

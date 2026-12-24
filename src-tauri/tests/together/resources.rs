@@ -84,11 +84,20 @@ async fn a_computer_that_cannot_say_it_is_named_with_the_reason() {
     let lookup = MemoryLookup::new();
     let (a, b) = (machine(&lookup).await, machine(&lookup).await);
     has(&b, &["git"], 40);
-    // Computers is off there: nothing is said, and why.
+    // Computers is off there: nothing is said, and why. (What it said while
+    // they were paired is forgotten first, however late that came.)
     pair(&a, &b, &["view"]).await;
     b.st.machines.store_write(|f| f.enabled = false);
     let reason = |v: &Value| v["machines"][0]["silent"].clone();
-    let v = a.get("/machines/resources").await;
+    let mut v = Value::Null;
+    for _ in 0..50 {
+        a.st.machines.resources.peers.forget(&b.id());
+        v = a.get("/machines/resources").await;
+        if reason(&v) == "offThere" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert_eq!(reason(&v), "offThere", "{v:#}");
     b.st.machines.store_write(|f| f.enabled = true);
     let v = a.get("/machines/resources").await;

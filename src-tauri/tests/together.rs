@@ -2,6 +2,12 @@
 //! several Mother Claudes in one process, paired as people pair them
 //! (`support/two.rs`). No test starts the real Claude Code or Codex.
 
+#[cfg(unix)]
+#[path = "together/chatgpt.rs"]
+mod chatgpt;
+#[cfg(unix)]
+#[path = "support/codex.rs"]
+mod codex;
 #[path = "support/kept.rs"]
 mod kept;
 #[path = "together/resources.rs"]

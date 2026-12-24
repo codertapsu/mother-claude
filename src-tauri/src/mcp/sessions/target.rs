@@ -29,6 +29,8 @@ pub(crate) struct Me {
     pub session: String,
     /// Its title, else its name.
     pub name: String,
+    /// The folder it works in, when known.
+    pub folder: Option<String>,
     /// Its project folder (`pending::rules::project_of` its folder): what a
     /// permission for a project compares.
     pub project: Option<String>,
@@ -69,6 +71,14 @@ impl Me {
             "chatgpt_off" => {
                 "ChatGPT is not turned on there: the user turns it on in Mother Claude, on the \
                  Accounts page."
+            }
+            "chatgpt_signed_out" => {
+                "ChatGPT is not signed in there: the user signs in in Mother Claude, on the \
+                 Accounts page."
+            }
+            "chatgpt_limit" => {
+                "The ChatGPT plan there is used up for now: the Accounts page of Mother Claude \
+                 says until when."
             }
             _ => {
                 "That is not possible there now. Ask the user to look at Mother Claude, under \
@@ -128,6 +138,7 @@ pub(crate) async fn me_if_known(state: &AppState, caller: &Caller) -> Option<Me>
     Some(Me {
         session,
         name,
+        folder: cwd,
         project,
         project_name,
         computer: crate::machines::this_name(state),

@@ -631,6 +631,7 @@ impl Exchange {
                 if let Some(session) = &caller.session_id {
                     self.state.mcp.note_session(session);
                 }
+                crate::chatgpt::elsewhere::settle(&self.state).await;
                 self.tools_list(id, params, &caller)
             }
             "tools/call" => self.tools_call(id, params).await,

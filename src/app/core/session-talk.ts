@@ -78,7 +78,9 @@ export function sessionTalkHeading(v: SessionTalkInput): string {
     case 'list':
       return tr('Show ChatGPT which sessions you have?');
     case 'picture':
-      return tr('Have ChatGPT make a picture?');
+      return v.here
+        ? tr('Have ChatGPT make a picture?')
+        : tr('Have ChatGPT on {computer} make a picture?', { computer });
     case 'read':
       return v.here
         ? tr('Read {session}?', { session })
@@ -129,8 +131,10 @@ export function sessionTalkTitle(title: string): string | null {
   if (title === 'See which sessions you have') {
     return sessionTalkHeading({ ...EMPTY, action: 'list' });
   }
-  if (title === 'Make a picture with ChatGPT') {
-    return sessionTalkHeading({ ...EMPTY, action: 'picture' });
+  const picture = /^Make a picture with ChatGPT(?: on (.+))?$/s.exec(title);
+  if (picture) {
+    const computer = picture[1] ?? '';
+    return sessionTalkHeading({ ...EMPTY, action: 'picture', computer, here: !computer });
   }
   const m = /^(Read|Message|Ask) the (session|ChatGPT conversation) “(.*)”(?: on (.+))?$/s.exec(
     title,

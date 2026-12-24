@@ -65,7 +65,10 @@ import { IconComponent } from './icon.component';
             <dd>
               <pre class="msg">{{ v.message }}</pre>
               <span class="muted small block">{{
-                'Saved in the folder above, never over a file. It uses your ChatGPT plan.' | t
+                v.here
+                  ? ('Saved in the folder above, never over a file. It uses your ChatGPT plan.' | t)
+                  : ('Saved in the folder above on this computer, never over a file. It uses the ChatGPT plan signed in on {computer}.'
+                    | t: { computer: v.computer })
               }}</span>
             </dd>
           }

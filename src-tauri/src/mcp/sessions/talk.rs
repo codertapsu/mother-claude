@@ -18,7 +18,7 @@ use super::approve::{self, Action, Allowed, Card};
 use super::format::{self, Kind};
 use super::target::{self, Me, Place, Reach, Target, CALL};
 use super::Gone;
-use crate::chatgpt;
+use crate::chatgpt::{self, elsewhere};
 use crate::claude::model::{Access, Assistant, Delivery, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
 use crate::claude::uievents;
@@ -1062,45 +1062,6 @@ async fn folder_for(
     ))
 }
 
-/// Whether ChatGPT can take a conversation there, or why not. An older Mother
-/// Claude has no ChatGPT, and would start a Claude session instead.
-async fn chatgpt_there(state: &AppState, place: &Place) -> Result<(), ToolError> {
-    let on = match place {
-        Place::Here => state.chatgpt.is_on(),
-        Place::Peer { id, name } => {
-            let (s, v) =
-                target::peer_call(state, id, "GET", "/api/chatgpt", None, false, CALL).await?;
-            if s == 404 {
-                return Err(ToolError::new(
-                    "update_needed",
-                    format!(
-                        "The Mother Claude on {name} has no ChatGPT yet: ask the user to update \
-                         it there."
-                    ),
-                ));
-            }
-            if !(200..300).contains(&s) {
-                return Err(target::refused(state, id, s, &v));
-            }
-            v.get("enabled").and_then(Value::as_bool) == Some(true)
-        }
-    };
-    if on {
-        return Ok(());
-    }
-    Err(chatgpt_off(&place.name(state)))
-}
-
-pub(super) fn chatgpt_off(computer: &str) -> ToolError {
-    ToolError::new(
-        "chatgpt_off",
-        format!(
-            "ChatGPT is not turned on in Mother Claude on {computer}: the user turns it on there, \
-             on the Accounts page."
-        ),
-    )
-}
-
 /// Starts a session here in `folder`, which the rules for somebody not at
 /// the desktop let it use.
 async fn start_here(
@@ -1158,7 +1119,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         }
     }
     if a.assistant.is_some() {
-        let there = chatgpt_there(state, &place).await;
+        let there = elsewhere::find(state, Some(place.clone()), elsewhere::Use::Talk).await;
         there.map_err(|e| me.hears(e))?;
     }
     let folder = folder_for(state, me, &place, a.folder.as_deref(), a.project.as_deref()).await;

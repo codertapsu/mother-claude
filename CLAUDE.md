@@ -1214,10 +1214,17 @@ Invariants:
   `CODEX_ACCESS_TOKEN`, the Anthropic tokens and ours (`chatgpt::scrub`).
   Nothing reads Codex's sign-in file or writes into its folder; there is no
   *Sign out* (it would sign the ChatGPT app out).
-- **On this computer only**: never through an API server, the Claude API or
-  `mother-claude-server`, nor for an API server's conversation through our
-  tools (`Me::may_use_chatgpt`) — OpenAI permits this sign-in for a local
-  application, not for a service.
+- **On the person's own computers only**: never through an API server, the
+  Claude API or `mother-claude-server`, nor for an API server's conversation
+  through our tools (`Me::may_use_chatgpt`) — OpenAI permits this sign-in
+  for a local application, not for a service. **A paired computer uses it
+  with this one's `control` grant** (`chatgpt::elsewhere`, the capability
+  `chatgptShared`): conversations as ever, and pictures (`POST
+  /peer/chatgpt/picture`, drawn here, the bytes saved there, an audit line
+  here with that computer's name). `elsewhere::find` says where ChatGPT is
+  used from a computer: the one named, else its own, else the paired one
+  that is ready with the most of its plan left — never one that is off,
+  signed out, used up or not allowed, and the card names it.
 - **Off until the desktop turns it on** (`PUT /api/chatgpt`,
   `chatgpt.json`), and then one Codex runs only while something needs it
   (`rpc::IDLE`): one process writes a conversation, so ending ours gives it

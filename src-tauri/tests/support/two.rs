@@ -48,6 +48,9 @@ fn isolate() {
     });
 }
 
+/// A call of a tool, under way.
+pub type Called = tokio::task::JoinHandle<Result<Value, String>>;
+
 /// One of the user's computers.
 pub struct Machine {
     pub st: AppState,
@@ -138,6 +141,97 @@ impl Machine {
         machines::machine_info(&self.st).id
     }
 
+    pub fn name(&self) -> String {
+        machines::this_name(&self.st)
+    }
+
+    /// A Claude session of this computer works in `folder`: its id.
+    pub async fn session(&self, folder: &Path) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = folder.to_string_lossy().into_owned();
+        self.st.mark_owned(&id, &folder, 1).await;
+        id
+    }
+
+    async fn mcp(&self, session: &str, method: &str, params: Value) -> Value {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let r = reqwest::Client::new()
+            .post(format!("{}/mcp", self.url))
+            .bearer_auth(self.st.mcp.token())
+            .header("x-mc-session", session)
+            .header("mcp-protocol-version", "2025-06-18")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let v: Value = r.json().await.unwrap();
+        assert!(v.get("error").is_none(), "{v}");
+        v["result"].clone()
+    }
+
+    /// `session` calls one of Mother Claude's tools: its answer, or the
+    /// words of its failure.
+    pub async fn tool(&self, session: &str, name: &str, args: Value) -> Result<Value, String> {
+        let params = json!({ "name": name, "arguments": args });
+        let v = self.mcp(session, "tools/call", params).await;
+        let text = v["content"][0]["text"].as_str().unwrap_or_default();
+        if v["isError"] == true {
+            return Err(text.to_string());
+        }
+        let structured = v.get("structuredContent").cloned();
+        Ok(structured.unwrap_or_else(|| {
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))
+        }))
+    }
+
+    /// The tools `session` is offered.
+    pub async fn tools(&self, session: &str) -> Vec<String> {
+        let v = self.mcp(session, "tools/list", json!({})).await;
+        let tools = v["tools"].as_array().cloned().unwrap_or_default();
+        let name = |t: &Value| t["name"].as_str().unwrap_or_default().to_string();
+        tools.iter().map(name).collect()
+    }
+
+    /// The next card waiting on this computer.
+    pub async fn card(&self) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(item) = self.st.pending.all().into_iter().next() {
+                return serde_json::to_value(item).unwrap();
+            }
+            assert!(Instant::now() < deadline, "no card came");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// … which `call` of a tool raises.
+    pub async fn card_for(&self, call: &mut Called) -> Value {
+        tokio::select! {
+            card = self.card() => card,
+            out = call => panic!("it asked nobody: {out:?}"),
+        }
+    }
+
+    /// Answers a card: `{decision: "allow", …}`.
+    pub async fn answer(&self, card: &Value, mut body: Value) {
+        let session = card["sessionId"].as_str().unwrap();
+        body["requestId"] = card["id"].clone();
+        let path = format!("/sessions/{session}/respond");
+        let (s, v) = self.call("POST", &path, Some(body)).await;
+        assert!(s.is_success(), "{v}");
+    }
+
+    /// The audit lines of `action`.
+    pub fn audited(&self, action: &str) -> Vec<Value> {
+        let kept = std::fs::read_to_string(self.dir.join("data").join("audit.jsonl"));
+        kept.unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["action"] == action)
+            .collect()
+    }
+
     /// A folder of this computer (created).
     pub fn folder(&self, name: &str) -> PathBuf {
         let p = self.dir.join(name);
@@ -181,6 +275,12 @@ impl Machine {
     }
 }
 
+/// A folder that can be a project: one in a temporary folder is never listed
+/// as one. Gone with the value.
+pub fn outside_temp() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 /// These grants, on the local network and over the internet; no others.
 pub fn granting(grants: &[&str]) -> Value {
     let mut all = serde_json::Map::new();
@@ -192,7 +292,8 @@ pub fn granting(grants: &[&str]) -> Value {
 }
 
 /// Pairs `a` (host) and `b` (joiner), each giving the other `grants`, and
-/// turns Computers on on both.
+/// turns Computers on on both. Each then knows what the other can do, which
+/// the app would tell it within half a minute.
 pub async fn pair(a: &Machine, b: &Machine, grants: &[&str]) {
     let state_of = |v: &Value| v["pairing"]["state"].as_str().unwrap_or("").to_string();
     let (s, v) = a.call("POST", "/machines/pair", None).await;
@@ -215,6 +316,10 @@ pub async fn pair(a: &Machine, b: &Machine, grants: &[&str]) {
             v["peers"][0]["online"] == true
         })
         .await;
-        m.st.machines.store_write(|f| f.enabled = true);
+        machines::set_enabled(&m.st, true);
+    }
+    for (from, to) in [(a, b), (b, a)] {
+        let key = machines::machine_info(&to.st).key;
+        machines::greet(from.st.clone(), to.id(), key).await;
     }
 }

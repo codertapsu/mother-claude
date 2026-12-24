@@ -36,6 +36,7 @@ pub const NAMED: &[&str] = &[
     super::work::roles::BOARD3,
     super::work::roles::FRESH_CODE,
     super::resources::CAPABILITY,
+    crate::chatgpt::elsewhere::SHARED,
     protocol::INTRODUCTIONS,
     protocol::REVOKE_EVERYWHERE,
 ];

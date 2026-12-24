@@ -328,6 +328,28 @@ describe('PendingCardComponent: a session working with another', () => {
     expect(body(picture)).toContain('/Users/me/dev/app/pictures');
     expect(body(picture)).toContain('It is shown: logo.png');
     expect(body(picture)).toContain('It uses your ChatGPT plan');
+    // Made by another computer's: whose plan it uses, and that it lands here.
+    const there = render(
+      send({
+        id: 'req-picture-there',
+        toolName: 'image_create',
+        title: 'Make a picture with ChatGPT on Studio',
+        input: {
+          action: 'picture',
+          assistant: 'chatgpt',
+          here: false,
+          computer: 'Studio',
+          folder: '/Users/me/dev/app/pictures',
+          message: 'A rocket over Hanoi',
+        },
+      }),
+    ).el;
+    expect(text(there.querySelector('.title'))).toBe('Have ChatGPT on Studio make a picture?');
+    expect(body(there)).toContain('on this computer');
+    expect(body(there)).toContain('the ChatGPT plan signed in on Studio');
+    expect(pendingTitle('Make a picture with ChatGPT on Studio')).toBe(
+      'Have ChatGPT on Studio make a picture?',
+    );
 
     // The list names no session, and what is in them is asked about apart.
     const { el } = render(

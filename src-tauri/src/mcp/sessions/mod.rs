@@ -55,7 +55,7 @@ mod approve;
 mod format;
 mod picture;
 mod talk;
-mod target;
+pub(crate) mod target;
 #[cfg(test)]
 mod tests;
 
@@ -241,7 +241,9 @@ pub fn crosses(item: &PendingItem) -> bool {
 
 /// Whether a tool is in the list a session asks for now.
 pub fn listed(state: &AppState, tool: &str) -> bool {
-    tool != IMAGE_TOOL || state.chatgpt.is_on()
+    tool != IMAGE_TOOL
+        || state.chatgpt.is_on()
+        || crate::chatgpt::elsewhere::any(state, crate::chatgpt::elsewhere::Use::Picture)
 }
 
 // ─── the tools ─────────────────────────────────────────────────────────────────
@@ -633,14 +635,17 @@ pub(crate) fn register(r: &mut Registry) {
              Answers the file's path. A picture takes from ten seconds to a few minutes and uses \
              the plan as much as several answers do: ask for what is needed, and change the \
              description rather than repeat it. The description and the references go to OpenAI: \
-             the user approves that unless a permission covers it.",
+             the user approves that unless a permission covers it. Where this computer has no \
+             ChatGPT, the one of another of the user's computers makes it; the picture is saved \
+             here all the same.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string", "description": "What to draw." },
                     "references": { "type": "array", "items": { "type": "string" }, "maxItems": picture::REFERENCES_MAX, "description": "Pictures to show ChatGPT: files of this project (PNG, JPEG, GIF or WebP, 5 MB each at most)." },
                     "folder": { "type": "string", "description": "Where to save it, inside this session's folder (default pictures)." },
-                    "name": { "type": "string", "description": "Its file name without the ending (default: from the description). Never over a file that is there." }
+                    "name": { "type": "string", "description": "Its file name without the ending (default: from the description). Never over a file that is there." },
+                    "computer": { "type": "string", "description": "Whose ChatGPT makes it, when the user names a computer (default: this one's, else another computer's that has it)." }
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -662,8 +667,9 @@ pub(crate) fn register(r: &mut Registry) {
                 references,
                 folder: text(&args, "folder"),
                 name: text(&args, "name"),
+                computer: text(&args, "computer"),
             };
-            picture::create(&ctx.state, &me, &ctx.caller, asked)
+            picture::create(&ctx.state, &me, asked)
                 .await
                 .map(ToolOutput::json)
         },

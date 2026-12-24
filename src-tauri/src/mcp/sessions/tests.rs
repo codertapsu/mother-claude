@@ -22,6 +22,7 @@ fn me() -> Me {
     Me {
         session: ME.into(),
         name: "Docs writer".into(),
+        folder: Some("/tmp/proj".into()),
         project: Some("/tmp/proj".into()),
         project_name: Some("proj".into()),
         computer: "Studio Mac".into(),
@@ -987,6 +988,7 @@ async fn these_two_sessions_talk_both_ways_without_asking() {
     let other = Me {
         session: OTHER.into(),
         name: "Video dubbing".into(),
+        folder: Some("/tmp/video".into()),
         project: Some("/tmp/video".into()),
         project_name: Some("video".into()),
         computer: "Studio Mac".into(),

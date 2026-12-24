@@ -1,0 +1,219 @@
+//! ChatGPT from the user's other computers (docs/CHATGPT.md "From your other
+//! computers"): one computer has it — a fake Codex —, the other uses it.
+
+use std::sync::Arc;
+
+use iroh::address_lookup::MemoryLookup;
+use mother_claude_lib::machines::protocol::CAPABILITIES;
+use mother_claude_lib::{chatgpt, machines};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+use crate::codex::Fake;
+use crate::two::{machine, pair, Called, Machine};
+
+/// `without` has no ChatGPT; `with` has one that is ready.
+struct Two {
+    without: Arc<Machine>,
+    with: Machine,
+    codex: Fake,
+}
+
+/// ChatGPT on `m`, turned on and read.
+async fn chatgpt_on(m: &Machine, plays: Value) -> Fake {
+    let codex = Fake::new(plays);
+    m.st.chatgpt.use_program(codex.program());
+    chatgpt::set_enabled(&m.st, true).await.unwrap();
+    m.wait("/chatgpt", "its account", |v| v["state"] != "checking")
+        .await;
+    codex
+}
+
+async fn two(plays: Value, grants: &[&str]) -> Two {
+    let lookup = MemoryLookup::new();
+    let (without, with) = (machine(&lookup).await, machine(&lookup).await);
+    let codex = chatgpt_on(&with, plays).await;
+    pair(&without, &with, grants).await;
+    // What the other one has is known.
+    without
+        .wait("/machines/resources", "what the other one has", |v| {
+            v["machines"][0]["has"].is_object()
+        })
+        .await;
+    Two {
+        without: Arc::new(without),
+        with,
+        codex,
+    }
+}
+
+impl Two {
+    /// `session` of the computer without ChatGPT calls a tool.
+    fn calls(&self, session: &str, tool: &'static str, args: Value) -> Called {
+        let (m, session) = (self.without.clone(), session.to_string());
+        tokio::spawn(async move { m.tool(&session, tool, args).await })
+    }
+
+    /// … asks for a picture.
+    fn draws(&self, session: &str, args: Value) -> Called {
+        self.calls(session, "image_create", args)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_gets_its_picture_from_the_computer_that_has_chatgpt() {
+    let t = two(json!({}), &["view", "control"]).await;
+    let project = t.without.folder("app");
+    std::fs::write(project.join("logo.png"), b"\x89PNG\r\n\x1a\n logo").unwrap();
+    let session = t.without.session(&project).await;
+    // The tool is there, though this computer has no ChatGPT.
+    let tools = t.without.tools(&session).await;
+    assert!(tools.contains(&"image_create".to_string()), "{tools:?}");
+
+    let mut call = t.draws(
+        &session,
+        json!({ "prompt": "[picture A rocket] over the sea", "name": "Launch",
+                "references": ["logo.png"] }),
+    );
+    // Asked here, saying whose ChatGPT it is; nothing went anywhere yet.
+    let card = t.without.card_for(&mut call).await;
+    let there = t.with.name();
+    assert_eq!(
+        card["title"],
+        format!("Make a picture with ChatGPT on {there}")
+    );
+    assert_eq!(card["input"]["computer"], json!(there));
+    assert_eq!(card["input"]["here"], false);
+    assert_eq!(t.codex.starts(), 1, "only its account was read");
+    assert!(!t.codex.called().contains(&"thread/start".to_string()));
+    t.without
+        .answer(
+            &card,
+            json!({ "decision": "allow", "remember": { "scope": "session" } }),
+        )
+        .await;
+    let v = call.await.unwrap().unwrap();
+    assert_eq!(v["file"], "pictures/launch.png", "{v}");
+    assert_eq!(v["madeOn"], json!(there));
+    let saved = std::fs::read(project.join("pictures/launch.png")).unwrap();
+    assert!(saved.starts_with(b"\x89PNG"));
+    // The reference went with it.
+    let sent = t
+        .codex
+        .log("in")
+        .into_iter()
+        .rfind(|m| m["method"] == "turn/start")
+        .unwrap();
+    let shown = sent["params"]["input"][1]["url"].as_str().unwrap();
+    assert!(shown.starts_with("data:image/png;base64,"));
+
+    // Written down on both: there by the asking computer's name, the
+    // description only as a hash.
+    let line = &t.with.audited("chatgpt.picture")[0];
+    assert_eq!(line["deviceId"], json!(t.without.id()), "{line}");
+    assert_eq!(line["detail"]["made"], true);
+    assert!(!line.to_string().contains("rocket"));
+    assert_eq!(t.without.audited("image.create").len(), 1);
+
+    // ChatGPT's own reason comes back when it makes none.
+    let none = t
+        .draws(&session, json!({ "prompt": "[say I can't draw that.]" }))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(none.contains("I can't draw that."), "{none}");
+    assert_eq!(
+        t.with.audited("chatgpt.picture")[1]["detail"]["made"],
+        false
+    );
+
+    // This computer's own comes first once it has one.
+    let own = chatgpt_on(&t.without, json!({})).await;
+    let v = t
+        .draws(&session, json!({ "prompt": "[picture A kite]" }))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(v.get("madeOn").is_none(), "{v}");
+    assert!(own.called().contains(&"thread/start".to_string()));
+    // Unless the user names the other computer.
+    let v = t
+        .draws(
+            &session,
+            json!({ "prompt": "[picture A kite]", "computer": there }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v["madeOn"], json!(there), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_takes_the_permission_to_drive_that_computer_and_a_chatgpt_that_can() {
+    let t = two(json!({}), &["view", "control"]).await;
+    let project = t.without.folder("app");
+    let session = t.without.session(&project).await;
+    let refused = |args: Value| {
+        let call = t.draws(&session, args);
+        async move { call.await.unwrap().unwrap_err() }
+    };
+    let offered = || async {
+        let tools = t.without.tools(&session).await;
+        tools.contains(&"image_create".to_string())
+    };
+    assert!(offered().await);
+
+    // Without the permission: not offered, not from here, and refused there
+    // whatever this computer thinks.
+    t.with.allows(&t.without, &["view"]).await;
+    t.without
+        .wait("/machines", "its permission", |v| {
+            v["peers"][0]["theirGrants"]["control"]["lan"] == false
+        })
+        .await;
+    assert!(!offered().await);
+    let why = refused(json!({ "prompt": "x" })).await;
+    assert!(why.contains("(chatgpt_off)"), "{why}");
+    let why = refused(json!({ "prompt": "x", "computer": t.with.name() })).await;
+    assert!(why.contains("Drive permission"), "{why}");
+    let (status, v) = machines::transport::request(
+        &t.without.st,
+        &t.with.id(),
+        "POST",
+        "/peer/chatgpt/picture",
+        Some(json!({ "prompt": "x" })),
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN.as_u16(), "{v}");
+    assert_eq!(v["error"]["code"], "grant_missing");
+    t.with.allows(&t.without, &["view", "control"]).await;
+
+    // Turned off there: said, not tried.
+    chatgpt::set_enabled(&t.with.st, false).await.unwrap();
+    t.without
+        .wait("/machines/resources", "it is off there", |v| {
+            v["machines"][0]["has"]["chatgpt"]["state"] == "off"
+        })
+        .await;
+    assert!(!offered().await);
+    let why = refused(json!({ "prompt": "x", "computer": t.with.name() })).await;
+    assert!(why.contains("is not turned on"), "{why}");
+    let why = refused(json!({ "prompt": "x" })).await;
+    assert!(why.contains("No paired computer"), "{why}");
+    chatgpt::set_enabled(&t.with.st, true).await.unwrap();
+
+    // An older Mother Claude there makes none for others.
+    let older = CAPABILITIES
+        .iter()
+        .filter(|c| **c != chatgpt::elsewhere::SHARED)
+        .map(|c| c.to_string())
+        .collect();
+    t.with.st.machines.advertise_capabilities(Some(older));
+    t.with.allows(&t.without, &["view", "control"]).await;
+    assert!(!offered().await);
+    let why = refused(json!({ "prompt": "x", "computer": t.with.name() })).await;
+    assert!(why.contains("update it there"), "{why}");
+    assert!(!t.codex.called().contains(&"thread/start".to_string()));
+}
