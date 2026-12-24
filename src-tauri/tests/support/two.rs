@@ -239,6 +239,16 @@ impl Machine {
         dunce::canonicalize(&p).unwrap()
     }
 
+    /// Claude Code was used in `folder` here, and trusts it.
+    pub fn trusts(&self, folder: &Path) {
+        let file = self.dir.join("home").join(".claude.json");
+        let kept = std::fs::read_to_string(&file).unwrap_or_else(|_| "{}".into());
+        let mut v: Value = serde_json::from_str(&kept).unwrap();
+        v["projects"][folder.to_string_lossy().as_ref()] =
+            json!({ "hasTrustDialogAccepted": true });
+        std::fs::write(file, v.to_string()).unwrap();
+    }
+
     /// What this computer lets `other` do on it: these, everywhere.
     pub async fn allows(&self, other: &Machine, grants: &[&str]) {
         let (s, v) = self

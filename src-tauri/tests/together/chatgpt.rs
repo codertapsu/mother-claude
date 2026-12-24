@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::codex::Fake;
-use crate::two::{machine, pair, Called, Machine};
+use crate::two::{machine, outside_temp, pair, Called, Machine};
 
 /// `without` has no ChatGPT; `with` has one that is ready.
 struct Two {
@@ -216,4 +216,71 @@ async fn it_takes_the_permission_to_drive_that_computer_and_a_chatgpt_that_can()
     let why = refused(json!({ "prompt": "x", "computer": t.with.name() })).await;
     assert!(why.contains("update it there"), "{why}");
     assert!(!t.codex.called().contains(&"thread/start".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conversation_starts_where_chatgpt_is() {
+    let t = two(json!({}), &["view", "control"]).await;
+    // The same project on both, each where its computer has it.
+    let real = outside_temp();
+    let (project, there) = (t.without.folder("app"), real.path().join("app"));
+    std::fs::create_dir(&there).unwrap();
+    let there = dunce::canonicalize(there).unwrap();
+    t.with.trusts(&there);
+    let session = t.without.session(&project).await;
+
+    let ask = json!({ "assistant": "chatgpt", "prompt": "[say Hello from there.]", "wait": true });
+    let mut call = t.calls(&session, "session_start", ask);
+    let card = t.without.card_for(&mut call).await;
+    let on = t.with.name();
+    assert_eq!(
+        card["title"],
+        format!("Start a ChatGPT conversation in app on {on}")
+    );
+    assert_eq!(card["input"]["folder"], json!(there));
+    t.without
+        .answer(
+            &card,
+            json!({ "decision": "allow", "remember": { "scope": "session" } }),
+        )
+        .await;
+    let v = call.await.unwrap().unwrap();
+    assert_eq!(
+        (&v["computer"], &v["assistant"]),
+        (&json!(on), &json!("chatgpt")),
+        "{v}"
+    );
+    assert_eq!(v["finished"], true, "{v}");
+    assert_eq!(v["answer"], "Hello from there.");
+    // It is that computer's conversation, in its own folder.
+    let id = v["session"].as_str().unwrap();
+    let kept = t.with.get(&format!("/sessions/{id}")).await;
+    assert_eq!(kept["cwd"], json!(there), "{kept:#}");
+
+    // Here, when the user says here: there is none, and it says so.
+    let here = json!({ "assistant": "chatgpt", "prompt": "x", "computer": "here" });
+    let why = t
+        .calls(&session, "session_start", here)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(why.contains("(chatgpt_off)"), "{why}");
+    // A project it does not have there, by name: named with what it has.
+    let other = json!({ "assistant": "chatgpt", "prompt": "x", "project": "shop" });
+    let why = t
+        .calls(&session, "session_start", other)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        why.contains("(unknown_project)") && why.contains("app"),
+        "{why}"
+    );
+    // Claude's sessions start here as ever: no computer is looked for.
+    let lost = t.without.session(&t.without.folder("app")).await;
+    let mut call = t.calls(&lost, "session_start", json!({ "prompt": "x" }));
+    let card = t.without.card_for(&mut call).await;
+    assert_eq!(card["title"], "Start a session in app");
+    t.without.answer(&card, json!({ "decision": "deny" })).await;
+    call.await.unwrap().unwrap_err();
 }

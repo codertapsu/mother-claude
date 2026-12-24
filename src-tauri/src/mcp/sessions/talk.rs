@@ -982,9 +982,69 @@ pub(crate) struct StartArgs {
     pub timeout: Duration,
 }
 
-/// The folder a start runs in: `folder` as given, else the project by
-/// name (the computer's project list), else (here) the calling session's
-/// project.
+/// The projects of a computer: name and folder.
+async fn projects_at(state: &AppState, place: &Place) -> Result<Vec<(String, String)>, ToolError> {
+    let Place::Peer { id, .. } = place else {
+        let here = crate::server::routes::data::project_list(state).await;
+        return Ok(here.into_iter().map(|p| (p.name, p.path)).collect());
+    };
+    let (s, v) = target::peer_call(state, id, "GET", "/api/projects", None, false, CALL).await?;
+    if !(200..300).contains(&s) {
+        return Err(target::refused(state, id, s, &v));
+    }
+    let projects = v.get("projects").and_then(Value::as_array);
+    let named = projects.into_iter().flatten().filter_map(|p| {
+        let path = p.get("path")?.as_str()?.to_string();
+        let name = p.get("name").and_then(Value::as_str);
+        let name = name.map(str::to_string);
+        Some((name.unwrap_or_else(|| folder_name(&path)), path))
+    });
+    Ok(named.collect())
+}
+
+fn folder_name(path: &str) -> String {
+    crate::machines::setup::folders::name_of(path)
+}
+
+/// Whether a project of a computer is called so.
+fn is_called(project: &(String, String), name: &str) -> bool {
+    let (its, path) = project;
+    its.to_lowercase() == name || folder_name(path).to_lowercase() == name
+}
+
+/// The calling session's own project on the paired computer `machine`:
+/// where a folder they share puts it, else the only one of its name there.
+async fn own_project_there(state: &AppState, me: &Me, place: &Place) -> Option<String> {
+    let (own, machine) = (me.project.as_deref()?, place.machine()?);
+    let there = projects_at(state, place).await.ok()?;
+    let same = |a: &str, b: &str| match machine_is_windows(state, machine) {
+        true => a
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&b.replace('/', "\\")),
+        false => a == b,
+    };
+    let mapped = crate::machines::self_id(state)
+        .and_then(|here| crate::machines::roots::map_between(state, &here, machine, own));
+    let known = mapped.and_then(|m| there.iter().find(|(_, p)| same(p, &m)));
+    if let Some((_, path)) = known {
+        return Some(path.clone());
+    }
+    let name = folder_name(own).to_lowercase();
+    let mut called = there.iter().filter(|p| is_called(p, &name));
+    let (only, more) = (called.next(), called.next());
+    only.filter(|_| more.is_none()).map(|(_, p)| p.clone())
+}
+
+fn machine_is_windows(state: &AppState, machine: &str) -> bool {
+    let os = state
+        .machines
+        .store_read(|f| f.peer(machine).map(|p| p.os.clone()));
+    os.as_deref() == Some("windows")
+}
+
+/// The folder a start runs in: `folder` as given, else the project by name
+/// (the computer's project list), else the calling session's own project,
+/// there or here.
 async fn folder_for(
     state: &AppState,
     me: &Me,
@@ -996,46 +1056,19 @@ async fn folder_for(
         return Ok(f.to_string());
     }
     let Some(wanted) = project else {
-        return match (place, &me.project) {
-            (Place::Here, Some(p)) => Ok(p.clone()),
-            _ => Err(ToolError::invalid(
-                "Name the folder (an absolute path on that computer) or the project.",
-            )),
+        let own = match place {
+            Place::Here => me.project.clone(),
+            Place::Peer { .. } => own_project_there(state, me, place).await,
         };
+        return own.ok_or_else(|| {
+            ToolError::invalid(
+                "Name the folder (an absolute path on that computer) or the project.",
+            )
+        });
     };
-    let known: Vec<(String, String)> = match place {
-        Place::Here => crate::server::routes::data::project_list(state)
-            .await
-            .into_iter()
-            .map(|p| (p.name, p.path))
-            .collect(),
-        Place::Peer { id, .. } => {
-            let (s, v) =
-                target::peer_call(state, id, "GET", "/api/projects", None, false, CALL).await?;
-            if !(200..300).contains(&s) {
-                return Err(target::refused(state, id, s, &v));
-            }
-            v.get("projects")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|p| {
-                    let path = p.get("path")?.as_str()?.to_string();
-                    let name = p
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| crate::machines::setup::folders::name_of(&path));
-                    Some((name, path))
-                })
-                .collect()
-        }
-    };
+    let known = projects_at(state, place).await?;
     let w = wanted.trim().to_lowercase();
-    if let Some((_, path)) = known.iter().find(|(name, path)| {
-        name.to_lowercase() == w
-            || crate::machines::setup::folders::name_of(path).to_lowercase() == w
-    }) {
+    if let Some((_, path)) = known.iter().find(|p| is_called(p, &w)) {
         return Ok(path.clone());
     }
     let names: Vec<&str> = known.iter().take(20).map(|(n, _)| n.as_str()).collect();
@@ -1109,18 +1142,19 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
     if a.assistant.is_some() {
         me.may_use_chatgpt()?;
     }
-    let place = match a.computer.as_deref() {
-        Some(c) => target::place_for(state, me, c)?,
-        None => Place::Here,
+    let named = a.computer.as_deref();
+    let named = named.map(|c| target::place_for(state, me, c)).transpose()?;
+    let place = match a.assistant {
+        // Where ChatGPT is, when the user named no computer.
+        Some(_) => elsewhere::find(state, named, elsewhere::Use::Talk)
+            .await
+            .map_err(|e| me.hears(e))?,
+        None => named.unwrap_or_default(),
     };
     if let Some(m) = place.machine() {
         if let Some(why) = target::why_not(state, m, Grant::Control) {
             return Err(me.hears(ToolError::new("not_allowed", why)));
         }
-    }
-    if a.assistant.is_some() {
-        let there = elsewhere::find(state, Some(place.clone()), elsewhere::Use::Talk).await;
-        there.map_err(|e| me.hears(e))?;
     }
     let folder = folder_for(state, me, &place, a.folder.as_deref(), a.project.as_deref()).await;
     let folder = folder.map_err(|e| me.hears(e))?;

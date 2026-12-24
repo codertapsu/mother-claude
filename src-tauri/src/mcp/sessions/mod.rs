@@ -572,8 +572,10 @@ pub(crate) fn register(r: &mut Registry) {
              Code session, or with assistant: \"chatgpt\" a ChatGPT conversation, for writing, \
              pictures or a second opinion; it can change files in that folder only. Name the \
              folder (an absolute path on that computer) or the project (its folder's \
-             name; session_list with projects: true lists them). The folder must be one Claude \
-             Code was used in there. wait: true waits for its first turn to end and returns its \
+             name; session_list with projects: true lists them); without either it starts in \
+             this session's own project. The folder must be one Claude Code was used in there. \
+             Where this computer has no ChatGPT, a conversation with it starts on another of the \
+             user's computers that has one. wait: true waits for its first turn to end and returns its \
              answer (up to timeout_s). Asks the user's approval in Mother Claude unless a \
              permission covers it.",
             json!({
@@ -581,7 +583,7 @@ pub(crate) fn register(r: &mut Registry) {
                 "properties": {
                     "folder": { "type": "string", "description": "The project folder, an absolute path on that computer." },
                     "project": { "type": "string", "description": "Or the project's name (its folder's name)." },
-                    "computer": { "type": "string", "description": "Where: this one (\"here\", the default) or a paired computer's name." },
+                    "computer": { "type": "string", "description": "Where: a paired computer's name, or \"here\" (default: here; for ChatGPT, where it is)." },
                     "assistant": { "type": "string", "enum": ["claude", "chatgpt"], "description": "Who answers in it (default claude)." },
                     "prompt": { "type": "string", "description": "Its first message." },
                     "model": { "type": "string", "description": "A model id or alias of that assistant (default: the one the user set)." },
