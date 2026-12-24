@@ -32,6 +32,7 @@ use super::board::{
 use super::computers;
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Check, Template, TemplateError, GATE_CHECK};
+use crate::claude::model::Assistant;
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, DesktopOnly, ManageData};
 use crate::server::context::ClientContext;

@@ -322,13 +322,8 @@ fn message_arg(args: &Value, key: &str) -> Result<String, ToolError> {
 
 /// `assistant`: Claude Code (the default, `None`) or ChatGPT.
 fn assistant_arg(args: &Value) -> Result<Option<Assistant>, ToolError> {
-    match text(args, "assistant").as_deref() {
-        None | Some("claude") => Ok(None),
-        Some("chatgpt") => Ok(Some(Assistant::ChatGpt)),
-        Some(_) => Err(ToolError::invalid(
-            "assistant is \"claude\" or \"chatgpt\".",
-        )),
-    }
+    Assistant::named(text(args, "assistant").as_deref())
+        .map_err(|_| ToolError::invalid("assistant is \"claude\" or \"chatgpt\"."))
 }
 
 /// A list of at most `max` texts, empty when absent.

@@ -185,6 +185,46 @@ fn validate_teams(t: &Template, r: &mut Report) {
     }
 }
 
+/// What a role ChatGPT runs cannot have (docs/TEAMS.md "Who runs a role"):
+/// what leads a team, what only Claude Code does, and a computer or a folder
+/// elsewhere.
+fn validate_chatgpt(role: &RoleDef, at: &dyn Fn(&str) -> String, r: &mut Report) {
+    if role.lead {
+        r.error(
+            at("assistant"),
+            "The lead is Claude's: ChatGPT can run any other role.",
+        );
+    }
+    if role.worktree {
+        r.error(
+            at("worktree"),
+            "A role ChatGPT runs works in its folder itself: Claude Code makes the worktrees.",
+        );
+    }
+    if role.permission_mode.is_some() {
+        r.error(
+            at("permissionMode"),
+            "A role ChatGPT runs has no permission mode: it changes only what its paths allow.",
+        );
+    }
+    if role.budget_usd.is_some() {
+        r.error(
+            at("budgetUsd"),
+            "A role ChatGPT runs is on the ChatGPT plan: it has no budget in dollars.",
+        );
+    }
+    if role
+        .effort
+        .as_deref()
+        .is_some_and(|e| crate::chatgpt::threads::check_effort(e).is_err())
+    {
+        r.error(at("effort"), "Not an effort ChatGPT has.");
+    }
+    if role.machine_spec().is_some() {
+        r.error(at("machine"), "A role ChatGPT runs works on this computer.");
+    }
+}
+
 /// Every problem of a template.
 pub fn validate(t: &Template) -> Report {
     let mut r = Report::default();
@@ -278,7 +318,10 @@ pub fn validate(t: &Template) -> Report {
                 r.error(at("model"), format!("{m:?} is not a model name."));
             }
         }
-        if let Some(e) = &role.effort {
+        if role.is_chatgpt() {
+            validate_chatgpt(role, &at, &mut r);
+        }
+        if let Some(e) = role.effort.as_ref().filter(|_| !role.is_chatgpt()) {
             if !EFFORT_LEVELS.contains(&e.as_str()) {
                 r.error(
                     at("effort"),

@@ -56,6 +56,13 @@ fn refusal(team: &Team, role: &RoleDef) -> Option<ApiError> {
              what the role needs.",
         ));
     }
+    if role.is_chatgpt() {
+        return Some(ApiError::forbidden(
+            "assistant_blocked",
+            "Who runs a role is your user's to set, as what ChatGPT reads goes to OpenAI: ask \
+             without it, and say in why that ChatGPT would suit it.",
+        ));
+    }
     if team.role(&role.id).is_some() {
         return Some(ApiError::conflict(
             "role_exists",

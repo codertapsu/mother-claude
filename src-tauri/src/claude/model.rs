@@ -432,6 +432,20 @@ pub enum Assistant {
     ChatGpt,
 }
 
+impl Assistant {
+    /// By name, `claude` or nothing being Claude (`None`); an error for a
+    /// name this build does not know, which is never taken for Claude.
+    pub fn named(name: Option<&str>) -> Result<Option<Self>, String> {
+        match name.map(str::trim) {
+            None | Some("" | "claude") => Ok(None),
+            Some("chatgpt") => Ok(Some(Self::ChatGpt)),
+            Some(other) => Err(format!(
+                "{other:?} is no assistant Mother Claude knows (claude, chatgpt)."
+            )),
+        }
+    }
+}
+
 /// What a ChatGPT conversation may do on this computer (`chatgpt::threads`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

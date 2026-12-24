@@ -22,6 +22,7 @@ use super::router::ModelChoice;
 use super::runner;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
+use crate::claude::model::Assistant;
 use crate::state::AppState;
 
 /// Earlier sessions remembered per role.
@@ -139,6 +140,10 @@ pub enum RequestError {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoleOverride {
+    /// Who runs it, in place of whom the template names: `claude` or
+    /// `chatgpt`. The model and effort of the other one do not hold for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +168,10 @@ impl RoleOverride {
     /// A role with these changes.
     pub fn apply(&self, role: &RoleDef) -> RoleDef {
         let mut r = role.clone();
+        // (Checked before: `routes::start::check_override`.)
+        if let Some(Ok(who)) = self.assistant.as_deref().map(|a| Assistant::named(Some(a))) {
+            r.give_to(who);
+        }
         if let Some(m) = &self.machine {
             r.machine = Some(m.trim().to_string()).filter(|m| !m.is_empty());
         }
@@ -1424,6 +1433,9 @@ pub struct RoleView {
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Who runs it; absent: Claude.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
     pub state: RoleState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -1832,6 +1844,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             lead: role.lead,
             kind: role.kind_name().map(str::to_string),
             description: role.description.clone(),
+            assistant: role.assistant,
             state: role_state,
             session_id: slot.session_id.clone(),
             session_name: team.session_name(&role.id),
@@ -2417,6 +2430,45 @@ mod tests {
             serde_json::to_value(RoleSlot::default()).unwrap(),
             serde_json::json!({})
         );
+    }
+
+    #[test]
+    fn a_role_given_to_chatgpt_leaves_what_only_claude_has() {
+        let role = RoleDef {
+            id: "writer".into(),
+            title: "Writer".into(),
+            model: Some("sonnet".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("acceptEdits".into()),
+            worktree: true,
+            budget_usd: Some(3.0),
+            tools: vec!["Read".into()],
+            paths: vec!["copy/**".into()],
+            ..Default::default()
+        };
+        let to = |who: &str, model: Option<&str>| RoleOverride {
+            assistant: Some(who.into()),
+            model: model.map(str::to_string),
+            ..Default::default()
+        };
+        let theirs = to("chatgpt", None).apply(&role);
+        assert!(theirs.is_chatgpt());
+        assert_eq!(theirs.paths, role.paths, "what it does stays");
+        let same = RoleDef {
+            id: role.id.clone(),
+            title: role.title.clone(),
+            paths: role.paths.clone(),
+            assistant: Some(Assistant::ChatGpt),
+            ..Default::default()
+        };
+        assert_eq!(theirs, same);
+        // A model named with it is ChatGPT's.
+        let named = to("chatgpt", Some("gpt-6.3-astra")).apply(&role);
+        assert_eq!(named.model.as_deref(), Some("gpt-6.3-astra"));
+        // Said of one that is Claude's already, nothing changes; and back.
+        assert_eq!(to("claude", None).apply(&role), role);
+        let back = to("claude", None).apply(&named);
+        assert_eq!((back.assistant, back.model), (None, None));
     }
 
     #[test]

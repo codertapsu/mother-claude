@@ -153,6 +153,9 @@ pub fn choose(
     role: &RoleDef,
     task: Option<&Task>,
 ) -> router::Decision {
+    if role.is_chatgpt() {
+        return chatgpt_choice(role);
+    }
     let class = task
         .and_then(|t| t.class.as_deref())
         .and_then(|c| serde_json::from_value::<TaskClass>(json!(c)).ok())
@@ -189,6 +192,23 @@ pub fn choose(
         d.choice.effort = None;
     }
     d
+}
+
+/// The model name a role of ChatGPT's runs with while nobody named one: the
+/// one ChatGPT takes itself.
+pub const CHATGPTS_OWN: &str = "chatgpt";
+
+/// What a role ChatGPT runs takes: its own model and effort, or ChatGPT's.
+/// The policy is about Claude's models.
+fn chatgpt_choice(role: &RoleDef) -> router::Decision {
+    let (model, reason) = match &role.model {
+        Some(m) => (m.as_str(), "the role's model"),
+        None => (CHATGPTS_OWN, "the model ChatGPT takes itself"),
+    };
+    router::Decision {
+        choice: ModelChoice::new(model, role.effort.as_deref()),
+        reason: reason.into(),
+    }
 }
 
 /// The escalation a task's next round runs at: its own or the steps its
@@ -470,6 +490,12 @@ pub async fn start_role(
             .boards
             .read(&team.project, |b| b.get(id).cloned())
     });
+    if role.is_chatgpt() {
+        return Err(StartError::Refused(format!(
+            "The {} role is ChatGPT's, which this version does not start yet.",
+            role.title
+        )));
+    }
     let decision = choose(state, &team, &role, task.as_ref());
     if team.runs_elsewhere(&role) {
         // That computer admits it itself (with every role session it runs).

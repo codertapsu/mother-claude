@@ -18,6 +18,7 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::claude::model::Assistant;
 use crate::claude::owned::{EFFORT_LEVELS, PERMISSION_MODES, SAFE_MODES};
 
 mod store;
@@ -160,7 +161,17 @@ pub struct RoleDef {
     /// prompt in its sessions, and the prompt of its agent definition.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub charter: String,
-    /// A Claude Code model alias (`opus`, `sonnet`, `haiku`, `fable`) or id.
+    /// Who runs it (docs/TEAMS.md "Who runs a role"): `chatgpt`, or Claude
+    /// when absent (`claude` reads as absent). A name this version does not
+    /// know is an error, never Claude.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "assistant_named"
+    )]
+    pub assistant: Option<Assistant>,
+    /// A Claude Code model alias (`opus`, `sonnet`, `haiku`, `fable`) or id;
+    /// for ChatGPT's roles one of its models, or absent for the one it takes
+    /// itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -219,7 +230,36 @@ pub struct RoleDef {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// An `assistant` as a template writes it.
+fn assistant_named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Assistant>, D::Error> {
+    let name = Option::<String>::deserialize(d)?;
+    Assistant::named(name.as_deref()).map_err(serde::de::Error::custom)
+}
+
 impl RoleDef {
+    /// Whether ChatGPT runs it.
+    pub fn is_chatgpt(&self) -> bool {
+        self.assistant == Some(Assistant::ChatGpt)
+    }
+
+    /// Given to `assistant` (`None`: Claude). What only the one before has —
+    /// its model and effort, and for ChatGPT the worktree, the permission
+    /// mode, the budget and Claude Code's tool names — goes with it.
+    pub fn give_to(&mut self, assistant: Option<Assistant>) {
+        if self.assistant == assistant {
+            return;
+        }
+        self.assistant = assistant;
+        self.model = None;
+        self.effort = None;
+        if self.is_chatgpt() {
+            self.permission_mode = None;
+            self.worktree = false;
+            self.budget_usd = None;
+            self.tools.clear();
+        }
+    }
+
     /// The permission mode its sessions start in.
     pub fn mode(&self) -> &str {
         self.permission_mode.as_deref().unwrap_or("default")
@@ -1754,6 +1794,69 @@ mod tests {
             .map(|i| (i.path.as_str(), i.message.as_str()))
             .collect();
         assert_eq!(warned, vec![("roles[1].worktree", shared)]);
+    }
+
+    /// A template with a lead and one role, as JSON says that one.
+    fn with_role(role: serde_json::Value) -> Result<Template, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "id": "duo", "name": "Duo",
+            "roles": [{ "id": "lead", "title": "Lead", "lead": true }, role],
+        }))
+    }
+
+    #[test]
+    fn a_role_says_who_runs_it() {
+        let role = |more: serde_json::Value| {
+            let mut r = serde_json::json!({ "id": "writer", "title": "Writer" });
+            r.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            r
+        };
+        // As ever, and by name: Claude's.
+        for claude in [
+            serde_json::json!({}),
+            serde_json::json!({ "assistant": "claude" }),
+            serde_json::json!({ "assistant": null }),
+        ] {
+            let t = with_role(role(claude)).unwrap();
+            assert!(!t.roles[1].is_chatgpt());
+            assert!(!serde_json::to_string(&t).unwrap().contains("assistant"));
+        }
+        let ok = serde_json::json!({
+            "assistant": "chatgpt", "model": "gpt-6.3-astra", "effort": "ultra", "paths": ["copy/**"],
+        });
+        let t = with_role(role(ok)).unwrap();
+        assert!(t.roles[1].is_chatgpt());
+        assert!(validate(&t).ok(), "{:?}", validate(&t).errors);
+        let back: Template = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        // One a newer version may know is an error, never run as Claude.
+        let e = with_role(role(serde_json::json!({ "assistant": "gemini" }))).unwrap_err();
+        assert!(e.to_string().contains("gemini"), "{e}");
+
+        // What only Claude has, or nobody offers it yet.
+        for (field, value) in [
+            ("lead", serde_json::json!(true)),
+            ("worktree", serde_json::json!(true)),
+            ("permissionMode", serde_json::json!("default")),
+            ("budgetUsd", serde_json::json!(2.0)),
+            ("effort", serde_json::json!("Very high!")),
+            ("machine", serde_json::json!("os:macos")),
+        ] {
+            let mut t = with_role(role(serde_json::json!({
+                "assistant": "chatgpt", field: value,
+            })))
+            .unwrap();
+            // One lead: that one.
+            t.roles[0].lead = field != "lead";
+            let at = match field {
+                "lead" => "roles[1].assistant".to_string(),
+                f => format!("roles[1].{f}"),
+            };
+            let errors = validate(&t).errors;
+            assert!(errors.iter().any(|e| e.path == at), "{field}: {errors:?}");
+        }
     }
 
     #[test]

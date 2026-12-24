@@ -485,20 +485,26 @@ pub(in crate::orchestration) fn check_role_place(
     Ok(())
 }
 
-fn check_override(role: &str, o: &RoleOverride) -> ApiResult<()> {
+fn check_override(def: &templates::RoleDef, o: &RoleOverride) -> ApiResult<()> {
+    if let Some(a) = &o.assistant {
+        Assistant::named(Some(a))
+            .map_err(|why| ApiError::unprocessable("invalid_override", why))?;
+    }
+    let chatgpt = o.apply(def).is_chatgpt();
+    let (role, who) = (&def.id, if chatgpt { "ChatGPT" } else { "Claude Code" });
     let bad = |what: &str| {
         ApiError::unprocessable(
             "invalid_override",
-            format!("The {role} role's {what} is not one Claude Code takes."),
+            format!("The {role} role's {what} is not one {who} takes."),
         )
     };
     if let Some(m) = &o.model {
         owned::validate_model(m).map_err(|_| bad("model"))?;
     }
-    if o.effort
-        .as_deref()
-        .is_some_and(|e| !EFFORT_LEVELS.contains(&e))
-    {
+    if o.effort.as_deref().is_some_and(|e| match chatgpt {
+        true => crate::chatgpt::threads::check_effort(e).is_err(),
+        false => !EFFORT_LEVELS.contains(&e),
+    }) {
         return Err(bad("effort"));
     }
     if o.permission_mode
@@ -544,13 +550,13 @@ pub async fn start_team(
     // Its examples are for whoever starts a team: the team never reads them.
     template.examples.clear();
     for (role, o) in &body.overrides {
-        if template.role(role).is_none() {
+        let Some(def) = template.role(role) else {
             return Err(ApiError::unprocessable(
                 "invalid_override",
                 format!("The template has no role {role:?}."),
             ));
-        }
-        check_override(role, o)?;
+        };
+        check_override(def, o)?;
     }
     template.roles = template
         .roles
