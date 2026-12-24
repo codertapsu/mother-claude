@@ -228,9 +228,11 @@ person's own (`developer_instructions` in Codex's settings stay).
 **Sessions of both kinds** find, read, message, ask and start each other
 ([MCP.md](MCP.md) "Sessions working together"). `session_start {assistant:
 "chatgpt"}` starts a conversation that works in its folder (never with full
-access). `session_ask` waits for the turn that took the question to end, as for
-an owned session's, and answers with the files of the pictures it made
-(`pictures`).
+access). Without a computer it starts where ChatGPT is; without a
+folder or project, in the calling session's own project there, else in the
+folder for conversations about none. `session_ask` waits for the turn that took
+the question to end, as for an owned session's, and answers with the files of
+the pictures it made (`pictures`).
 
 **What crosses is asked** (`Card::crosses`, `Rule::crossing`). Between Claude
 and ChatGPT words leave for the other one's company: what a Claude session is
@@ -250,7 +252,8 @@ calling session's folder (`pictures/` unless asked otherwise), never over a file
 and never outside. References are files the session could upload to a page: its
 own project's, never one that usually holds secrets, and pictures by their first
 bytes. A role of a team saves only where its role may write. The tool is listed
-only while ChatGPT is turned on. Codex keeps the picture in its own folder too.
+only while ChatGPT is turned on here or can be used on another computer ("From
+your other computers"). Codex keeps the picture in its own folder too.
 A picture nobody waits for any more is stopped.
 
 **The browser** ([BROWSER.md](BROWSER.md)) is one for both: the same site modes,
@@ -279,6 +282,34 @@ session's folder on this computer (`POST /peer/chatgpt/picture {prompt,
 references}`, the capability `chatgptShared`, 30 MB at most). There it leaves an
 audit line with the asking computer's name (`chatgpt.picture`, the description
 only as its SHA-256); nothing is written into a folder there but Codex's own.
+
+**The pictures of an answer.** What a conversation there made for `session_ask`
+or a `session_start` that waited is fetched too: into Mother Claude's data folder
+here (`pictures/<computer>/<conversation>/`, kept a week), as a local answer
+names files in Codex's folder. Whoever asked copies what it keeps into its
+project.
+
+**On the screens.** *New session* offers ChatGPT when any of the computers has it
+and picks that computer until the person picks one; *Accounts* names the computer
+whose ChatGPT is used and how full its plan is.
+
+## Without a project
+
+A conversation about none of the projects works in a folder of its own, the same
+for all of them (`chatgpt/home.rs`): `~/Mother Claude`, or the one the desktop
+chose on *Accounts* (`PUT /api/chatgpt {folder}`, kept in `chatgpt.json`; an empty
+one is the first again). It is made when the first conversation starts, never
+inside a config directory or Mother Claude's data folder, and nothing of ours
+removes anything from it. `POST /api/sessions {assistant: "chatgpt"}` without a
+`cwd` starts there, for whoever may start one: Claude Code's trust is not asked
+for, as the folder is the desktop's choice and not the caller's.
+
+**ChatGPT in the menu** (`#/chatgpt`, shown while one of the computers uses it)
+starts one with its first message; the conversations there are, on every
+computer, are below. **Work with ChatGPT on this…** in a Claude session's ⋮ menu
+opens *New session* with that session named (`?about=<session>&on=<computer>`):
+the first message then tells ChatGPT which session to ask with `session_ask`,
+which is asked about on a card as ever.
 
 ## Tests
 

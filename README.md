@@ -22,8 +22,9 @@ without turning on Claude's own Remote Control.
 - **Sessions started elsewhere**: approve, answer and message them from the
   phone through an optional Claude Code plugin, or type into them in tmux.
 - **ChatGPT beside Claude**, if you want it: talk to the ChatGPT on this
-  computer in the same dashboard, on your own plan, and let the two ask each
-  other for a text or a picture. Off until you turn it on. See
+  computer, or on another one of yours that has it, in the same dashboard, on
+  your own plan, and let the two ask each other for a text or a picture. Off
+  until you turn it on. See
   [docs/CHATGPT.md](docs/CHATGPT.md).
 - **Phone-first**: an Inbox of everything waiting for you, pairing by QR code,
   an installable Home Screen app, and Web Push when a session needs you or

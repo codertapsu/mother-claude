@@ -1195,9 +1195,11 @@ const TOPICS: HelpTopicSource[] = [
       },
       {
         heading: 'Bắt đầu một cuộc trò chuyện',
+        intro:
+          'Cách nhanh nhất: mở **ChatGPT** trong menu, viết điều bạn muốn rồi nhấn **Bắt đầu**. Để chọn nhiều hơn:',
         steps: [
           'Nhấn **Phiên mới** và chọn **ChatGPT** ở mục **Trợ lý**.',
-          'Chọn một dự án. ChatGPT làm việc trong thư mục đó.',
+          'Chọn một dự án, và ChatGPT làm việc trong thư mục đó. Với **Không thuộc dự án nào**, nó làm việc trong một thư mục riêng, **Mother Claude** trong thư mục nhà của bạn. Trang **Tài khoản** trong ứng dụng máy tính cho đổi thư mục này.',
           'Ở **Tùy chọn**, chọn **Mô hình**, **Mức nỗ lực** và **ChatGPT được làm gì**, hoặc để nguyên.',
           'Viết lời nhắc đầu tiên rồi nhấn **Bắt đầu phiên**.',
         ],
@@ -1205,7 +1207,26 @@ const TOPICS: HelpTopicSource[] = [
           'Tin nhắn bạn gửi khi ChatGPT đang làm sẽ được đưa vào chính câu trả lời đó. **Gửi ngay** dừng việc nó đang làm và bắt đầu với tin nhắn của bạn.',
           'Bạn có thể hẹn giờ gửi lời nhắc cho nó, giống như với phiên Claude.',
         ],
-        links: [{ label: 'Mở Phiên mới', path: '/new' }],
+        links: [
+          { label: 'Mở ChatGPT', path: '/chatgpt' },
+          { label: 'Mở Phiên mới', path: '/new' },
+        ],
+      },
+      {
+        heading: 'Từ một máy tính không có ChatGPT',
+        intro:
+          'Khi một máy tính của bạn có ChatGPT còn máy kia thì không, máy kia cũng dùng được. Cả hai phải đang bật và đã ghép nối.',
+        points: [
+          'Mở **ChatGPT** trong menu, hoặc chọn **ChatGPT** trong **Phiên mới**: cuộc trò chuyện bắt đầu trên máy có ChatGPT. Trang cho biết đó là máy nào, và bạn điều khiển cuộc trò chuyện từ chỗ bạn đang ngồi.',
+          'Một phiên Claude có thể hỏi nó và nhờ nó tạo hình ảnh, như trên máy có ChatGPT. Hình được lưu vào chính dự án của phiên đó, và thẻ cho biết ChatGPT của máy nào tạo hình.',
+          'Việc này dùng gói ChatGPT đang đăng nhập trên máy đó. **Tài khoản** cho biết đó là máy nào và gói đã dùng bao nhiêu.',
+          'Cần quyền **Điều khiển** mà máy đó cấp cho máy này trong **Máy tính**.',
+          'ChatGPT của chính máy này luôn được dùng trước. ChatGPT của máy khác được dùng khi máy này không có, chưa đăng nhập hoặc đã dùng hết gói.',
+        ],
+        links: [
+          { label: 'Mở Máy tính', path: '/computers' },
+          { label: 'Mỗi máy tính được làm gì', path: '/help/machines-permissions' },
+        ],
       },
       {
         heading: 'ChatGPT được làm gì',
@@ -1256,11 +1277,12 @@ const TOPICS: HelpTopicSource[] = [
           },
         ],
         points: [
+          '**Cùng ChatGPT làm việc này…** trong menu **⋮** của một phiên bắt đầu một cuộc trò chuyện ChatGPT biết cần hỏi phiên nào.',
           'Lần đầu, một thẻ sẽ hỏi bạn. Thẻ ghi rõ lời của ai được gửi cho công ty nào: lời của Claude cho OpenAI, hoặc lời của ChatGPT cho Anthropic.',
           'Để không bị hỏi nữa, chọn **Cho phép và ghi nhớ…** trên thẻ, hoặc bật **Cả giữa Claude và ChatGPT** trong **Cài đặt › Các phiên làm việc cùng nhau**.',
           'ChatGPT hỏi trước khi xem bạn có những phiên nào. Nó nhận được tên và dự án của các phiên, không bao giờ nhận thư mục.',
           'Hình ảnh tạo cho một phiên Claude được lưu vào thư mục của phiên đó, trong `pictures` trừ khi bạn nói chỗ khác. Không bao giờ ghi đè lên tệp có sẵn.',
-          'ChatGPT không dùng các máy tính khác hay các nhóm của bạn.',
+          'ChatGPT không chạy lệnh trên các máy tính khác và không tham gia các nhóm của bạn.',
         ],
         links: [{ label: 'Các phiên làm việc cùng nhau thế nào', path: '/help/sessions-together' }],
       },

@@ -1196,9 +1196,11 @@ const TOPICS: HelpTopicSource[] = [
       },
       {
         heading: 'Start a conversation',
+        intro:
+          'The quickest way: open **ChatGPT** in the menu, write what you want and press **Start**. To choose more:',
         steps: [
           'Press **New session** and choose **ChatGPT** under **Assistant**.',
-          'Pick a project. ChatGPT works in that folder.',
+          'Pick a project, and ChatGPT works in that folder. With **No project** it works in a folder of its own, **Mother Claude** in your home folder. **Accounts** changes which one, in the desktop app.',
           'Under **Options**, choose a **Model**, an **Effort** and **What ChatGPT may do**, or leave them as they are.',
           'Write the first prompt and press **Start session**.',
         ],
@@ -1206,7 +1208,26 @@ const TOPICS: HelpTopicSource[] = [
           'A message you send while ChatGPT works goes into the same answer. **Send now** stops what it is doing and starts with your message.',
           'You can schedule a prompt for it, as for a Claude session.',
         ],
-        links: [{ label: 'Open New session', path: '/new' }],
+        links: [
+          { label: 'Open ChatGPT', path: '/chatgpt' },
+          { label: 'Open New session', path: '/new' },
+        ],
+      },
+      {
+        heading: 'From a computer without ChatGPT',
+        intro:
+          'When one of your computers has ChatGPT and another does not, the other one uses it too. Both must be on and paired.',
+        points: [
+          'Open **ChatGPT** in the menu, or choose **ChatGPT** in **New session**: the conversation starts on the computer that has it. The page names that computer, and you drive the conversation from where you are.',
+          "A Claude session can ask it and have it make pictures, as on a computer that has it. The picture is saved into that session's own project, and the card says whose ChatGPT makes it.",
+          'It uses the ChatGPT plan signed in on that computer. **Accounts** shows which computer it is and how full the plan is.',
+          'It needs the **Drive** permission, which that computer gives this one under **Computers**.',
+          "This computer's own ChatGPT comes first. Another one's is used when this one has none, is signed out or has used up its plan.",
+        ],
+        links: [
+          { label: 'Open Computers', path: '/computers' },
+          { label: 'What each computer may do', path: '/help/machines-permissions' },
+        ],
       },
       {
         heading: 'What it may do',
@@ -1257,11 +1278,12 @@ const TOPICS: HelpTopicSource[] = [
           },
         ],
         points: [
+          "**Work with ChatGPT on this…** in a session's **⋮** menu starts a ChatGPT conversation that knows which session to ask.",
           "The first time, a card asks you. It says whose words go to which company: Claude's to OpenAI, or ChatGPT's to Anthropic.",
           'To stop the asking, choose **Allow for…** on the card, or turn on **Also between Claude and ChatGPT** in **Settings › Sessions working together**.',
           'ChatGPT asks before it sees which sessions you have. It gets their names and projects, never their folders.',
           "A picture made for a Claude session is saved into that session's folder, in `pictures` unless you say where. It never replaces a file.",
-          'ChatGPT does not use your other computers or your teams.',
+          'ChatGPT runs no commands on your other computers and takes no part in your teams.',
         ],
         links: [{ label: 'How sessions work together', path: '/help/sessions-together' }],
       },

@@ -164,7 +164,7 @@ that computer again.
 | Permission | Lets it | Default |
 |---|---|---|
 | **See** | list sessions, read transcripts, see approvals and questions | on |
-| **Drive** | send messages, answer ordinary approvals, interrupt, stop, set model, effort and mode | on |
+| **Drive** | send messages, answer ordinary approvals, interrupt, stop, set model, effort and mode; use the ChatGPT here ([CHATGPT.md](CHATGPT.md#from-your-other-computers)) | on |
 | **Move** | move sessions here and away ([below](#moving-a-session-to-another-computer)) | on |
 | **Run** | run commands here for its sessions and its teams' checks, in a work folder of its own ([below](#running-commands-on-another-computer)) | off |
 | **Dangerous** | bypass permissions, approve dangerous tool calls, send raw keys, carry a folder's trust and files git ignores with a move, run commands flagged dangerous | off |

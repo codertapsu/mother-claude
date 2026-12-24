@@ -539,10 +539,14 @@ brings, as a child process and speaks to it over its own pipe.
   OpenAI API key, none of Claude's tokens and none of ours, and a link to
   sign in with is opened only when it is `https` on `openai.com`,
   `chatgpt.com` or a subdomain.
-- **On this computer only.** No API server, not the Claude API and not a
-  Linux server reaches it, nor do their conversations through Mother
+- **On your own computers only.** No API server, not the Claude API and not
+  a Linux server reaches it, nor do their conversations through Mother
   Claude's tools. A paired phone or computer drives its conversations as it
-  does Claude's, with the same grants.
+  does Claude's, with the same grants. A paired computer that may drive the
+  sessions here (**Drive**) may also start conversations with the ChatGPT
+  here and have it make a picture, on the plan signed in here: a picture is
+  drawn in a conversation that can read and change nothing, and is written
+  to the audit log with that computer's name.
 - **What it may do** is Codex's own sandbox: read only, its folder, or full
   access. Full access takes the dangerous right and counts everywhere as a
   session without permission prompts. A turn keeps the access it began with,

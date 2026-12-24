@@ -1224,7 +1224,15 @@ Invariants:
   here with that computer's name). `elsewhere::find` says where ChatGPT is
   used from a computer: the one named, else its own, else the paired one
   that is ready with the most of its plan left — never one that is off,
-  signed out, used up or not allowed, and the card names it.
+  signed out, used up or not allowed, and the card names it. Pictures an
+  answer there made come here for a week (`elsewhere::bring`, `<app
+  data>/pictures/`).
+- **A conversation about no project** works in one folder (`chatgpt::home`:
+  `~/Mother Claude`, or the desktop's choice in `chatgpt.json`), made for the
+  first one, never inside a config directory or our data folder; `POST
+  /api/sessions {assistant: chatgpt}` without a `cwd` starts there without
+  Claude Code's trust, since the folder is the desktop's choice. Tests have
+  none until they name one.
 - **Off until the desktop turns it on** (`PUT /api/chatgpt`,
   `chatgpt.json`), and then one Codex runs only while something needs it
   (`rpc::IDLE`): one process writes a conversation, so ending ours gives it
