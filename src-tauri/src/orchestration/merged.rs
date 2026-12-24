@@ -90,7 +90,7 @@ impl Team {
                 .iter()
                 .filter(|r| !r.lead && self.folder_of(r).is_some())
                 .filter(|r| self.in_place_on(r).is_none())
-                .any(|r| r.worktree || self.runs_elsewhere(r) || r.needs().is_some())
+                .any(|r| r.worktree || self.runs_elsewhere(r) || self.open_to(r).is_some())
     }
 
     /// The folder here a task's work is merged in, when it is not the home

@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::two::{machine, pair, Machine};
 
-fn has(m: &Machine, programs: &[&str], free: u64) {
+/// `m` has these programs, and so many gigabytes of its memory free.
+pub fn has(m: &Machine, programs: &[&str], free: u64) {
     m.st.scheduler.host.set(HostSample {
         sampled_at: 1,
         total_memory: 64 * GIB,

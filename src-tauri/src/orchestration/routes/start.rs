@@ -32,6 +32,9 @@ pub struct StartBody {
     /// The sessions its roles may ask without a card (docs/TEAMS.md
     /// "Sessions a team may ask").
     pub sources: Vec<super::super::sources::SourceAsk>,
+    /// Its workers spread over the user's computers; absent: as the user
+    /// set for new teams (`limits::Limits::spread_teams`).
+    pub spread: Option<bool>,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
@@ -757,6 +760,7 @@ pub async fn start_team(
         routines,
         led_by,
         sources,
+        spread: body.spread.unwrap_or(state.scheduler.limits().spread_teams),
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -774,6 +778,7 @@ pub async fn start_team(
             "gateCommandSha256": team.gate_sha256,
             "routines": team.routines.len(),
             "sources": team.sources.iter().map(|s| &s.session).collect::<Vec<_>>(),
+            "spread": team.spread,
             "ledBy": super::super::links::audited(team.led_by.as_ref()),
         }),
     );

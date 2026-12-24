@@ -13,6 +13,9 @@ mod kept;
 #[path = "together/resources.rs"]
 mod resources;
 #[cfg(unix)]
+#[path = "together/spread.rs"]
+mod spread;
+#[cfg(unix)]
 #[path = "together/teams.rs"]
 mod teams;
 #[path = "support/two.rs"]

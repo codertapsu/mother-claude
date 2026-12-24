@@ -28,7 +28,7 @@ pub(super) async fn choose(
         let why = format!("{} has ChatGPT", place.name(state));
         return Ok((!place.is_here()).then_some(Choice { place, why }));
     }
-    let Some(needs) = role.needs() else {
+    let Some(needs) = team.open_to(role) else {
         return Ok(None);
     };
     let git = state.machines.moves.git();

@@ -153,6 +153,55 @@ pub async fn unpause_team(
     Ok(Json(teams::view(&state, &team).await))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpreadBody {
+    pub spread: bool,
+}
+
+/// `PUT /api/teams/{id}/spread {spread}`: whether the team's workers spread
+/// over the user's computers ([`Team::spread`]): for the ones that have not
+/// started yet, as a role stays where its conversation is. Answers the team.
+pub async fn spread_team(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<SpreadBody>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    if team.spread != body.spread {
+        state.teams.update(&team.id, |t| {
+            t.spread = body.spread;
+            // The lead's instructions say where its workers run.
+            let lead = t.lead().map(|l| l.id.clone());
+            let slot = lead.and_then(|id| t.roles.get_mut(&id));
+            if let Some(slot) = slot.filter(|s| s.session_id.is_some()) {
+                slot.charter_changed = true;
+            }
+        });
+        audit(
+            &state,
+            &ctx,
+            "team.spread",
+            json!({ "team": id, "spread": body.spread }),
+        );
+        let does = match body.spread {
+            true => format!(
+                "spread the workers of the team on {} over your computers",
+                team.label
+            ),
+            false => format!(
+                "keep the workers of the team on {} on this computer",
+                team.label
+            ),
+        };
+        note_device_action(&state, &ctx, &does);
+        super::super::delegation::publish_team(&state, &team.id).await;
+    }
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
 /// A paused team starts no role, and gives none to a session.
 pub(super) fn not_paused(team: &Team) -> ApiResult<()> {
     match team.paused {

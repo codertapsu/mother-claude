@@ -142,6 +142,9 @@ pub struct Limits {
     /// What still needs the user after this many minutes gets one more
     /// push, once (`orchestration::needs::Reminders`); 0: never.
     pub needs_reminder_minutes: u32,
+    /// A new team spreads its workers over the user's computers unless its
+    /// start says otherwise (docs/TEAMS.md "Where a role runs").
+    pub spread_teams: bool,
     /// Fields a newer version wrote, kept as they were.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -163,6 +166,7 @@ impl Default for Limits {
             haiku_classifier: false,
             billing: BTreeMap::new(),
             needs_reminder_minutes: DEFAULT_NEEDS_REMINDER_MINUTES,
+            spread_teams: false,
             extra: BTreeMap::new(),
         }
     }
@@ -218,7 +222,7 @@ fn take_map<V: DeserializeOwned>(
     }
 }
 
-const KNOWN: [&str; 13] = [
+const KNOWN: [&str; 14] = [
     "userCap",
     "projectCap",
     "projectCaps",
@@ -232,6 +236,7 @@ const KNOWN: [&str; 13] = [
     "haikuClassifier",
     "billing",
     "needsReminderMinutes",
+    "spreadTeams",
 ];
 
 impl Limits {
@@ -276,6 +281,7 @@ impl Limits {
         take(obj, "haikuClassifier", &mut out.haiku_classifier);
         take_map(obj, "billing", &mut out.billing);
         take(obj, "needsReminderMinutes", &mut out.needs_reminder_minutes);
+        take(obj, "spreadTeams", &mut out.spread_teams);
         out.extra = obj
             .iter()
             .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -557,7 +563,7 @@ fn check_types(patch: &Map<String, Value>) -> Result<(), Invalid> {
             "reserveMb" => check::<u64>(v, k)?,
             "sessionMb" => check::<Option<u64>>(v, k)?,
             "leadOnlyPct" | "stopPct" | "opusGatePct" => check::<f64>(v, k)?,
-            "haikuClassifier" => check::<bool>(v, k)?,
+            "haikuClassifier" | "spreadTeams" => check::<bool>(v, k)?,
             "needsReminderMinutes" => check::<u32>(v, k)?,
             "billing" => check::<BTreeMap<String, Billing>>(v, k)?,
             "alerts" => {
@@ -766,6 +772,11 @@ mod tests {
     fn what_needs_the_user_is_reminded_of_after_an_hour_by_default() {
         let d = Limits::default();
         assert_eq!(d.needs_reminder_minutes, 60);
+        assert!(!d.spread_teams, "work never moves by itself");
+        let spreads = d.patched(&json!({ "spreadTeams": true })).unwrap();
+        assert!(spreads.spread_teams);
+        let e = d.patched(&json!({ "spreadTeams": "yes" })).unwrap_err();
+        assert_eq!(e.field, "spreadTeams");
         let never = d.patched(&json!({ "needsReminderMinutes": 0 })).unwrap();
         assert_eq!(never.needs_reminder_minutes, 0);
         let day = d.patched(&json!({ "needsReminderMinutes": 1440 })).unwrap();

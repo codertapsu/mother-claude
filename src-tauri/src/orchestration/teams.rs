@@ -23,6 +23,7 @@ use super::runner;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
 use crate::claude::model::Assistant;
+use crate::machines::choice::{self, Needs};
 use crate::state::AppState;
 
 /// Earlier sessions remembered per role.
@@ -489,6 +490,11 @@ pub struct Team {
     /// "Sessions a team may ask").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<super::sources::Source>,
+    /// It spreads its workers over the user's computers (docs/TEAMS.md
+    /// "Where a role runs"): each that names none runs, from its first
+    /// start, on the one with the most room then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spread: bool,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -612,18 +618,18 @@ impl Team {
     /// on the tasks of each worker in a worktree of its own on this
     /// computer (elsewhere, or in a shared checkout, the lead runs them as
     /// before), each check on its folder's and classes' tasks. Once a check
-    /// names a computer, on the tasks of each worker on another computer
-    /// too: at the commit it brings back (never one in place there, whose
-    /// work stays there).
+    /// names a computer, or a worker may run on any of the user's, on the
+    /// tasks of each worker on another computer too: at the commit it brings
+    /// back (never one in place there, whose work stays there).
     pub fn gate_rule(&self) -> Option<super::board::GateRule> {
         if !self.template.runs_unasked() {
             return None;
         }
         let checks = self.template.checks();
-        let everywhere = checks.iter().any(|c| c.machine_spec().is_some());
-        let gated: Vec<&RoleDef> = self
-            .template
-            .roles
+        let roles = &self.template.roles;
+        let everywhere = checks.iter().any(|c| c.machine_spec().is_some())
+            || roles.iter().any(|r| self.open_to(r).is_some());
+        let gated: Vec<&RoleDef> = roles
             .iter()
             .filter(|r| !r.lead && self.folder_of(r).is_some())
             .filter(|r| match self.runs_elsewhere(r) {
@@ -726,6 +732,20 @@ impl Team {
         role.names_computer().is_some()
             || self.in_place_on(role).is_some()
             || self.roles.get(&role.id).is_some_and(given)
+    }
+
+    /// What the computer a role runs on must be and have, when Mother
+    /// Claude chooses it as the role first starts (`launcher::place`): what
+    /// the role says (`any`, `has:docker`), or nothing in particular for a
+    /// worker of a team that spreads. Never for the lead, a role that names
+    /// a computer or has its folder on one, nor one of ChatGPT's, which
+    /// goes where ChatGPT is.
+    pub fn open_to(&self, role: &RoleDef) -> Option<Needs> {
+        if role.lead || role.is_chatgpt() || self.in_place_on(role).is_some() {
+            return None;
+        }
+        let free = self.spread && role.machine_spec().is_none();
+        role.needs().or_else(|| free.then(Needs::default))
     }
 
     /// The team's other folders a role's sessions may use (`--add-dir`):
@@ -1513,6 +1533,12 @@ pub struct RoleView {
     /// It runs on another computer (its role names one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<RoleMachine>,
+    /// What its computer must be and have (`any`, `has:docker`), when
+    /// Mother Claude chooses it, and why the one it runs on was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wants: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placed: Option<String>,
     /// The folder slot it works in (absent: the home folder), and why it
     /// never starts when that folder was left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1626,6 +1652,9 @@ pub struct TeamView {
     /// The sessions its roles may ask ([`super::sources`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<super::sources::Source>,
+    /// Its workers spread over the user's computers ([`Team::spread`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spread: bool,
     pub label: String,
     pub template_id: String,
     pub template_name: String,
@@ -1922,6 +1951,10 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             stopped_at: slot.stopped_at,
             rests: slot.rests && !alive,
             machine,
+            wants: team
+                .open_to(role)
+                .map(|_| role.machine_spec().unwrap_or(choice::ANY).to_string()),
+            placed: slot.placed.clone(),
             folder: role.folder_slot().map(str::to_string),
             no_folder: team.no_folder(role),
             account: Some(team.account_of(&role.id))
@@ -1982,6 +2015,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         led_by,
         leads,
         sources: team.sources.clone(),
+        spread: team.spread,
         label: team.label.clone(),
         template_id: team.template_id.clone(),
         template_name: team.template.name.clone(),
@@ -2040,6 +2074,7 @@ mod tests {
             routines: Vec::new(),
             led_by: None,
             sources: Vec::new(),
+            spread: false,
             extra: BTreeMap::new(),
         }
     }

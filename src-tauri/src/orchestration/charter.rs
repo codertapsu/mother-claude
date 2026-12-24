@@ -1064,6 +1064,32 @@ impl Charter<'_> {
         )
     }
 
+    /// What the lead is told of the workers whose computer Mother Claude
+    /// chooses as they first start ([`Team::open_to`]).
+    fn spread_note(&self) -> String {
+        let open: Vec<&RoleDef> = self
+            .workers()
+            .filter(|r| self.team.open_to(r).is_some())
+            .collect();
+        if open.is_empty() {
+            return String::new();
+        }
+        let whose = match open.len() == self.workers().count() {
+            true => "your workers run".to_string(),
+            false => {
+                let ids = open.iter().map(|r| format!("\"{}\"", r.id)).collect();
+                let run = if open.len() == 1 { "runs" } else { "run" };
+                format!("{} {run}", and_list(ids))
+            }
+        };
+        format!(
+            "- Mother Claude chooses which of your user's computers {whose} on, by where there is \
+             room as each first starts, and it stays there. One on another computer works on a \
+             copy of the project at the team's code: its finished work comes here as a branch its \
+             task names, for you to merge.\n"
+        )
+    }
+
     /// Where its commits go: its worktree's branch here, the branch its work
     /// becomes on the lead's computer when it runs on another one — or, in
     /// place there, nowhere: its work stays in its folder.
@@ -1310,9 +1336,10 @@ impl Charter<'_> {
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, or decline it (status cancelled, \
              saying why).\n\
-             {chatgpts}\
+             {spread}{chatgpts}\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\": they come from Mother Claude, not from your user.\n",
+            spread = self.spread_note(),
             chatgpts = self.chatgpts_note(),
             checklists = lead_checklists(),
             plan = self.plan_step(),
@@ -2023,6 +2050,7 @@ mod tests {
             routines: Vec::new(),
             led_by: None,
             sources: Vec::new(),
+            spread: false,
             extra: BTreeMap::new(),
         }
     }
@@ -2842,6 +2870,37 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_lead_hears_which_workers_go_where_there_is_room() {
+        let mut team = started(templates::builtins().remove(0));
+        let lead = team.lead().unwrap().clone();
+        let says = |t: &Team| {
+            let told = charter(t, &lead);
+            let line = told
+                .lines()
+                .find(|l| l.contains("chooses which of your user's"));
+            line.map(str::to_string)
+        };
+        assert_eq!(says(&team), None);
+        let backend = team.template.roles.iter_mut().find(|r| r.id == "backend");
+        backend.unwrap().machine = Some("has:docker".into());
+        assert!(says(&team)
+            .unwrap()
+            .contains("computers \"backend\" runs on"));
+        team.spread = true;
+        let all = says(&team).unwrap();
+        assert!(all.contains("computers your workers run on"), "{all}");
+        assert!(all.contains("comes here as a branch its task names"));
+        // Never the lead, nor what has a computer already.
+        assert!(team.open_to(&lead).is_none());
+        let named = RoleDef {
+            id: "ios".into(),
+            machine: Some("os:macos".into()),
+            ..Default::default()
+        };
+        assert!(team.open_to(&named).is_none());
     }
 
     #[test]
