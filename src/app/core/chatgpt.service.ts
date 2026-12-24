@@ -70,6 +70,11 @@ export class ChatGptService {
     this.view.set(await this.api.setChatGpt(enabled));
   }
 
+  /** Desktop: where conversations without a project work. */
+  async setFolder(folder: string): Promise<void> {
+    this.view.set(await this.api.setChatGptFolder(folder));
+  }
+
   /** Look for it and read its account now. */
   async refresh(): Promise<void> {
     this.view.set(await this.api.refreshChatGpt());

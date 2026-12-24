@@ -15,6 +15,7 @@ import { accountCanRun } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiError, ApiService, errorMessage } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -64,10 +65,12 @@ interface Where {
  * preselects one): its projects come from it, and the session starts there
  * under its own account for the folder — through this computer's proxy.
  *
- * Where ChatGPT is on that computer (docs/CHATGPT.md), *Assistant* picks
- * who it is with (`?assistant=chatgpt` preselects ChatGPT): a ChatGPT
- * conversation has ChatGPT's own options and no account. *Go on with a
- * conversation from the ChatGPT app…* brings one of the app's in.
+ * Where any of the user's computers has ChatGPT (docs/CHATGPT.md),
+ * *Assistant* picks who it is with (`?assistant=chatgpt` preselects
+ * ChatGPT): a ChatGPT conversation has ChatGPT's own options and no account,
+ * starts on the computer that has it unless another is picked, and may be
+ * about no project. *Go on with a conversation from the ChatGPT app…* brings
+ * one of the app's in.
  */
 @Component({
   selector: 'mc-new-session',
@@ -93,7 +96,7 @@ interface Where {
         help="new-session"
       />
 
-      @if (chatGptThere() || chatGpt()) {
+      @if (chatGptAnywhere() || chatGpt()) {
         <section class="card">
           <h2 class="first">{{ 'Assistant' | t }}</h2>
           <div class="wheres" role="radiogroup" [attr.aria-label]="'Assistant' | t">
@@ -181,7 +184,9 @@ interface Where {
             <p class="field-hint">
               {{
                 (chatGpt()
-                  ? 'It starts on {name}, on the ChatGPT plan there, and you drive it from here.'
+                  ? sentThere()
+                    ? 'ChatGPT is on {name}: it starts there, on the ChatGPT plan signed in there, and you drive it from here.'
+                    : 'It starts on {name}, on the ChatGPT plan there, and you drive it from here.'
                   : 'It starts on {name}, under its account for the folder, and you drive it from here.'
                 ) | t: { name: t.name }
               }}
@@ -203,6 +208,22 @@ interface Where {
           />
         }
         <div class="projects" role="radiogroup" [attr.aria-label]="'Project' | t">
+          @if (freeFolder(); as folder) {
+            <button
+              type="button"
+              role="radio"
+              class="project none"
+              [class.on]="free()"
+              [attr.aria-checked]="free()"
+              (click)="pickProject('')"
+            >
+              <mc-icon name="file" [size]="16" />
+              <span class="pmain">
+                <span class="pname">{{ 'No project' | t }}</span>
+                <span class="ppath">{{ short(folder) }}</span>
+              </span>
+            </button>
+          }
           @for (p of shownProjects(); track p.path) {
             <button
               type="button"
@@ -210,7 +231,7 @@ interface Where {
               class="project"
               [class.on]="cwd() === p.path"
               [attr.aria-checked]="cwd() === p.path"
-              (click)="cwd.set(p.path)"
+              (click)="pickProject(p.path)"
             >
               <mc-icon name="folder" [size]="16" />
               <span class="pmain">
@@ -238,7 +259,7 @@ interface Where {
             }
             <input
               [ngModel]="cwd()"
-              (ngModelChange)="cwd.set($event)"
+              (ngModelChange)="pickProject($event)"
               [placeholder]="cwdPlaceholder()"
               spellcheck="false"
               autocapitalize="off"
@@ -331,7 +352,7 @@ interface Where {
         <button
           class="btn primary"
           type="button"
-          [disabled]="starting() || !cwd().trim() || (chatGpt() && !chatGptCanStart())"
+          [disabled]="starting() || !placed() || (chatGpt() && !chatGptCanStart())"
           (click)="start()"
         >
           <mc-icon name="send" [size]="16" />
@@ -343,7 +364,7 @@ interface Where {
             {{ 'Start session' | t }}
           }
         </button>
-        @if (!cwd().trim()) {
+        @if (!placed()) {
           <span class="muted small">{{ 'Pick a project first.' | t }}</span>
         }
       </div>
@@ -553,6 +574,7 @@ export class NewSessionComponent {
   private readonly options = viewChild(LaunchOptionsComponent);
   private readonly chatGptOptions = viewChild(ChatGptOptionsComponent);
   private readonly ownChatGpt = inject(ChatGptService);
+  private readonly chatGptPlaces = inject(ChatGptPlacesService);
 
   protected readonly isDesktop = this.auth.isDesktop;
   protected readonly computer = computerNoun;
@@ -591,6 +613,10 @@ export class NewSessionComponent {
   });
   /** ChatGPT is on that computer, so there is a choice. */
   protected readonly chatGptThere = computed(() => this.chatGptService().here());
+  /** One of the user's computers has it. */
+  protected readonly chatGptAnywhere = computed(
+    () => this.chatGptThere() || this.ownChatGpt.here() || !!this.chatGptPlaces.elsewhere().length,
+  );
   protected readonly chatGptReady = computed(() => this.chatGptService().ready());
   /** Who was chosen (`?assistant=chatgpt` chooses ChatGPT). */
   private readonly picked = signal(
@@ -614,6 +640,18 @@ export class NewSessionComponent {
     () => this.chatGptReady() && (!!this.prompt().trim() || this.images().length > 0),
   );
   protected readonly assistant = computed(() => (this.chatGpt() ? 'ChatGPT' : 'Claude'));
+  /** Where a conversation about no project works, on that computer. */
+  protected readonly freeFolder = computed(() =>
+    this.chatGpt() && this.chatGptReady() ? (this.chatGptService().view()?.folder ?? '') : '',
+  );
+  /** It is about none. */
+  protected readonly free = computed(() => !!this.freeFolder() && !this.cwd().trim());
+  /** Where it works is known. */
+  protected readonly placed = computed(() => this.free() || !!this.cwd().trim());
+  /** The person said where; until then ChatGPT says it ({@link sentThere}). */
+  private whereSaid = !!this.where();
+  /** The other computer was picked because ChatGPT is there. */
+  protected readonly sentThere = signal(false);
   /** The sheet of the ChatGPT app's conversations is open. */
   protected readonly bringing = signal(false);
   /** An example folder in the desktop's own form (the other computer's). */
@@ -624,6 +662,8 @@ export class NewSessionComponent {
   protected readonly loadingProjects = signal(true);
   protected readonly projectQuery = signal('');
   protected readonly cwd = signal('');
+  /** The person said which project (or that there is none). */
+  private projectSaid = false;
   protected readonly prompt = signal('');
   protected readonly images = signal<Attachment[]>([]);
   protected readonly starting = signal(false);
@@ -691,6 +731,7 @@ export class NewSessionComponent {
       if (id === shownFor) return;
       shownFor = id;
       untracked(() => {
+        this.projectSaid = false;
         this.cwd.set('');
         this.projectQuery.set('');
         this.projects.set([]);
@@ -700,6 +741,26 @@ export class NewSessionComponent {
     });
     // A picker needs the accounts: with only the Default nothing sent them.
     void this.accounts.ensureLoaded();
+    // A conversation with ChatGPT starts where it is, unless the person said
+    // where; one with Claude here again.
+    this.chatGptPlaces.follow();
+    effect(() => {
+      const to = this.chatGpt() ? this.chatGptPlaces.best()?.machine : '';
+      untracked(() => {
+        if (this.whereSaid || to === undefined || to === this.where()) return;
+        this.where.set(to);
+        this.sentThere.set(!!to);
+      });
+    });
+    // Until the person says where it works: in the only project there is —
+    // but ChatGPT in none, where it has a folder for that.
+    effect(() => {
+      const [only, more] = this.projects();
+      const path = only && !more && !this.freeFolder() ? only.path : '';
+      untracked(() => {
+        if (!this.projectSaid) this.cwd.set(path);
+      });
+    });
     // Whether ChatGPT is there, on whichever computer it starts.
     effect(() => {
       const chatGpt = this.chatGptService();
@@ -712,7 +773,15 @@ export class NewSessionComponent {
     this.error.set('');
   }
 
+  /** The person says where it works. */
+  protected pickProject(path: string): void {
+    this.projectSaid = true;
+    this.cwd.set(path);
+  }
+
   protected pickWhere(id: string): void {
+    this.whereSaid = true;
+    this.sentThere.set(false);
     this.where.set(id);
   }
 
@@ -767,7 +836,7 @@ export class NewSessionComponent {
 
   protected async start(): Promise<void> {
     const cwd = this.cwd().trim();
-    if (!cwd || this.starting()) return;
+    if (!this.placed() || this.starting()) return;
     const chatGpt = this.chatGpt();
     const opts = this.options();
     if (!chatGpt && opts?.invalid()) {
@@ -827,7 +896,6 @@ export class NewSessionComponent {
         (a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0),
       );
       this.projects.set(sorted);
-      if (!this.cwd() && sorted.length === 1) this.cwd.set(sorted[0].path);
     } catch (e) {
       if (current()) {
         this.error.set(tr('Could not load projects: {error}', { error: errorMessage(e) }));

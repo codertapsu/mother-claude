@@ -11,6 +11,8 @@ const ASK_AGAIN_MS = 20_000;
  * What each of the user's computers has (`GET /api/machines/resources`): read
  * while a screen shows it, again every twenty seconds and when a computer
  * says that something came or went (`{t:'machines', what:'resources'}`).
+ * Where only that matters (whether ChatGPT is there), it is read once and
+ * then when that is said ({@link follow}).
  */
 @Injectable({ providedIn: 'root' })
 export class ResourcesService {
@@ -20,16 +22,29 @@ export class ResourcesService {
   readonly view = signal<AllResources | null>(null);
 
   private watchers = 0;
+  /** Read once; it follows what is said from then on. */
+  private following = false;
   private timer?: ReturnType<typeof setInterval>;
   private loading: Promise<void> | null = null;
 
   constructor() {
     this.realtime.machines$.subscribe((f) => {
-      if (this.watchers && f.what === 'resources') void this.load();
+      if (this.wanted() && (f.what === 'resources' || f.what === 'peers')) void this.load();
     });
     this.realtime.refetch$.subscribe(() => {
-      if (this.watchers) void this.load();
+      if (this.wanted()) void this.load();
     });
+  }
+
+  private wanted(): boolean {
+    return this.following || this.watchers > 0;
+  }
+
+  /** Read it once, and again when a computer says something came or went. */
+  follow(): void {
+    if (this.following) return;
+    this.following = true;
+    if (!this.view()) void this.load();
   }
 
   /** A screen shows it: returns its release. */

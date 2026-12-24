@@ -79,5 +79,11 @@
   "Writing, pictures, a second opinion": "Viết nội dung, hình ảnh, thêm một ý kiến",
   "Your ChatGPT plan: the ChatGPT app uses it too, and pictures use more of it than text.": "Gói ChatGPT của bạn: ứng dụng ChatGPT cũng dùng chung, và hình ảnh tốn nhiều hơn văn bản.",
   "Your code, your tools, Claude Code": "Mã nguồn, công cụ của bạn, Claude Code",
-  "“Full access” can only be chosen on the desktop (or on a device allowed to take dangerous actions).": "Chỉ có thể chọn “Không giới hạn” trên ứng dụng máy tính (hoặc trên thiết bị được phép thực hiện thao tác nguy hiểm)."
+  "“Full access” can only be chosen on the desktop (or on a device allowed to take dangerous actions).": "Chỉ có thể chọn “Không giới hạn” trên ứng dụng máy tính (hoặc trên thiết bị được phép thực hiện thao tác nguy hiểm).",
+  "No project": "Không thuộc dự án nào",
+  "ChatGPT is on {name}: it starts there, on the ChatGPT plan signed in there, and you drive it from here.": "ChatGPT có trên {name}: cuộc trò chuyện bắt đầu ở đó, dùng gói ChatGPT đang đăng nhập ở đó, và bạn điều khiển nó từ đây.",
+  "You use the ChatGPT on {name}: conversations start there, and your Claude sessions here can ask it and have it make pictures.": "Bạn dùng ChatGPT trên {name}: các cuộc trò chuyện bắt đầu ở đó, và các phiên Claude ở đây có thể hỏi nó và nhờ nó tạo hình ảnh.",
+  "Talk to ChatGPT": "Trò chuyện với ChatGPT",
+  "Its ChatGPT plan": "Gói ChatGPT của máy đó",
+  "Conversations about no project work in {folder}.": "Các cuộc trò chuyện không thuộc dự án nào làm việc trong {folder}."
 }

@@ -2581,6 +2581,14 @@ export class ApiService {
     );
   }
 
+  /** Desktop: where conversations without a project work ('': the folder it
+   * has unless another is chosen). */
+  async setChatGptFolder(folder: string): Promise<ChatGptView> {
+    return this.chatGptView(
+      await this.req<unknown>('/chatgpt', { method: 'PUT', body: JSON.stringify({ folder }) }),
+    );
+  }
+
   /** Look for it and read its account now. */
   async refreshChatGpt(): Promise<ChatGptView> {
     return this.chatGptView(await this.post<unknown>('/chatgpt/refresh', {}));

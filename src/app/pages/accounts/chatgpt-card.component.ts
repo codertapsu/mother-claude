@@ -1,31 +1,52 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 import { describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { chatGptPlan } from '../../core/chatgpt';
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
+import { FolderPickerService } from '../../core/folder-picker.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { NowService } from '../../core/now.service';
+import { planFill } from '../../core/resources';
 import { CopyButtonComponent } from '../../shared/copy-button.component';
 import { IconComponent } from '../../shared/icon.component';
 import { PlanMeterComponent } from '../../shared/plan-meter.component';
-import { relativeTime } from '../../shared/util';
+import { relativeTime, shortPath } from '../../shared/util';
 
 /**
  * ChatGPT on Accounts (docs/CHATGPT.md): whether it is on this computer,
  * turning it on, who is signed in with which plan, how much of it is left —
  * and signing in, on the desktop. There is no *Sign out*: it would sign the
- * ChatGPT app out too.
+ * ChatGPT app out too. Where this computer's own is not used, whose is: the
+ * paired computer's that has one, with how full its plan is.
  */
 @Component({
   selector: 'mc-chatgpt-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CopyButtonComponent, IconComponent, PlanMeterComponent, TPipe],
+  imports: [CopyButtonComponent, IconComponent, PlanMeterComponent, RouterLink, TPipe],
   template: `
     @if (shown(); as v) {
       <h2>ChatGPT</h2>
       <section class="card" aria-label="ChatGPT" [attr.data-state]="v.state">
+        @if (there(); as p) {
+          <div class="there">
+            <p>
+              {{
+                'You use the ChatGPT on {name}: conversations start there, and your Claude sessions here can ask it and have it make pictures.'
+                  | t: { name: p.name }
+              }}
+            </p>
+            <p class="muted small">{{ planThere() }}</p>
+            <div class="row">
+              <a class="btn small" routerLink="/new" [queryParams]="{ assistant: 'chatgpt' }">
+                {{ 'Talk to ChatGPT' | t }}
+              </a>
+            </div>
+          </div>
+        }
         @switch (v.state) {
           @case ('missing') {
             <p>
@@ -181,6 +202,23 @@ import { relativeTime } from '../../shared/util';
             <p class="muted small">
               {{ 'The ChatGPT app uses the same plan, and pictures use more of it than text.' | t }}
             </p>
+            @if (v.folder) {
+              <div class="status">
+                <span class="small folder">{{
+                  'Conversations about no project work in {folder}.' | t: { folder: folder() }
+                }}</span>
+                @if (isDesktop() && picker.available()) {
+                  <button
+                    class="btn ghost small"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="changeFolder()"
+                  >
+                    {{ 'Change…' | t }}
+                  </button>
+                }
+              </div>
+            }
             <div class="status">
               <span class="muted small">{{ read() }}</span>
               <button
@@ -255,8 +293,16 @@ import { relativeTime } from '../../shared/util';
         gap: 0.1rem;
         min-width: 0;
       }
-      .email {
+      .email,
+      .folder {
         overflow-wrap: anywhere;
+      }
+      .there {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        padding-bottom: 0.6rem;
+        border-bottom: 1px solid var(--border);
       }
       .meters {
         display: flex;
@@ -275,15 +321,31 @@ export class ChatGptCardComponent {
   private readonly chatgpt = inject(ChatGptService);
   private readonly clock = inject(NowService);
   private readonly auth = inject(AuthService);
+  private readonly places = inject(ChatGptPlacesService);
+  protected readonly picker = inject(FolderPickerService);
   protected readonly isDesktop = this.auth.isDesktop;
   /** The ChatGPT app keeps its Codex to itself there (docs/CHATGPT.md). */
   protected readonly windows = computed(() => this.auth.hostOs() === 'windows');
 
   protected readonly view = this.chatgpt.view;
+  /** The paired computer whose ChatGPT is used from here, while this one's
+   * is not. */
+  protected readonly there = computed(() => {
+    const best = this.places.best();
+    return best?.machine ? best : null;
+  });
+  protected readonly planThere = computed(() => {
+    const p = this.there();
+    if (!p) return '';
+    const plan = p.plan ? tr('ChatGPT {plan}', { plan: p.plan }) : tr('Its ChatGPT plan');
+    return [plan, planFill(p.windows)].filter(Boolean).join(' · ');
+  });
+  protected readonly folder = computed(() => shortPath(this.view()?.folder ?? ''));
   /** Nothing where it never is: a server without a desktop. */
   protected readonly shown = computed(() => {
     const v = this.view();
-    return v?.state === 'missing' && this.auth.hostOs() === 'linux' ? null : v;
+    const never = v?.state === 'missing' && this.auth.hostOs() === 'linux';
+    return never && !this.there() ? null : v;
   });
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -318,7 +380,13 @@ export class ChatGptCardComponent {
   });
 
   constructor() {
-    this.chatgpt.ensureLoaded();
+    this.places.follow();
+  }
+
+  /** Desktop: another folder for conversations about no project. */
+  protected async changeFolder(): Promise<void> {
+    const to = await this.picker.pick(this.view()?.folder);
+    if (to) await this.run(() => this.chatgpt.setFolder(to));
   }
 
   protected turn(on: boolean): Promise<void> {

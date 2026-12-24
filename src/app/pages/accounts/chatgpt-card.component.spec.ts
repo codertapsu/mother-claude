@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 
 import {
   FakeBackend,
@@ -9,8 +10,10 @@ import {
 } from '../../core/mock/fake-server.testing';
 import { chatGptPlan, normalizeChatGpt, safeOpenAiUrl } from '../../core/chatgpt';
 import { ChatGptService } from '../../core/chatgpt.service';
+import { FolderPickerService } from '../../core/folder-picker.service';
 import { hostOsSignal } from '../../core/i18n/i18n';
 import { setActiveMock } from '../../core/mock/mock-api';
+import { PEER_ID, pairedMachines } from '../../core/mock/remote.testing';
 import { ChatGptCardComponent } from './chatgpt-card.component';
 
 const NOW = Date.now();
@@ -43,7 +46,7 @@ describe('ChatGptCardComponent', () => {
 
   beforeEach(() => {
     backend = new FakeBackend();
-    useFakeServer(backend);
+    useFakeServer(backend, [provideRouter([])]);
     hostOsSignal.set('macos');
     view = { ...base, enabled: false, state: 'off' };
     backend.routes.set('/chatgpt', (method, body) => {
@@ -172,6 +175,48 @@ describe('ChatGptCardComponent', () => {
     backend.routes.delete('/chatgpt');
     await render();
     expect(text()).toBe('');
+  });
+
+  it('says whose ChatGPT is used where this computer has none', async () => {
+    view = { ...base, enabled: false, state: 'missing' };
+    pairedMachines();
+    const windows = [
+      { key: 'five_hour', label: '5 hours', pct: 7 },
+      { key: 'seven_day', label: 'Weekly', pct: 5 },
+    ];
+    const chatgpt = { state: 'ready', plan: 'plus', usedUp: false, windows };
+    backend.routes.set('/machines/resources', () => ({
+      status: 200,
+      body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt } }] },
+    }));
+    await render();
+    const there = el().querySelector('.there');
+    expect(there?.textContent).toContain('You use the ChatGPT on DESKTOP-PC');
+    expect(there?.textContent).toContain('ChatGPT Plus · 5 hours 7 %, week 5 %');
+    // How to have one here is still said.
+    expect(text()).toContain('ChatGPT is not on this Mac');
+  });
+
+  it('lets the desktop choose the folder for conversations about no project', async () => {
+    view = { ...READY, folder: '/Users/me/Mother Claude' };
+    asDesktop();
+    const picker = TestBed.inject(FolderPickerService);
+    vi.spyOn(picker, 'available').mockReturnValue(true);
+    vi.spyOn(picker, 'pick').mockResolvedValue('/Users/me/Talks');
+    await render();
+    expect(text()).toContain('Conversations about no project work in');
+    let sent: unknown;
+    backend.routes.set('/chatgpt', (method, body) => {
+      if (method === 'PUT') {
+        sent = body;
+        view = { ...READY, ...(body as object) };
+      }
+      return { status: 200, body: view };
+    });
+    button('Change…')!.click();
+    await settle();
+    expect(sent).toEqual({ folder: '/Users/me/Talks' });
+    expect(el().querySelector('.folder')?.textContent).toContain('Talks');
   });
 });
 

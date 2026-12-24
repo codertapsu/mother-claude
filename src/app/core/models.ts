@@ -1479,6 +1479,7 @@ export interface ImageAttachment {
 }
 
 export interface SpawnBody {
+  /** The project folder; '' only for a ChatGPT conversation about none. */
   cwd: string;
   prompt?: string;
   model?: string;

@@ -38,6 +38,8 @@ export interface ChatGptView {
   usage?: PlanUsage;
   /** The plan makes pictures. */
   images?: boolean;
+  /** Where a conversation without a project works. */
+  folder?: string;
   signIn?: ChatGptSignIn;
   refreshing: boolean;
   /** Why it cannot be used, or what the last check failed with. */
@@ -252,6 +254,7 @@ export function normalizeChatGpt(raw: unknown): ChatGptView | null {
   const place = (['app', 'command', 'setting'] as const).find((p) => p === r['place']);
   const version = str(r['version']);
   const error = str(r['error']);
+  const folder = str(r['folder']);
   return {
     enabled: r['enabled'] === true,
     state,
@@ -269,6 +272,7 @@ export function normalizeChatGpt(raw: unknown): ChatGptView | null {
       : {}),
     ...(usage ? { usage } : {}),
     ...(typeof r['images'] === 'boolean' ? { images: r['images'] } : {}),
+    ...(folder ? { folder } : {}),
     ...(signIn ? { signIn } : {}),
     refreshing: r['refreshing'] === true,
     ...(error ? { error } : {}),

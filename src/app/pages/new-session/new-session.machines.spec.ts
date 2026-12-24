@@ -114,6 +114,82 @@ describe('NewSessionComponent on another computer', () => {
     expect(startButton(el).disabled).toBe(true);
   });
 
+  /** ChatGPT here as `state` says, and ready on DESKTOP-PC. */
+  const chatGptThere = (state: string) => {
+    pairedMachines();
+    const view = (s: string, folder?: string) => () => ({
+      status: 200,
+      body: { enabled: s === 'ready', state: s, minVersion: '0.180.0', refreshing: false, folder },
+    });
+    backend.routes.set('/chatgpt', view(state, '/Users/me/Mother Claude'));
+    backend.routes.set(`${PROXY}/chatgpt`, view('ready', 'C:\\Users\\me\\Mother Claude'));
+    backend.routes.set(`${PROXY}/chatgpt/models`, () => ({ status: 200, body: { models: [] } }));
+    const ready = { state: 'ready', plan: 'plus', usedUp: false };
+    backend.routes.set('/machines/resources', () => ({
+      status: 200,
+      body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt: ready } }] },
+    }));
+    backend.routes.set(`${PROXY}/sessions`, () => ({ status: 201, body: { id: 'gpt-new' } }));
+  };
+  const who = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('.who')];
+  const write = (el: HTMLElement, words: string) => {
+    const box = el.querySelector('textarea')!;
+    box.value = words;
+    box.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  };
+
+  it('starts ChatGPT on the computer that has it, about no project', async () => {
+    chatGptThere('missing');
+    const el = await render();
+    // It can be chosen though this computer has none.
+    expect(who(el).map((w) => text(w.querySelector('.wname')))).toEqual(['Claude', 'ChatGPT']);
+    expect(text(el.querySelector('.where.on:not(.who)'))).toBe('This computer');
+    who(el)[1].click();
+    await settle();
+    await settle();
+    expect(text(el.querySelector('.where.on:not(.who)'))).toBe('DESKTOP-PC');
+    expect(text(el)).toContain('ChatGPT is on DESKTOP-PC: it starts there');
+    expect(text(el.querySelector('.project.on .pname'))).toBe('No project');
+    write(el, 'Write a post');
+    startButton(el).click();
+    await settle();
+    expect(backend.bodyOf(`POST ${PROXY}/sessions`)).toMatchObject({
+      cwd: '',
+      prompt: 'Write a post',
+      assistant: 'chatgpt',
+    });
+    expect(TestBed.inject(Router).url).toBe(`/session/gpt-new/on/${PEER_ID}`);
+  });
+
+  it('starts Claude here again, and leaves a computer the person chose', async () => {
+    chatGptThere('missing');
+    const el = await render();
+    who(el)[1].click();
+    await settle();
+    who(el)[0].click();
+    await settle();
+    expect(text(el.querySelector('.where.on:not(.who)'))).toBe('This computer');
+    expect(el.querySelector('.project.none')).toBeNull();
+    // This computer, said by the person: it stays, and says what it lacks.
+    wheres(el)
+      .find((w) => text(w) === 'This computer')!
+      .click();
+    who(el)[1].click();
+    await settle();
+    expect(text(el.querySelector('.where.on:not(.who)'))).toBe('This computer');
+    expect(el.querySelector('mc-chatgpt-card')).not.toBeNull();
+  });
+
+  it("uses this computer's own ChatGPT first", async () => {
+    chatGptThere('ready');
+    const el = await render();
+    who(el)[1].click();
+    await settle();
+    expect(text(el.querySelector('.where.on:not(.who)'))).toBe('This computer');
+    expect(text(el.querySelector('.project.on .ppath'))).toContain('Mother Claude');
+  });
+
   it('says what the other computer refused', async () => {
     pairedMachines();
     backend.routes.set(`${PROXY}/sessions`, () => ({
