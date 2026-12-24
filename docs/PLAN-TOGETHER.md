@@ -238,6 +238,9 @@ permission or its pairing.
 **M3** (2026-12-24). As written, but for how a role hears of a changed charter (change 2). Tests
 drive a fake Codex through a whole team here and between two computers; the real one is for M6.
 
+**M4** (2026-12-24). As written. Who runs a role that may be either's is settled when its team
+starts, and the start shows it first (change 3).
+
 ## Changes to this plan
 
 1. **One capability, `chatgptShared`**, instead of `chatgptPictures` (M2). It says that a computer
@@ -245,3 +248,7 @@ drive a fake Codex through a whole team here and between two computers; the real
    version, and nothing needs one without the other.
 2. **A changed charter goes to a ChatGPT role as a message** (M3), since Codex keeps the
    instructions a conversation began with (M0, 2). Claude's roles learn of a change that way too.
+3. **"ChatGPT's where a computer has it, Claude's otherwise" is a setting of any role**
+   (`RoleDef.prefers`, M4), not something only the built-in campaign team knows. The writers of
+   *Marketing campaign* use it. Its designer is ChatGPT's: where no computer has one it waits and
+   says why, and the start offers to give it to Claude, which then describes each picture instead.

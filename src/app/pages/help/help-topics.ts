@@ -3880,6 +3880,7 @@ const TOPICS: HelpTopicSource[] = [
           "Under **Acceptance**, each criterion shows the answer its role gave when it finished: **Passed**, **Failed**, **Blocked** or **Not run**, with what showed it. Like its evidence, the answers are the role's claim.",
           '**What it changed, read by Mother Claude** gives the files and lines its work changed, as Mother Claude read them itself when it finished, and names the files its task does not.',
           'Under **Deliverables**, a task lists the files it must leave and, once finished, what Mother Claude found of each: **Delivered**, **Missing**, **Empty**, **Unchanged**, **Not a file** or **Not checked**. Its role cannot finish it as done while one is missing, empty or unchanged. Press **Read** to read one it delivered, here or on your phone: a Markdown document, plain text or an image, with whether it changed since.',
+          "A goal's sheet has all of them in one place, under **Results**. **Copy text** or **Copy picture** puts one on the clipboard, **Save as…** saves it as a file, and on the desktop **Show in Finder** (or File Explorer) selects it in its folder.",
           '**Cancel task** stops it; **Reopen** brings an ended one back.',
           "Under **Messages**, a task's sheet shows what the team wrote about it.",
         ],
@@ -4068,11 +4069,46 @@ const TOPICS: HelpTopicSource[] = [
           'It takes tasks from the same board, hands in results, reviews and writes to the other roles like any role. Its card says **ChatGPT**, and you can open its conversation and write to it.',
           'It changes only its role’s own files, without asking you. Anything else it wants to change is refused, and it is told why. A command that needs more than reading is a card for you.',
           'It builds nothing and commits nothing: the lead commits what it left.',
+          'A template can leave it open: **ChatGPT where a computer has it, else Claude**. **Start a team** shows whom each role goes to, and you can still change it. In **Marketing campaign** the two writers are like that, and the designer is ChatGPT’s.',
           'It runs on the computer that has ChatGPT. When that is another one, it works there on a copy of the project, which must be in git and on both computers, and its work comes back as a branch. That computer needs to give this one **Run** and **Drive**.',
           'When its plan is used up, or ChatGPT is off or signed out, the role waits and its card says so. It goes on by itself once there is room again, and Claude never takes its place.',
           'Its tasks count as on the ChatGPT plan: they have no price in **Activity** or the reports.',
         ],
         links: [{ label: 'See Talk to ChatGPT', path: '/help/chatgpt' }],
+      },
+      {
+        heading: 'Sessions a team may ask',
+        intro:
+          'A session you already have often knows what a team needs: the product, the project, a customer. Name it, and the team’s roles ask it by themselves.',
+        steps: [
+          'In **Start a team**, open **Sessions it may ask**.',
+          'Find the session by its name or project and add it, up to 8, here or on a paired computer.',
+          'Start the team. To change them later, press **Change…** beside **May ask** on the team’s page.',
+        ],
+        points: [
+          'The session stays as it is and goes on working for you. The team only reads what it said and asks it questions: it never gives it a task, stops it or restarts it.',
+          'Naming it is your yes: you are not asked for each question. A message to it, or a question to any other session, is still a card.',
+          'When ChatGPT runs a role, what the session answers can reach it, and so goes to OpenAI. The start says so.',
+          'While you pause what is allowed without asking, its questions are cards too.',
+        ],
+      },
+      {
+        heading: 'Example: a campaign from a session you already have',
+        intro:
+          'One of your sessions works on a product. You want posts about it, with pictures, and you publish them yourself.',
+        steps: [
+          'Press **Start a team** and choose **Marketing campaign**. Make a folder for the campaign with **New project…**.',
+          'Under **Start from an example:**, press **Posts about a product one of your sessions knows**, then say in the brief which product and which channels.',
+          'Under **Sessions it may ask**, add the product’s session.',
+          'Look at **Roles**: Claude leads, researches and checks; ChatGPT writes and draws, on the computer of yours that has it. Press **Start the team**.',
+          'The team asks the session for the facts and writes a plan. Approve it when it asks you.',
+          'Open the goal: the posts and pictures are under **Results**, each checked by the brand reviewer. Copy or save them, and publish them where you like.',
+        ],
+        points: [
+          'The team posts nothing.',
+          'Without ChatGPT on any of your computers, give the designer to Claude as you start: it then describes each picture instead of making it.',
+          'A picture costs about as much of the ChatGPT plan as three to five answers. When the plan is used up, the work waits and goes on by itself.',
+        ],
       },
       {
         heading: 'A role on another computer',

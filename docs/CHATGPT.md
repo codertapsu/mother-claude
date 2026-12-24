@@ -267,7 +267,11 @@ a card, and a team's guard answers for a role.
 
 **In a team** ([TEAMS.md](TEAMS.md#who-runs-a-role)) ChatGPT can run any role but
 the lead: its conversation changes only its role's own files, and has a worker's
-tools on the team's board.
+tools on the team's board. A template may leave a role to ChatGPT where a computer
+has it and to Claude otherwise. A team may also ask sessions the user already has,
+without a card for each question ([Sessions a team may
+ask](TEAMS.md#sessions-a-team-may-ask)): the start says when their answers reach
+ChatGPT.
 
 **The browser** ([BROWSER.md](BROWSER.md)) is one for both: the same site modes,
 approvals and Stop, a tab group of the conversation's own (*ChatGPT · its name*),

@@ -397,7 +397,9 @@ only once that check found it: the object it recorded, else the file as it
 is now (`changedSince` by its SHA-256; read on its computer for a role in
 place, `…/deliverable`) — UTF-8 text or a PNG, JPEG, GIF or WebP told by
 its first bytes, never a web page, a secret's name (`upload::secret_file`)
-or a file in a config directory or our data folder.
+or a file in a config directory or our data folder. The desktop alone has one
+shown in the file manager, whatever it is (`deliverables::place_of`,
+`…/deliverables/{n}/reveal`), and nothing opens it.
 **Review stages** (`Template.review`) are the
 board's, never a prompt's (one with `paths` takes only a task whose change
 touches them, or one Mother Claude could not read: `ReviewRule::stages_with`;
@@ -523,7 +525,17 @@ text. **The leads of one application write to each other the same way**
 (`delegation::between`, `to: "<team>/lead"`), and nobody else across teams:
 the message waits in the thread of the team it is for, under that team's
 rules with the right of the writer's team's starter, and stays in the
-writer's thread too. A role may name another computer (`machine`: a
+writer's thread too. **A team may ask sessions the user already has**
+(`orchestration::sources`, `Team.sources`, eight at most; named at the start
+or with `PUT /api/teams/{id}/sources`, `ManageData`): naming one is the
+consent for its roles to read it and ask it (`approve::team_may_ask`:
+`session_read` and `session_ask` alone, no card, also between Claude and
+ChatGPT, which the start says) — not while permissions are paused, and one
+without permission prompts only when whoever named it has the dangerous
+right (`Source.ungated`). It is never started, stopped, paused or given a
+task by the team, and is never a member. A role on another computer hears
+of those on its lead's computer and on its own, never a third's
+(`sources::for_computer`). A role may name another computer (`machine`: a
 paired computer's name or id, `os:windows|macos|linux`; never the lead):
 the launcher starts it there through the peer link
 (`machines::work::roles::lead`), that computer admits it with its own
@@ -881,8 +893,9 @@ their proxy, `view`), each changed on the computer that keeps it.
 - **All data for both desktop and mobile flows through the axum server, never
   Tauri `invoke`.** Tauri `invoke` is allowed only for desktop-only OS concerns
   (e.g. opening System Settings for Full Disk Access, the folder picker, the
-  Save dialog: `save_file` writes only where the person chose, never into a
-  config directory or our data folder, `user_file`). Dashboard data: HTTP/WS.
+  Save dialog: `save_file` writes text or a picture only where the person
+  chose, never into a config directory or our data folder, `user_file`).
+  Dashboard data: HTTP/WS.
 - **Who is asking is decided once per request.** Every listener's router is
   built with its `Ingress` (`server::context`); a middleware builds a
   `ClientContext {ingress, effective_ingress, peer, client_ip, local,
@@ -1279,7 +1292,10 @@ Invariants:
   and never assumed: an older one would start Claude Code), where the role then
   stays (`RoleSlot.remote`). It waits for ChatGPT's plan and never becomes
   Claude's; Claude's plan, memory and dollar budgets say nothing about it, and
-  its work has no price (`TaskOutcome.assistant`).
+  its work has no price (`TaskOutcome.assistant`). A template may leave a role to
+  ChatGPT where a computer has it, else Claude (`RoleDef.prefers`): settled once,
+  as its team starts or it joins one (`RoleDef::settle`), after the start sheet
+  showed whom it goes to; a running team's role never has it.
 - **`image_save`** puts a picture its conversation made into its folder, a change
   of a file as any other; Claude's sessions are not offered it.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;

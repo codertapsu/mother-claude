@@ -421,7 +421,10 @@ How a call goes:
   "Sessions working together") — unless a permission covers it already
   (`RuleKind::Sessions`, "talking to other sessions": from this session,
   its project, or any session on this computer, or between this session
-  and the target, both ways; the answer then names it in `approvedBy`). A
+  and the target, both ways; the answer then names it in `approvedBy`), or
+  the caller is a role of a team started with that session among the ones it
+  may ask (reading and asking only: [Sessions a team may
+  ask](TEAMS.md#sessions-a-team-may-ask)). A
   target in `bypassPermissions` or `dontAsk` makes the card dangerous:
   allowed only by someone with the dangerous right, and covered only by a
   permission that says it covers such sessions (`ungated`, saved with that

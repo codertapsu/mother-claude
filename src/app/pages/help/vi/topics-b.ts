@@ -966,6 +966,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Ở **Tiêu chí nghiệm thu**, mỗi tiêu chí hiện câu trả lời mà vai trò đưa ra khi làm xong: **Đạt**, **Thất bại**, **Bị chặn** hoặc **Chưa chạy**, kèm điều đã cho thấy nó. Cũng như bằng chứng, các câu trả lời là lời khẳng định của vai trò.',
           '**Những gì nó đã thay đổi, do Mother Claude đọc** cho biết các tệp và số dòng mà kết quả của nó đã thay đổi, theo những gì Mother Claude tự đọc khi nó làm xong, và nêu tên các tệp mà tác vụ không nhắc tới.',
           'Ở **Sản phẩm bàn giao**, tác vụ liệt kê các tệp nó phải để lại và, khi đã xong, những gì Mother Claude tìm thấy ở mỗi tệp: **Đã bàn giao**, **Thiếu**, **Trống**, **Không đổi**, **Không phải tệp** hoặc **Chưa kiểm tra**. Vai trò không thể báo tác vụ là xong khi còn một tệp bị thiếu, trống hoặc không đổi. Nhấn **Đọc** để đọc một tệp đã được bàn giao, ở đây hoặc trên điện thoại: một tài liệu Markdown, văn bản thường hoặc một hình ảnh, kèm việc nó có thay đổi từ đó hay không.',
+          'Trang của một mục tiêu gom tất cả vào một chỗ, ở **Kết quả**. **Sao chép văn bản** hoặc **Sao chép ảnh** đưa kết quả vào bộ nhớ tạm, **Lưu thành…** lưu nó thành tệp, và trên máy tính, **Hiện trong Finder** (hoặc File Explorer) chọn tệp đó trong thư mục của nó.',
           '**Hủy tác vụ** để dừng nó; **Mở lại** đưa tác vụ đã kết thúc trở lại.',
           'Ở **Tin nhắn**, trang của tác vụ hiện những gì nhóm đã viết về nó.',
         ],
@@ -1154,11 +1155,46 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Vai trò này nhận tác vụ từ cùng một bảng, nộp kết quả, đánh giá và viết cho các vai trò khác như mọi vai trò. Ô của nó ghi **ChatGPT**, và bạn có thể mở cuộc trò chuyện của nó để viết cho nó.',
           'Nó chỉ sửa các tệp của chính vai trò đó, không hỏi bạn. Mọi thay đổi khác bị từ chối và nó được cho biết lý do. Một lệnh cần nhiều hơn quyền đọc sẽ là một thẻ chờ bạn duyệt.',
           'Nó không build và không commit gì: trưởng nhóm commit những gì nó để lại.',
+          'Một mẫu có thể để ngỏ lựa chọn này: **ChatGPT nếu có máy cài sẵn, nếu không thì Claude**. **Bắt đầu một nhóm** cho thấy mỗi vai trò được giao cho ai, và bạn vẫn đổi được. Trong **Marketing campaign**, hai vai trò viết để ngỏ như vậy, còn vai trò thiết kế là của ChatGPT.',
           'Nó chạy trên máy có ChatGPT. Nếu đó là máy khác, nó làm việc ở đó trên một bản sao của dự án (dự án phải nằm trong git và có trên cả hai máy), và kết quả trở về dưới dạng một nhánh. Máy đó cần cấp cho máy này quyền **Chạy** và **Điều khiển**.',
           'Khi gói đã dùng hết, hoặc ChatGPT bị tắt hay chưa đăng nhập, vai trò sẽ chờ và ô của nó cho biết lý do. Nó tự làm tiếp khi có thể, và Claude không bao giờ làm thay.',
           'Các tác vụ của nó được tính vào gói ChatGPT: không có giá trong **Hoạt động** hay trong các báo cáo.',
         ],
         links: [{ label: 'Xem Trò chuyện với ChatGPT', path: '/help/chatgpt' }],
+      },
+      {
+        heading: 'Các phiên nhóm được hỏi',
+        intro:
+          'Một phiên bạn đang có thường biết điều nhóm cần: sản phẩm, dự án, khách hàng. Hãy nêu phiên đó, và các vai trò của nhóm sẽ tự hỏi nó.',
+        steps: [
+          'Trong **Bắt đầu một nhóm**, mở **Các phiên nhóm được hỏi**.',
+          'Tìm phiên theo tên hoặc dự án rồi thêm vào, tối đa 8 phiên, trên máy này hoặc một máy đã ghép đôi.',
+          'Bắt đầu nhóm. Để thay đổi về sau, nhấn **Đổi…** cạnh **Được hỏi** trên trang của nhóm.',
+        ],
+        points: [
+          'Phiên đó giữ nguyên và tiếp tục làm việc cho bạn. Nhóm chỉ đọc những gì phiên đã viết và đặt câu hỏi: không giao tác vụ, không dừng và không khởi động lại nó.',
+          'Nêu tên phiên là bạn đã đồng ý: bạn không bị hỏi cho từng câu hỏi. Một tin nhắn gửi đến phiên đó, hoặc một câu hỏi cho phiên khác, vẫn là một thẻ chờ bạn.',
+          'Khi ChatGPT chạy một vai trò, câu trả lời của phiên có thể đến ChatGPT, tức là được gửi đến OpenAI. Trang bắt đầu nhóm nói rõ điều này.',
+          'Khi bạn tạm dừng những gì được phép mà không hỏi, các câu hỏi của nhóm cũng là thẻ.',
+        ],
+      },
+      {
+        heading: 'Ví dụ: một chiến dịch từ phiên bạn đang có',
+        intro:
+          'Một phiên của bạn đang làm một sản phẩm. Bạn muốn có các bài đăng về sản phẩm đó, kèm ảnh, và tự mình đăng.',
+        steps: [
+          'Nhấn **Bắt đầu một nhóm** và chọn **Marketing campaign**. Tạo thư mục cho chiến dịch bằng **Dự án mới…**.',
+          'Ở **Bắt đầu từ một ví dụ:**, nhấn **Posts about a product one of your sessions knows**, rồi ghi trong bản yêu cầu sản phẩm nào và các kênh nào.',
+          'Ở **Các phiên nhóm được hỏi**, thêm phiên của sản phẩm.',
+          'Xem **Vai trò**: Claude dẫn dắt, nghiên cứu và kiểm tra; ChatGPT viết và vẽ, trên máy của bạn có ChatGPT. Nhấn **Bắt đầu nhóm**.',
+          'Nhóm hỏi phiên đó để lấy thông tin rồi viết kế hoạch. Hãy phê duyệt khi nhóm hỏi bạn.',
+          'Mở mục tiêu: các bài đăng và ảnh nằm ở **Kết quả**, đều đã được người duyệt thương hiệu kiểm tra. Sao chép hoặc lưu lại, rồi đăng ở nơi bạn muốn.',
+        ],
+        points: [
+          'Nhóm không đăng gì cả.',
+          'Nếu không máy nào của bạn có ChatGPT, hãy giao vai trò thiết kế cho Claude khi bắt đầu: khi đó nó mô tả từng ảnh thay vì vẽ.',
+          'Một ảnh dùng gói ChatGPT bằng khoảng ba đến năm câu trả lời. Khi gói đã dùng hết, công việc sẽ chờ rồi tự tiếp tục.',
+        ],
       },
       {
         heading: 'Một vai trò trên máy tính khác',

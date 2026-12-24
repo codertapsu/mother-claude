@@ -505,6 +505,11 @@ This is what a team adds.
   judged again when it is delivered. A verdict that names the commit it was
   given on, and an approval that names the plan that was read — as the app's
   do — are refused once that has changed.
+- **Sessions a team may ask.** You name them as you start it: its roles then
+  read them and ask them without a card, also between Claude and ChatGPT, which
+  the start says. Nothing else about them is allowed by that, and one that runs
+  without permission prompts is asked so only when whoever named it has the
+  dangerous right.
 - **A team that works for another.** The lead of the leading team approves
   its plans, answers its questions and judges its work, and changes nothing
   else of it. You start each team, and say which one it works for and what it

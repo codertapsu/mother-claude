@@ -202,12 +202,14 @@ four headings Teams › Templates and *Start a team* list them by
 * **Writing & content**: **Content production** (planner, scriptwriter,
   designer, producer, QA, publisher), **Documentation** (editor,
   read-only librarian, writer in a worktree), **Marketing campaign**
-  (campaign lead, researcher, copywriter, social, read-only brand
-  reviewer), **Long-form writing** (editor, researcher, writer, read-only
-  copy editor), **Translation & localization** (lead who keeps the
-  glossary, translator, read-only language reviewer) and **Course &
-  training material** (instructional designer, lesson writer, exercise
-  author, read-only subject reviewer).
+  (campaign lead, researcher, copywriter, social media writer, designer,
+  read-only brand reviewer: the two writers are ChatGPT's where a computer
+  has it, the designer is ChatGPT's — *Who runs a role*), **Long-form
+  writing** (editor, researcher, writer, read-only copy editor),
+  **Translation & localization** (lead who keeps the glossary, translator,
+  read-only language reviewer) and **Course & training material**
+  (instructional designer, lesson writer, exercise author, read-only
+  subject reviewer).
 * **Research & data**: **Research & analysis** (lead, researcher,
   synthesiser, fact-checker) and **Data analysis & report** (lead, data
   engineer, analyst, report writer, and a checker that reruns the
@@ -415,8 +417,9 @@ each with what a save would say of it now.
 From the Teams page: a project, a template, where each of the template's
 other folders is (*Several folders*), an account (the project's by
 default), an optional **brief** (the board's first goal, which the lead's
-first message carries: *Goals*; without one it starts quietly) and per-role
-overrides (model, effort, permission mode,
+first message carries: *Goals*; without one it starts quietly), the
+sessions of yours it may ask (*Sessions a team may ask*) and per-role
+overrides (who runs it: *Who runs a role*; model, effort, permission mode,
 autostart, with a computer paired the **computer** a role runs on — the
 template's, this one, a paired computer, or any of an OS — and, under
 *Advanced*, the **account** it runs under: *An account per role*).
@@ -551,6 +554,19 @@ ChatGPT does (`RoleDef.assistant: "chatgpt"`; a start's `overrides.<role>.
 assistant`: `chatgpt` or `claude`). It suits a role that writes, draws or gives
 a second look. How ChatGPT runs beside Claude: [CHATGPT.md](CHATGPT.md).
 
+**ChatGPT where there is one.** A template may leave it open
+(`RoleDef.prefers: "chatgpt"`, with no `assistant`; in the editor *ChatGPT where
+a computer has it, else Claude*): the role is ChatGPT's when this computer or a
+paired one that runs roles for it has a ChatGPT that is ready as the team starts
+(also when its plan is used up for now: the role then waits for it), else
+Claude's with the model, effort and permission mode the template gives it
+(`RoleDef::settle`, `elsewhere::for_roles`). It is settled once: the team's own
+copy says who runs each role, and it changes only as any role does (*Changing a
+running team*, where a role that joins is settled the same way). The start sheet
+shows whom each role goes to before the team starts and sends that; a start that
+names nobody (`overrides.<role>.assistant`) leaves it to the server. Never the
+lead, and never in a role its lead asks for.
+
 **What it is.** A conversation of the user's own ChatGPT in the role's folder,
 named like the role's session. Everything a role does is the same: tasks from the
 board, results, reviews, the thread, a stop and a start in the same
@@ -610,6 +626,52 @@ write to it, the project's files. The start sheet says so and names whose plan i
 uses; starting the team is the consent, so nothing inside the team asks again.
 Its conversation's access is the team's while it is a role: `POST
 /api/sessions/{id}/access` answers `409 role_session`.
+
+## Sessions a team may ask
+
+A session you already have often knows what a team needs: the product, the
+project, a customer. Name it when you start the team (*Sessions it may ask* on
+the start sheet, `sources: [{session, machine?}]` on `POST /api/teams`; at most
+8, here or on a paired computer), and its roles ask it by themselves
+(`orchestration::sources`).
+
+* **Asked, never a member.** A role reads what it said (`session_read`) and asks
+  it (`session_ask`). The team never starts, stops, pauses or gives it a task,
+  and it goes on working for you as before. A question to one that ended
+  continues it, as your own message does.
+* **Naming it is the consent.** No card for each question or reading, also where
+  the words go between Claude and ChatGPT: the start sheet says that what it
+  answers reaches ChatGPT when a role is ChatGPT's. Everything else stays a card
+  — a message to it, any other session, a start — and so do its questions while
+  you pause what is allowed without asking. One that runs without permission
+  prompts is asked without a card only when whoever named it has the dangerous
+  right (`Source.ungated`); on another computer that computer's permissions hold
+  as ever.
+* **What a role is told.** Its charter names each: its name, project and
+  computer, and that it works for you, not for the team: ask it for facts, give
+  it no task.
+* **A role on another computer** hears of the sessions on its lead's computer and
+  on its own; a third computer's it asks for with a card.
+* **Changing them** (*May ask* on the team's page, `PUT /api/teams/{id}/sources`)
+  holds at once, and the roles that run are told. Taking one out turns its
+  questions into cards again.
+
+**A campaign from a session you already have.** Say one of your sessions works on
+a product, and you want posts about it with pictures, to publish yourself:
+
+1. *Teams* › *Start a team* › *Marketing campaign*. The project is a folder for
+   the campaign (*New project…* makes one).
+2. *Sessions it may ask*: add the product's session. It stays as it is.
+3. *Roles* shows who runs each: Claude leads, researches and checks; ChatGPT
+   writes and draws, on the computer of yours that has it.
+4. The brief: *Start from an example* › *Posts about a product one of your
+   sessions knows*, then say which product and which channels.
+5. The researcher asks the session what the product does today and what must not
+   be promised, and keeps the answer in `research/`. The lead writes the plan,
+   and you approve it.
+6. The posts and pictures come in under the goal's *Results*, checked by the
+   brand reviewer: *Copy text*, *Copy picture* or *Save as…*, and publish them
+   where you like. The team posts nothing.
 
 ## A team on a new project
 
@@ -1931,6 +1993,23 @@ playbook says when. The packet lists them and says how they are checked.
   checked*, each saying why) and, for one delivered, *Read*: Markdown
   rendered as on a session's page, plain text, or the image, with where
   it was read from and whether it changed since.
+* **Taking one with you.** What *Read* shows is copied as it was written
+  (*Copy text*) or as a picture (*Copy picture*, always PNG, to paste into
+  another app or a page), or saved (*Save as…*: the system's dialog on the
+  desktop, a download elsewhere). The desktop also shows it in Finder or
+  File Explorer, a file Mother Claude does not show too (`POST
+  …/deliverables/{k}/reveal`): where its role's folder has it now, in the
+  role's worktree while that work waits to be merged. Mother Claude opens
+  none.
+
+### A goal's results
+
+A goal's sheet lists every file its tasks delivered in one place
+(*Results*), each with its role and task, read and taken as above: a
+campaign's posts and pictures, a report's chapters. Only what Mother
+Claude's check found is there, of a file delivered again the newest, and
+one whose task is not done yet says *not accepted yet*. The first six are
+open. It is read from the board at each look and kept nowhere.
 
 ### Review stages
 
@@ -3623,6 +3702,8 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
+| `…/tasks/{n}/deliverables/{k}/reveal` (`POST`) | the desktop only: that file selected in the file manager (`409 not_delivered` when no folder here has it) |
+| `…/sources` (`PUT {sources: [{session, machine?}]}`) | `ManageData`: the sessions the team may ask, all of them (*Sessions a team may ask*); `422 too_many_sessions`, `session_is_role`, `not_supported`, `unknown_session` |
 | `…/tasks/{n}/gate` (`GET ?check=`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log, or a check's on another computer (`404 gate_not_run`), and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/goals/{n}/gate` (`GET ?check=`, `DELETE`) | any authenticated caller reads and cancels the checks on a goal's whole change, as a task's (`404 gate_not_run`, `409 gate_not_running`) |
 | `…/tasks/{n}/gate/skip`, `…/goals/{n}/gate/skip` (`POST {machine}`) | any authenticated caller, as cancelling: the checks go on without a computer that keeps them waiting, no pass and said for good (`409 gate_not_waiting`); no session can |
