@@ -1521,6 +1521,19 @@ developed on `main`, as the rest of the app is. Invariants:
   (`MachinesState::pairing_admits`). A hello carries the ids (never keys)
   of the sender's paired computers to one it lets see its sessions
   (`paired_with`), for *Also pair C with B?*.
+- **What a computer has** (`machines::resources`, docs/MACHINES.md "What
+  each computer has"): its memory, processors and disk and how much is free
+  now (the scheduler's own sample, `HostSample`), the programs of a fixed
+  list on the `PATH` a run has (`resources::programs`, asked their version
+  once an hour, only while paired or looked at), ChatGPT's standing and how
+  full each Claude plan is, as known already. **Names, versions and numbers
+  only** — never a path, a file, the environment, an email or an account's
+  id. `GET /peer/resources` answers a paired computer with `view` while
+  Machines is on (the capability `resources`); what others said is kept in
+  memory only (`resources::peers`), never in `machines.json`, and forgotten
+  with the grant or the pairing. `machine_list` gives it to sessions
+  (`has`). Programs are looked for only once `lib.rs` called
+  `resources.enable_for_real()`: tests name them (`use_programs`).
 - **Revoke everywhere only removes trust** (`machines::revocation`):
   revoked here, then every paired computer is asked (`/peer/revoke`, any
   paired computer); kept in `machines.json` (`revocations`) until each took

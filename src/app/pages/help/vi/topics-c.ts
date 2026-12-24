@@ -188,7 +188,7 @@ const TOPICS: HelpTopicSource[] = [
         terms: [
           {
             term: 'Tổng quan',
-            text: '**Máy Mac này** (hoặc **Máy PC này**), rồi một thẻ cho mỗi máy đã ghép nối: cách nó đang kết nối, các phiên bản của nó, các phiên của nó (**Mở các phiên của máy này**), các mục kiểm tra không đạt kèm cách sửa, quyền của mỗi máy trên máy kia (**Thay đổi**), **Đổi tên**, **Thu hồi** và **Thu hồi ở mọi nơi**. Sau đó là **Ghép nối các máy tính của bạn với nhau** và **Bản sao**.',
+            text: '**Máy Mac này** (hoặc **Máy PC này**), rồi một thẻ cho mỗi máy đã ghép nối: cách nó đang kết nối, các phiên bản của nó, bộ nhớ và ổ đĩa còn trống bao nhiêu và máy bận đến đâu, các phiên của nó (**Mở các phiên của máy này**), các mục kiểm tra không đạt kèm cách sửa, quyền của mỗi máy trên máy kia (**Thay đổi**), **Đổi tên**, **Thu hồi** và **Thu hồi ở mọi nơi**. Sau đó là **Ghép nối các máy tính của bạn với nhau** và **Bản sao**.',
           },
           {
             term: 'Đồng bộ mã nguồn',
@@ -205,6 +205,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           '**Máy Mac này** (hoặc **Máy PC này**) hiện các phiên bản của máy, **Công cụ cho Claude Code** có đang bật không, các mục kiểm tra không đạt kèm cách sửa, và lần kiểm tra gần nhất: **Kiểm tra lại** chạy chúng ngay. Trên máy Mac, thẻ này còn hiện nhanh các quyền macOS: **Quyền** mở danh sách các quyền.',
+          '**Máy này có gì** trên mỗi thẻ mở phần còn lại: các phiên của máy và còn chỗ cho bao nhiêu phiên nữa của một nhóm, ChatGPT ở đó đã sẵn sàng chưa, mỗi gói Claude đã dùng bao nhiêu, và các chương trình trên máy cùng phiên bản (Docker, Node.js, Xcode và nhiều nữa). Một phiên cũng đọc được những điều này, nên bạn có thể hỏi: *máy nào của tôi có Docker và còn chỗ cho lần build này?* Chỉ tên, phiên bản và con số được gửi đi, và chỉ đến những máy mà bạn cho phép xem máy này.',
           '**Dịch vụ nền của Claude Code** cho biết dịch vụ có đang chạy không và có bao nhiêu công việc nền. **Chi tiết** hiện dịch vụ đó, cùng các máy chủ MCP đã cấu hình cho Claude Code và các công việc nền.',
           'Những gì các máy tính khác yêu cầu máy này, một máy tính mà một trong số chúng giới thiệu và một cài đặt mà một máy đề xuất đều chờ trong **Hộp thư**.',
           'Trên điện thoại, **Máy tính** nằm trong **Thêm**: việc ghép nối, thiết lập, quyền và tùy chọn được thay đổi trong ứng dụng máy tính.',

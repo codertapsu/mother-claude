@@ -246,6 +246,47 @@ paired phone changes it (`GET`/`PUT /api/machines/{id}/sessions/sync`,
 `POST /api/machines/{id}/sessions/sync/{session} {synced}`), audited as
 `machine.sessions.shown` with ids only.
 
+## What each computer has
+
+**Computers** says on each computer's card how much room it has now — *41
+GB of 64 GB memory free · 24 processors, 4 % busy · 812 GB disk free* — and
+behind **What it has**:
+
+- **Sessions**: how many are open and how many of them work, and how many
+  more of a team fit there.
+- **ChatGPT**: whether it is there and ready, the plan, and how full its
+  limits are ([CHATGPT.md](CHATGPT.md)).
+- **Claude**: each account by its name, and how full its plan is.
+- **Programs**: which of the ones Mother Claude knows are on it, with their
+  versions — Git, Docker, Node.js, pnpm, Yarn, Bun, Deno, Python, uv, Rust,
+  Go, Java, .NET, Ruby, PHP, Flutter, Android platform tools, Xcode, CMake,
+  FFmpeg, GitHub CLI, kubectl, Terraform and PowerShell 7. Docker also says
+  when its engine is off: a run that needs it would fail.
+
+A session reads the same with `machine_list`, this computer included, so it
+can choose the computer that has what the work needs and room for it.
+
+What travels is names, versions and numbers: never a path, a file, the
+environment, an email or an account's id. A computer says it only to the
+ones it gave the **See** permission, and while Computers is on there. The
+load is what the scheduler measures anyway, every five seconds. The programs
+are looked for on the `PATH` a run has there, asked for their version once
+an hour, and only once another computer is paired or somebody looks: a
+version is printed, nothing is installed, updated or downloaded. ChatGPT and
+the plans are what is known already; asking starts nothing, but for
+ChatGPT's account when it was not read for half an hour.
+
+What another computer said is kept in memory only, asked again every twenty
+seconds while a page shows it and every five minutes otherwise. Of a
+computer that is off the card shows what it said last, *as of* when. One
+with an older Mother Claude says nothing until it updates.
+
+| Route | Who | Answers |
+|---|---|---|
+| `GET /api/host/resources` | any signed-in caller | this computer |
+| `GET /api/machines/resources` | the same | `{here, machines: [{machine, name, os, online, has?, heardAt?, silent?}]}`; `silent` says why nothing new is heard: `offHere`, `offThere`, `offline`, `update`, `notAllowed`, `unheard` |
+| `GET /peer/resources` | a paired computer with *See* | this computer (the capability `resources`) |
+
 ## Moving a session to another computer
 
 A session can go on on another of your computers: the same conversation,
@@ -655,7 +696,7 @@ Every session sees five tools, as `mcp__plugin_mother-claude_mc__machine_…`
 
 | Tool | Does |
 |---|---|
-| `machine_list` | your other computers: system, shell, online, and whether this computer may run commands there (if not, why) |
+| `machine_list` | your other computers: system, shell, online, whether this computer may run commands there (if not, why), and [what each one has](#what-each-computer-has) |
 | `machine_run` | runs one command line on one of them, at the session's code, and waits up to 10 minutes for it |
 | `machine_wait` | waits again for a run that is still running |
 | `machine_output` | reads a run's whole output, page by page — or brings a file it made into the project |

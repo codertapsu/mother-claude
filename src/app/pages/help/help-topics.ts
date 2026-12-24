@@ -1905,7 +1905,7 @@ const TOPICS: HelpTopicSource[] = [
         terms: [
           {
             term: 'Overview',
-            text: '**This Mac** (or **This PC**), then a card for each paired computer: how it is connected, its versions, its sessions (**Open its sessions**), its checks that fail with their fix, what each may do on the other (**Change**), **Rename**, **Revoke** and **Revoke everywhere**. Then **Pair your computers with each other** and **Copies**.',
+            text: '**This Mac** (or **This PC**), then a card for each paired computer: how it is connected, its versions, how much memory and disk is free and how busy it is, its sessions (**Open its sessions**), its checks that fail with their fix, what each may do on the other (**Change**), **Rename**, **Revoke** and **Revoke everywhere**. Then **Pair your computers with each other** and **Copies**.',
           },
           {
             term: 'Code sync',
@@ -1922,6 +1922,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           '**This Mac** (or **This PC**) shows its versions, whether **Claude Code tools** are on, its checks that fail with their fix, and when they last ran: **Check again** runs them now. On a Mac it also shows the macOS permissions at a glance: **Permissions** opens their list.',
+          '**What it has** on each card opens the rest: its sessions and how many more of a team fit, whether ChatGPT is ready there, how full each Claude plan is, and the programs on it with their versions (Docker, Node.js, Xcode and more). A session reads the same, so you can ask: *which of my computers has Docker and room for this build?* Only names, versions and numbers travel, and only to the computers you let see this one.',
           '**Claude Code’s background service** says whether it runs and how many background jobs it has. **Details** shows it, with the MCP servers configured for Claude Code and the background jobs.',
           'What your other computers ask of this one, a computer one of them introduces and a setting one suggests wait in the **Inbox**.',
           'On a phone, **Computers** is under **More**: pairing, the setup, permissions and options are changed in the desktop app.',
