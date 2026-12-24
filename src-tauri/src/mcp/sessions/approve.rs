@@ -334,18 +334,27 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
         Action::Start => "starting that session",
         Action::Picture => "this picture",
     };
-    let (guard, rx) = pending::raise(state, item(&c)).await;
+    Ok(Allowed {
+        by: ask(state, item(&c), what).await?,
+        rule: None,
+        dangerous,
+    })
+}
+
+/// Raise a card and wait for a person: who allowed it. `what` it is about,
+/// for a refusal.
+pub(crate) async fn ask(
+    state: &AppState,
+    card: PendingItem,
+    what: &str,
+) -> Result<Option<String>, ToolError> {
+    let (guard, rx) = pending::raise(state, card).await;
     let id = guard.id().to_string();
     match pending::wait_end(rx, APPROVAL_TIMEOUT).await {
-        WaitEnd::Decided(d) if d.is_allow() => Ok(Allowed {
-            by: state
-                .pending
-                .resolution(&id)
-                .and_then(|r| r.by)
-                .and_then(|b| b.name),
-            rule: None,
-            dangerous,
-        }),
+        WaitEnd::Decided(d) if d.is_allow() => {
+            let answer = state.pending.resolution(&id);
+            Ok(answer.and_then(|r| r.by).and_then(|b| b.name))
+        }
         WaitEnd::Decided(d) => {
             let note = d
                 .message

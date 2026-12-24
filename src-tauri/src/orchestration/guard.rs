@@ -1338,6 +1338,38 @@ pub fn chatgpt_asks(
     }
 }
 
+/// Where session `session` saves something nobody named a place for, in its
+/// folder `cwd`: the `usual` place, else the first of its role's own that it
+/// may write in.
+pub fn place_for(state: &AppState, session: &str, cwd: &str, usual: &str) -> String {
+    let Some((rule, _)) = rule_of(state, session) else {
+        return usual.to_string();
+    };
+    let its = |folder: &&str| {
+        let file = Path::new(cwd).join(folder).join("x");
+        let input = json!({ "file_path": file.to_string_lossy() });
+        check(&rule, "Write", &input, Some(cwd), None).is_none()
+    };
+    let own = rule
+        .globs
+        .iter()
+        .chain(&rule.owns)
+        .filter_map(|g| folder_named(g));
+    let mut places = std::iter::once(usual).chain(own);
+    places.find(its).unwrap_or(usual).to_string()
+}
+
+/// The folder a glob is about, up to its first wildcard: `copy/**` and
+/// `copy/` say `copy`; one that names a file, or any at all, says none.
+fn folder_named(glob: &str) -> Option<&str> {
+    let glob = glob.trim().trim_start_matches("./").trim_start_matches('/');
+    let end = match glob.find(['*', '?', '[']) {
+        Some(at) => glob[..at].rfind('/')?,
+        None => glob.strip_suffix('/')?.len(),
+    };
+    Some(&glob[..end]).filter(|f| !f.is_empty())
+}
+
 /// Whether `path` (a relative one starts in `folder`) is in `folder`: by
 /// where their links lead on this computer, else as the two are written.
 fn is_inside(folder: &str, path: &str) -> bool {
@@ -1610,6 +1642,21 @@ mod tests {
             "{}",
             no.reason
         );
+    }
+
+    #[test]
+    fn a_glob_names_the_folder_it_is_about() {
+        for (glob, folder) in [
+            ("copy/**", Some("copy")),
+            ("./campaign/pictures/", Some("campaign/pictures")),
+            ("/src/app/**/*.png", Some("src/app")),
+            ("src/lib?/x", Some("src")),
+            ("*.md", None),
+            ("**", None),
+            ("docs/plan.md", None),
+        ] {
+            assert_eq!(folder_named(glob), folder, "{glob}");
+        }
     }
 
     #[test]

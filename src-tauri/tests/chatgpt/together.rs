@@ -811,3 +811,93 @@ async fn a_claude_session_gets_a_picture_into_its_folder() {
     let out = draw(json!({ "prompt": "x" })).await.unwrap();
     assert!(refused(&out).contains("(chatgpt_off)"), "{out}");
 }
+
+#[tokio::test]
+async fn a_picture_it_made_becomes_a_file_where_it_may_write() {
+    let t = Test::on(json!({})).await;
+    let cwd = folder();
+    let start = json!({ "assistant": "chatgpt", "cwd": cwd, "access": "folder", "prompt": "hi" });
+    let (code, v) = t.api(Method::POST, "/sessions", start).await;
+    assert_eq!(code, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    t.done(&id).await;
+    let offered = t.calls_tool(&id, "list").await;
+    let names = offered["text"].as_str().unwrap();
+    assert!(names.contains("image_save"), "{names}");
+    assert!(
+        !mcp::Caller::default().may_use("image_save"),
+        "Claude has none"
+    );
+
+    // None yet; then the one it just made, in the same turn, under a name
+    // from its words, into the usual folder. It may write there: no card.
+    let none = t.calls_tool(&id, "image_save {}").await;
+    assert!(
+        none["text"].as_str().unwrap().contains("(no_picture)"),
+        "{none}"
+    );
+    t.send(&id, "[picture A red kite][mc image_save {}]").await;
+    t.done(&id).await;
+    let v = t.last_result(&id).await;
+    assert_eq!(v["file"], "pictures/a-red-kite.png", "{v}");
+    let saved = std::fs::read(v["path"].as_str().unwrap()).unwrap();
+    assert!(saved.starts_with(b"\x89PNG"));
+
+    // An earlier one, in a later turn; a new version only over the old one
+    // when it says so.
+    t.send(&id, "[picture A blue boat]").await;
+    t.done(&id).await;
+    let v = t
+        .tool_json(
+            &id,
+            r#"image_save {"which": 2, "name": "kite_v2.png", "folder": "art"}"#,
+        )
+        .await;
+    assert_eq!(v["file"], "art/kite_v2.png", "{v}");
+    let again = r#"image_save {"name": "kite_v2", "folder": "art"}"#;
+    assert_eq!(t.tool_json(&id, again).await["file"], "art/kite_v2-2.png");
+    let over = r#"image_save {"name": "kite_v2", "folder": "art", "replace": true}"#;
+    assert_eq!(t.tool_json(&id, over).await["file"], "art/kite_v2.png");
+    assert_eq!(std::fs::read_dir(cwd.join("art")).unwrap().count(), 2);
+    for (args, code) in [
+        (r#"{"which": 3}"#, "no_picture"),
+        (r#"{"which": 0}"#, "invalid_arguments"),
+        (r#"{"folder": "../out"}"#, "invalid_folder"),
+    ] {
+        let out = t.calls_tool(&id, &format!("image_save {args}")).await;
+        let why = out["text"].as_str().unwrap();
+        assert!(why.contains(&format!("({code})")), "{args}: {why}");
+    }
+    // A place that is dangerous to change is the user's to allow.
+    let sly = r#"[mc image_save {"folder": ".claude/skills/art"}]"#;
+    t.send(&id, sly).await;
+    let card = t.asked(&id).await;
+    assert_eq!(card["dangerous"], true, "{card}");
+    t.respond(&id, &card, json!({ "decision": "deny" })).await;
+    t.done(&id).await;
+    assert!(!cwd.join(".claude").exists());
+
+    // One that may only read asks first, as for any change of a file.
+    let (code, v) = t
+        .api(
+            Method::POST,
+            &format!("/sessions/{id}/access"),
+            json!({ "access": "read" }),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    for (decision, there) in [("deny", false), ("allow", true)] {
+        t.send(&id, r#"[mc image_save {"name": "boat"}]"#).await;
+        let card = t.asked(&id).await;
+        assert_eq!(card["title"], "ChatGPT wants to save a picture");
+        assert_eq!(
+            (&card["source"], &card["toolName"]),
+            (&json!("chatgpt"), &json!("Write"))
+        );
+        let file = card["input"]["file_path"].as_str().unwrap();
+        assert!(file.ends_with("pictures/boat.png"), "{card}");
+        t.respond(&id, &card, json!({ "decision": decision })).await;
+        t.done(&id).await;
+        assert_eq!(cwd.join("pictures/boat.png").exists(), there);
+    }
+}

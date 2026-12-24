@@ -178,7 +178,7 @@ pub async fn save(
     let name = body
         .name
         .as_deref()
-        .map(slug)
+        .map(named)
         .filter(|n| !n.is_empty())
         .or_else(|| {
             picture
@@ -196,6 +196,7 @@ pub async fn save(
             &name,
             &picture.bytes,
             picture.media_type,
+            false,
             &reserved,
         )
     })
@@ -219,6 +220,25 @@ pub fn slug(text: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// A file name somebody gave, without a picture's ending: as it is when it
+/// is one, else from its words ([`slug`]).
+pub fn named(name: &str) -> String {
+    let name = name.trim();
+    let ending = |end: &str| {
+        let pictures = ["png", "jpg", "jpeg", "gif", "webp"];
+        pictures.contains(&end.to_ascii_lowercase().as_str())
+    };
+    let stem = match name.rsplit_once('.') {
+        Some((stem, end)) if ending(end) => stem,
+        _ => name,
+    };
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    match stem.chars().all(plain) && !stem.starts_with(['.', '-']) && stem.len() <= 120 {
+        true => stem.trim_end_matches('.').to_string(),
+        false => slug(stem),
+    }
 }
 
 fn invalid_folder(why: &str) -> ApiError {
@@ -256,14 +276,26 @@ fn leads_to(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(rest.into_iter().rev().fold(real, |at, part| at.join(part)))
 }
 
-/// Write a picture into `<project>/<folder>`, under a name nothing has yet.
-/// Nothing is made before it is known where that leads.
+/// The ending of a picture's file.
+pub fn ending(media_type: &str) -> &'static str {
+    match media_type {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    }
+}
+
+/// Write a picture into `<project>/<folder>`, under a name nothing has yet —
+/// or, with `replace`, over the file that has it. Nothing is made before it
+/// is known where that leads.
 pub fn write_into(
     project: &Path,
     folder: &str,
     name: &str,
     bytes: &[u8],
     media_type: &str,
+    replace: bool,
     reserved: &[PathBuf],
 ) -> ApiResult<Saved> {
     use std::io::Write;
@@ -285,12 +317,29 @@ pub fn write_into(
     place()?;
     std::fs::create_dir_all(&dir).map_err(failed)?;
     let real = place()?;
-    let ending = match media_type {
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        _ => "png",
+    let ending = ending(media_type);
+    let saved = |path: &Path, file: &str| Saved {
+        path: path.to_string_lossy().into_owned(),
+        file: relative.join(file).to_string_lossy().replace('\\', "/"),
     };
+    if replace {
+        let file = format!("{name}.{ending}");
+        let path = real.join(&file);
+        // Never what a link of that name leads to, nor a folder.
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return Err(ApiError::conflict(
+                "name_taken",
+                format!("{file} is there and is not a file of its own."),
+            ));
+        }
+        let new = real.join(format!(".mc-{}.tmp", uuid::Uuid::new_v4().simple()));
+        let written = std::fs::write(&new, bytes).and_then(|_| std::fs::rename(&new, &path));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&new);
+            return Err(failed(e));
+        }
+        return Ok(saved(&path, &file));
+    }
     for n in 1..1000 {
         let file = if n == 1 {
             format!("{name}.{ending}")
@@ -305,10 +354,7 @@ pub fn write_into(
         {
             Ok(mut f) => {
                 f.write_all(bytes).map_err(failed)?;
-                return Ok(Saved {
-                    path: path.to_string_lossy().into_owned(),
-                    file: relative.join(&file).to_string_lossy().replace('\\', "/"),
-                });
+                return Ok(saved(&path, &file));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(failed(e)),
@@ -352,8 +398,11 @@ mod tests {
     #[test]
     fn a_picture_is_saved_beside_the_others_never_over_one() {
         let dir = tempfile::tempdir().unwrap();
-        let save =
-            |folder: &str| write_into(dir.path(), folder, "blue-circle", PNG, "image/png", &[]);
+        let write = |folder: &str, bytes: &[u8], replace: bool| {
+            let name = "blue-circle";
+            write_into(dir.path(), folder, name, bytes, "image/png", replace, &[])
+        };
+        let save = |folder: &str| write(folder, PNG, false);
         assert_eq!(save("pictures").unwrap().file, "pictures/blue-circle.png");
         assert_eq!(save("pictures").unwrap().file, "pictures/blue-circle-2.png");
         assert_eq!(
@@ -367,12 +416,23 @@ mod tests {
         for out in ["../x", "/etc", "a/../../x"] {
             assert!(save(out).is_err(), "{out}");
         }
+        // Over it only when that is asked for, and only over a file.
+        let newer = [PNG, b" newer"].concat();
+        let saved = write("pictures", &newer, true).unwrap();
+        assert_eq!(saved.file, "pictures/blue-circle.png");
+        assert_eq!(std::fs::read(&saved.path).unwrap(), newer);
+        assert!(write("new", PNG, true).is_ok(), "or where there is none");
+        std::fs::create_dir_all(dir.path().join("art/blue-circle.png")).unwrap();
+        assert!(write("art", PNG, true).is_err());
+        let left = std::fs::read_dir(dir.path().join("pictures")).unwrap();
+        assert_eq!(left.count(), 2, "nothing half written");
         let kept = write_into(
             dir.path(),
             "pictures",
             "x",
             PNG,
             "image/png",
+            false,
             &[crate::claude::paths::canonicalize(dir.path()).unwrap()],
         );
         assert!(kept.is_err(), "nor into a folder that is not for files");
@@ -380,7 +440,8 @@ mod tests {
         let config = dir.path().join("config");
         std::fs::create_dir(&config).unwrap();
         let reserved = [crate::claude::paths::canonicalize(&config).unwrap()];
-        let into = |folder: &str| write_into(dir.path(), folder, "x", PNG, "image/png", &reserved);
+        let into =
+            |folder: &str| write_into(dir.path(), folder, "x", PNG, "image/png", false, &reserved);
         assert!(into("config/skills/art").is_err());
         assert_eq!(std::fs::read_dir(&config).unwrap().count(), 0);
     }
@@ -395,15 +456,20 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         std::os::unix::fs::symlink(&out, project.join("link")).unwrap();
         for folder in ["link", "link/new/deeper"] {
-            assert!(write_into(&project, folder, "x", PNG, "image/png", &[]).is_err());
+            assert!(write_into(&project, folder, "x", PNG, "image/png", false, &[]).is_err());
         }
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "nothing made");
         // One that leads elsewhere inside it is.
         std::fs::create_dir(project.join("art")).unwrap();
         std::os::unix::fs::symlink("art", project.join("inside")).unwrap();
-        let saved = write_into(&project, "inside/new", "x", PNG, "image/png", &[]).unwrap();
+        let saved = write_into(&project, "inside/new", "x", PNG, "image/png", false, &[]).unwrap();
         assert!(Path::new(&saved.path).is_file());
         assert!(project.join("art/new/x.png").is_file());
+        // What a link of its name leads to is not written over.
+        std::fs::write(out.join("theirs.png"), "theirs").unwrap();
+        std::os::unix::fs::symlink(out.join("theirs.png"), project.join("art/y.png")).unwrap();
+        assert!(write_into(&project, "art", "y", PNG, "image/png", true, &[]).is_err());
+        assert_eq!(std::fs::read(out.join("theirs.png")).unwrap(), b"theirs");
     }
 
     #[test]
@@ -416,5 +482,18 @@ mod tests {
         assert_eq!(slug("../../etc/passwd"), "etc-passwd");
         assert_eq!(slug("—"), "");
         assert!(slug(&"long word ".repeat(30)).chars().count() <= 48);
+        // One that is a file's name already stays it.
+        for (given, name) in [
+            ("launch_v2", "launch_v2"),
+            ("Launch.PNG", "Launch"),
+            ("post-1.2.jpeg", "post-1.2"),
+            ("Launch day.png", "launch-day"),
+            ("art/launch.png", "art-launch"),
+            ("../x", "x"),
+            (".hidden", "hidden"),
+            ("--", ""),
+        ] {
+            assert_eq!(named(given), name, "{given}");
+        }
     }
 }

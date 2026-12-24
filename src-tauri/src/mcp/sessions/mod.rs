@@ -23,6 +23,8 @@
 //! * `image_create {prompt, references?, folder?, name?}` — a picture from
 //!   ChatGPT, saved into the calling Claude session's folder
 //!   ([`picture`]); listed only while ChatGPT is turned on.
+//! * `image_save {name?, folder?, which?, replace?}` — a picture a ChatGPT
+//!   conversation made, as a file in its folder; for those only.
 //!
 //! **Approvals.** Reading, messaging, asking and starting each raise a card
 //! (`PendingSource::Session`, on the calling session) unless a permission
@@ -87,6 +89,8 @@ const ASK_LIMIT: Duration = Duration::from_secs(42 * 60);
 const PICTURE_LIMIT: Duration = Duration::from_secs(16 * 60);
 /// `image_create`: offered only while ChatGPT is turned on.
 pub const IMAGE_TOOL: &str = "image_create";
+/// `image_save`: only a ChatGPT conversation has pictures of its own.
+pub const SAVE_TOOL: &str = "image_save";
 /// Sessions whose turn ends are kept (the newest), and how many of each.
 const TURNS_KEPT: usize = 256;
 const ENDS_KEPT: usize = 4;
@@ -669,6 +673,50 @@ pub(crate) fn register(r: &mut Registry) {
                 computer: text(&args, "computer"),
             };
             picture::create(&ctx.state, &me, asked)
+                .await
+                .map(ToolOutput::json)
+        },
+    );
+
+    r.add_with_limit(
+        def(
+            SAVE_TOOL,
+            "Save a picture you made",
+            "Save a picture you made in this conversation as a file in its folder, where the \
+             user and the other sessions find it: until then it is in this conversation only. \
+             Answers the file's path. Call it once the picture is there, in the same turn or a \
+             later one.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Its file name (the ending is the picture's own; default: from its description)." },
+                    "folder": { "type": "string", "description": "Where, inside this conversation's folder (default pictures; in a team, a folder of your role's)." },
+                    "which": { "type": "integer", "minimum": 1, "description": "Which one, when you made several: 1 is the newest (the default), 2 the one before it." },
+                    "replace": { "type": "boolean", "description": "Write over the file of that name, for a new version of it. Without it the new one gets a number." }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(false),
+                open_world_hint: Some(false),
+                ..Default::default()
+            },
+        ),
+        Some(TALK_LIMIT),
+        |ctx: ToolCtx, args: Value| async move {
+            let which = number(&args, "which")?.unwrap_or(1);
+            if which == 0 {
+                return Err(ToolError::invalid("which counts from 1, the newest."));
+            }
+            let me = target::me(&ctx.state, &ctx.caller).await?;
+            let asked = picture::Save {
+                name: text(&args, "name"),
+                folder: text(&args, "folder"),
+                nth: usize::try_from(which).unwrap_or(usize::MAX),
+                replace: flag(&args, "replace").unwrap_or(false),
+            };
+            picture::save(&ctx.state, &me, asked)
                 .await
                 .map(ToolOutput::json)
         },

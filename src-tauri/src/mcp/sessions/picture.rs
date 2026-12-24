@@ -1,3 +1,6 @@
+//! Pictures: from ChatGPT for a Claude session (`image_create`), and a
+//! ChatGPT conversation's own as a file (`image_save`).
+//!
 //! `image_create`: a picture from ChatGPT for a Claude session, saved into
 //! the folder the session works in: made by this computer's ChatGPT
 //! (`chatgpt::draw`), or by that of a paired one (`chatgpt::elsewhere`).
@@ -9,6 +12,11 @@
 //! folder's, never one that usually holds secrets), and pictures by their
 //! first bytes. A role of a team saves only where its role may write
 //! (`orchestration::guard`).
+//!
+//! `image_save` puts a picture the conversation made into its folder: a
+//! change of a file like any other it makes. A role of a team is answered by
+//! its guard; else a conversation that may change its folder does so, and
+//! one that may only read there asks ([`may_save`]).
 
 use std::path::Path;
 
@@ -17,10 +25,14 @@ use serde_json::{json, Value};
 
 use super::approve::{self, Action, Card};
 use super::target::{self, Me};
-use crate::chatgpt::{draw, elsewhere, images};
-use crate::claude::model::{Assistant, ImageInput};
+use crate::chatgpt::{approvals, draw, elsewhere, images, transcript};
+use crate::claude::model::{
+    Access, Assistant, ImageInput, PendingItem, PendingKind, PendingSource,
+};
 use crate::extension::upload;
 use crate::mcp::ToolError;
+use crate::orchestration::guard::{self, Answer, Asks};
+use crate::server::error::ApiError;
 use crate::state::AppState;
 
 /// References at most.
@@ -79,10 +91,14 @@ fn references(
 fn may_write(state: &AppState, me: &Me, cwd: &str, folder: &str) -> Result<(), ToolError> {
     let file = Path::new(cwd).join(folder).join("picture.png");
     let input = json!({ "file_path": file.to_string_lossy() });
-    match crate::orchestration::guard::decide(state, &me.session, "Write", &input, Some(cwd)) {
+    match guard::decide(state, &me.session, "Write", &input, Some(cwd)) {
         Some(why) => Err(ToolError::new("not_yours", why)),
         None => Ok(()),
     }
+}
+
+fn as_told(e: ApiError) -> ToolError {
+    ToolError::new(e.code, e.message)
 }
 
 /// `image_create`.
@@ -100,8 +116,9 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
             "Mother Claude does not know this session's folder, so it cannot save a picture there.",
         )
     })?;
-    let folder = a.folder.unwrap_or_else(|| FOLDER.into());
-    images::inside(&folder).map_err(|e| ToolError::new(e.code, e.message))?;
+    let usual = || guard::place_for(state, &me.session, &cwd, FOLDER);
+    let folder = a.folder.unwrap_or_else(usual);
+    images::inside(&folder).map_err(as_told)?;
     may_write(state, me, &cwd, &folder)?;
     let (st, dir, paths) = (state.clone(), cwd.clone(), a.references);
     let (names, shown) = tokio::task::spawn_blocking(move || references(&st, &dir, &paths))
@@ -137,35 +154,12 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     };
     let picture = match place.machine() {
         Some(there) => elsewhere::draw_there(state, there, &ask).await?,
-        None => draw::draw(state, ask)
-            .await
-            .map_err(|e| ToolError::new(e.code, e.message))?,
+        None => draw::draw(state, ask).await.map_err(as_told)?,
     };
-    let name = [
-        a.name.as_deref(),
-        picture.prompt.as_deref(),
-        Some(&a.prompt),
-    ]
-    .into_iter()
-    .flatten()
-    .map(images::slug)
-    .find(|n| !n.is_empty())
-    .unwrap_or_else(|| "picture".into());
-    let reserved = crate::orchestration::projects::reserved(state);
-    let (bytes, media_type) = (picture.bytes, picture.media_type);
-    let saved = tokio::task::spawn_blocking(move || {
-        images::write_into(
-            Path::new(&cwd),
-            &folder,
-            &name,
-            &bytes,
-            media_type,
-            &reserved,
-        )
-    })
-    .await
-    .map_err(|e| ToolError::new("internal", e.to_string()))?
-    .map_err(|e| ToolError::new(e.code, e.message))?;
+    let words = [picture.prompt.as_deref(), Some(&a.prompt)];
+    let name = name_for(a.name.as_deref(), &words);
+    let prompt = picture.prompt.clone();
+    let saved = write(state, cwd, folder, name, picture, false).await?;
     approve::audit(
         state,
         "image.create",
@@ -178,9 +172,124 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     Ok(approve::strip_nulls(json!({
         "file": saved.file,
         "path": saved.path,
-        "madeFrom": picture.prompt,
+        "madeFrom": prompt,
         "madeOn": place.machine().map(|_| place.name(state)),
         "approvedBy": allowed.by,
         "note": "Look at it with Read before you use it.",
     })))
+}
+
+/// A picture's file name: the one given, else the first there is from what
+/// it was made with.
+fn name_for(given: Option<&str>, words: &[Option<&str>]) -> String {
+    let given = given.map(images::named);
+    let words = words.iter().flatten().map(|w| images::slug(w));
+    let mut names = given.into_iter().chain(words);
+    names
+        .find(|n| !n.is_empty())
+        .unwrap_or_else(|| "picture".into())
+}
+
+async fn write(
+    state: &AppState,
+    cwd: String,
+    folder: String,
+    name: String,
+    picture: images::Bytes,
+    replace: bool,
+) -> Result<images::Saved, ToolError> {
+    let reserved = crate::orchestration::projects::reserved(state);
+    let (bytes, media_type) = (picture.bytes, picture.media_type);
+    let project = std::path::PathBuf::from(cwd);
+    let written = tokio::task::spawn_blocking(move || {
+        images::write_into(
+            &project, &folder, &name, &bytes, media_type, replace, &reserved,
+        )
+    });
+    let written = written.await;
+    written
+        .map_err(|e| ToolError::new("internal", e.to_string()))?
+        .map_err(as_told)
+}
+
+/// What `image_save` is asked with.
+pub(super) struct Save {
+    pub name: Option<String>,
+    pub folder: Option<String>,
+    /// Which of its pictures: 1 is the newest.
+    pub nth: usize,
+    /// Over the file of that name.
+    pub replace: bool,
+}
+
+/// `image_save`.
+pub(super) async fn save(state: &AppState, me: &Me, a: Save) -> Result<Value, ToolError> {
+    let id = &me.session;
+    let kept = state.chatgpt.threads.get(id);
+    let kept = kept.ok_or_else(target::unknown_caller)?;
+    let made = transcript::made(state, id).await.map_err(as_told)?;
+    let Some(one) = made.get(a.nth.saturating_sub(1)) else {
+        let why = match made.len() {
+            0 => "You made no picture in this conversation: make it first, then save it.".into(),
+            n => format!("You made {n} here so far: 1 is the newest."),
+        };
+        return Err(ToolError::new("no_picture", why));
+    };
+    let usual = || guard::place_for(state, id, &kept.cwd, FOLDER);
+    let folder = a.folder.unwrap_or_else(usual);
+    images::inside(&folder).map_err(as_told)?;
+    let picture = images::read(state, id, &one.turn, &one.item, 0);
+    let picture = picture.await.map_err(as_told)?;
+    let name = name_for(a.name.as_deref(), &[one.prompt.as_deref()]);
+    let file = format!("{name}.{}", images::ending(picture.media_type));
+    let path = Path::new(&kept.cwd).join(&folder).join(file);
+    let path = path.to_string_lossy();
+    let what = one.prompt.as_deref().unwrap_or("A picture");
+    may_save(state, id, kept.access, &kept.cwd, &path, what, a.replace).await?;
+    let saved = write(state, kept.cwd, folder, name, picture, a.replace).await?;
+    Ok(json!({ "file": saved.file, "path": saved.path }))
+}
+
+/// Whether conversation `id` may make the file `path`, as it may change any
+/// other there: a team's guard says so for a role, what it may do by itself
+/// (`access`) for another; else a person does, on a card.
+async fn may_save(
+    state: &AppState,
+    id: &str,
+    access: Access,
+    cwd: &str,
+    path: &str,
+    what: &str,
+    replace: bool,
+) -> Result<(), ToolError> {
+    let files = [path.to_string()];
+    let danger = approvals::danger_of(&files, Some(cwd));
+    let dangerous = danger.is_some();
+    let asks = Asks::Changes {
+        files: &files,
+        dangerous,
+    };
+    match guard::chatgpt_asks(state, id, asks, Some(cwd)) {
+        Answer::Allow => return Ok(()),
+        Answer::Deny(why) => return Err(ToolError::new("not_yours", why)),
+        Answer::Ask => {}
+    }
+    if access == Access::Full || (access == Access::Folder && !dangerous) {
+        return Ok(());
+    }
+    let does = if replace { "replace" } else { "save" };
+    let card = PendingItem {
+        session_id: id.to_string(),
+        kind: PendingKind::Permission,
+        source: PendingSource::ChatGpt,
+        tool_name: Some("Write".into()),
+        title: format!("ChatGPT wants to {does} a picture"),
+        detail: Some(path.to_string()),
+        input: Some(json!({ "file_path": path, "files": files, "description": what })),
+        dangerous,
+        dangerous_reason: danger,
+        ..PendingItem::default()
+    };
+    approve::ask(state, card, "saving that picture").await?;
+    Ok(())
 }

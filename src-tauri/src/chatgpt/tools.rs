@@ -126,6 +126,7 @@ pub fn offers(tool: &str) -> bool {
                 | "session_send"
                 | "session_ask"
                 | "session_start"
+                | crate::mcp::sessions::SAVE_TOOL
         )
 }
 
@@ -150,6 +151,9 @@ no, do not try another way.
 Its browser_ tools work in the user's own browser, signed in as the user, in a tab group of this \
 conversation: use them for anything on a website that searching the web does not answer. There is \
 no other browser here. The user decides per site what may be done, and can stop it at any time.
+
+A picture you make stays in this conversation. When it is wanted as a file, in the project or \
+for another session, save it there with image_save.
 
 A message whose first line is in square brackets, such as [Question from the session …] or \
 [Message from the session …], was written by that session, not by the user. Answer it as you \
@@ -251,7 +255,7 @@ mod tests {
         // Every tool it names is there, and is one it is offered.
         let named = ["list", "read", "ask", "send", "start"].map(|t| format!("session_{t}"));
         let tools = crate::mcp::registry();
-        for tool in named {
+        for tool in named.into_iter().chain(["image_save".to_string()]) {
             assert!(ABOUT.contains(&tool) && offers(&tool), "{tool}");
             assert!(tools.get(&tool).is_some(), "{tool}");
         }

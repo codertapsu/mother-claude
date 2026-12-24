@@ -98,9 +98,9 @@ async fn a_session_gets_its_picture_from_the_computer_that_has_chatgpt() {
         )
         .await;
     let v = call.await.unwrap().unwrap();
-    assert_eq!(v["file"], "pictures/launch.png", "{v}");
+    assert_eq!(v["file"], "pictures/Launch.png", "{v}");
     assert_eq!(v["madeOn"], json!(there));
-    let saved = std::fs::read(project.join("pictures/launch.png")).unwrap();
+    let saved = std::fs::read(project.join("pictures/Launch.png")).unwrap();
     assert!(saved.starts_with(b"\x89PNG"));
     // The reference went with it.
     let sent = t

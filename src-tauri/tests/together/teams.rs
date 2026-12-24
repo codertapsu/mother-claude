@@ -418,3 +418,35 @@ async fn a_role_without_paths_of_its_own_works_in_its_folder() {
     }
     assert!(!out.join("a.md").exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn its_pictures_become_files_of_its_own() {
+    let t = team(json!({})).await;
+    let id = t.works().await;
+    // What the last call of Mother Claude's tools answered.
+    let answered = || {
+        let ended = t.codex.log("out").into_iter().rfind(|m| {
+            m["method"] == "item/completed" && m["params"]["item"]["type"] == "mcpToolCall"
+        });
+        let text = ended.unwrap()["params"]["item"]["result"]["content"][0]["text"].clone();
+        text.as_str().unwrap().to_string()
+    };
+    // Its own folder, though the usual one is not its to write in.
+    t.unasked(&id, "[picture A red kite][mc image_save {}]")
+        .await;
+    assert!(answered().contains("copy/a-red-kite.png"), "{}", answered());
+    assert!(t.project.join("copy/a-red-kite.png").is_file());
+    let to = r#"[mc image_save {"folder": "copy/pictures", "name": "launch.png"}]"#;
+    t.unasked(&id, to).await;
+    assert!(t.project.join("copy/pictures/launch.png").is_file());
+    // Elsewhere: refused, as its other changes are.
+    t.unasked(&id, r#"[mc image_save {"folder": "art"}]"#).await;
+    let why = answered();
+    assert!(
+        why.contains("the Writer role may change only copy/**"),
+        "{why}"
+    );
+    assert!(why.contains("(not_yours)"), "{why}");
+    assert!(!t.project.join("art").exists());
+    assert_eq!(t.m.audited("team.guard.deny").len(), 1);
+}

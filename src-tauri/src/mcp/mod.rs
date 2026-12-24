@@ -60,10 +60,13 @@ pub struct Caller {
 
 impl Caller {
     /// Whether this caller is offered a tool: ChatGPT gets the ones meant
-    /// for it, Claude Code every one.
+    /// for it, Claude Code every one but what is ChatGPT's alone.
     pub fn may_use(&self, tool: &str) -> bool {
         use crate::chatgpt::tools;
-        self.assistant.is_none() || tools::offers(tool) || (self.role && tools::offers_role(tool))
+        match self.assistant {
+            None => tool != sessions::SAVE_TOOL,
+            Some(_) => tools::offers(tool) || (self.role && tools::offers_role(tool)),
+        }
     }
 }
 

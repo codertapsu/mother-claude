@@ -40,7 +40,7 @@ const LINES_MAX: usize = 2000;
 const TELL_WAIT: Duration = Duration::from_secs(10);
 
 /// Why changing these files is dangerous, the first reason found.
-fn danger_of(paths: &[String], cwd: Option<&str>) -> Option<String> {
+pub(crate) fn danger_of(paths: &[String], cwd: Option<&str>) -> Option<String> {
     paths.iter().find_map(|p| {
         let one = PendingItem {
             tool_name: Some("Edit".into()),

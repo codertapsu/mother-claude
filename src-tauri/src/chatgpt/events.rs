@@ -39,6 +39,9 @@ pub fn kind_of(item: &Value) -> &str {
     item.get("type").and_then(Value::as_str).unwrap_or("")
 }
 
+/// How a picture it makes shows, as a call of a tool.
+pub const PICTURE_TOOL: &str = "ImageGeneration";
+
 /// Where a picture of a conversation is served.
 fn picture_ref(session: &str, turn: &str, item: &str, n: usize) -> String {
     format!("/api/sessions/{session}/pictures/{turn}/{item}/{n}")
@@ -273,7 +276,7 @@ pub fn events_of(session: &str, turn: &str, item: &Value, cwd: Option<&str>) -> 
             // for when the picture is shown.
             let made = why.is_none() && !failed;
             let mut out = call(
-                "ImageGeneration",
+                PICTURE_TOOL,
                 json!({ "prompt": prompt }),
                 UiResult {
                     is_error: !made,

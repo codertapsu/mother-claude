@@ -152,6 +152,52 @@ pub async fn page(state: &AppState, id: &str, asked: Asked) -> ApiResult<Transcr
     page.flatten().ok_or_else(|| ApiError::no_such_session(id))
 }
 
+/// A picture the conversation made: where Codex has it, and what it was made
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub turn: String,
+    pub item: String,
+    pub prompt: Option<String>,
+}
+
+/// The pictures it made, the newest first.
+pub async fn made(state: &AppState, id: &str) -> ApiResult<Vec<Made>> {
+    ensure(state, id).await?;
+    let made = state.chatgpt.threads.with_log(id, |log| {
+        let events = log.as_ref().map(|log| log.events.as_slice());
+        made_in(events.unwrap_or_default())
+    });
+    made.ok_or_else(|| ApiError::no_such_session(id))
+}
+
+/// Those of a history, the newest first: a call of the picture tool, and the
+/// picture right after it.
+fn made_in(events: &[UiEvent]) -> Vec<Made> {
+    let mut prompt = None;
+    let mut out = Vec::new();
+    for e in events {
+        if let Some(tool) = &e.tool {
+            let words = tool.input.as_ref().and_then(|i| i.get("prompt"));
+            let words = words.and_then(Value::as_str).unwrap_or("").to_string();
+            prompt = (tool.name == events::PICTURE_TOOL).then_some(words);
+        }
+        let place = e.image.as_ref().map(|i| i.reference.rsplit('/'));
+        let (Some(mut place), Some(prompt)) = (place, prompt.as_ref()) else {
+            continue;
+        };
+        if let (Some(_), Some(item), Some(turn)) = (place.next(), place.next(), place.next()) {
+            out.push(Made {
+                turn: turn.to_string(),
+                item: item.to_string(),
+                prompt: Some(prompt.clone()).filter(|p| !p.trim().is_empty()),
+            });
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// Read it from Codex, unless it is here.
 async fn ensure(state: &AppState, id: &str) -> ApiResult<()> {
     let threads = &state.chatgpt.threads;
@@ -310,6 +356,44 @@ mod tests {
 
     fn ids(p: &TranscriptPage) -> Vec<&str> {
         p.events.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    #[test]
+    fn its_pictures_are_the_ones_it_made_the_newest_first() {
+        let id = "01a2a2ff-6ce1-7232-b145-765a21c1fc48";
+        let item = |turn: &str, item: Value| events::events_of(id, turn, &item, None);
+        let picture = |n: &str, words: &str| {
+            json!({ "type": "imageGeneration", "id": n, "status": "completed",
+                    "revisedPrompt": words, "savedPath": format!("/g/{n}.png") })
+        };
+        let all: Vec<UiEvent> = [
+            // One the person showed it, and one a tool answered.
+            item(
+                "t1",
+                json!({ "type": "userMessage", "id": "u1", "content": [
+                    { "type": "text", "text": "Like this" },
+                    { "type": "image", "url": "data:image/png;base64,QUJD" }] }),
+            ),
+            item("t1", picture("p1", "A rocket")),
+            item(
+                "t1",
+                json!({ "type": "mcpToolCall", "id": "m1", "server": "x", "tool": "shot",
+                    "status": "completed", "arguments": {}, "result": { "content": [
+                        { "type": "image", "data": "QUJD", "mimeType": "image/png" }] } }),
+            ),
+            item(
+                "t2",
+                json!({ "type": "imageGeneration", "id": "p2", "status": "failed",
+                    "failure": { "message": "No." } }),
+            ),
+            item("t2", picture("p3", "")),
+        ]
+        .concat();
+        let made = made_in(&all);
+        let names: Vec<_> = made.iter().map(|m| (&*m.turn, &*m.item)).collect();
+        assert_eq!(names, [("t2", "p3"), ("t1", "p1")]);
+        assert_eq!(made[1].prompt.as_deref(), Some("A rocket"));
+        assert_eq!(made[0].prompt, None);
     }
 
     #[test]
