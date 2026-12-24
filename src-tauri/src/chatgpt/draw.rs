@@ -3,9 +3,10 @@
 //! is kept nowhere and does nothing else.
 //!
 //! * It may look at nothing and change nothing: no folder of the person's,
-//!   Codex's read-only sandbox, no other server, app or hand, and no
-//!   question to anybody (`never`; one Codex asks all the same is refused,
-//!   [`super::approvals`]).
+//!   no shell and no other way to open a file ([`NO_EYES`]: Codex's
+//!   read-only sandbox would still let it read the whole disk), no other
+//!   server, app or hand, and no question to anybody (`never`; one Codex
+//!   asks all the same is refused, [`super::approvals`]).
 //! * Codex saves what it makes in its own folder of pictures, where it stays
 //!   (nothing of ours deletes there); the caller gets the bytes.
 
@@ -36,6 +37,13 @@ Make exactly one picture with your image generation tool from the user's descrip
 pictures they attach as the starting point or as references, and do nothing else: no other tool, \
 no questions. Keep to the description, including the words to put in the picture, letter for \
 letter, and its shape. If you cannot make it, say why in one sentence.";
+
+/// What Codex could open a file with, off in this conversation: without
+/// them it has no command to run and no picture to look at but the ones it
+/// was shown, and neither has a helper agent it starts (seen with Codex
+/// 0.180.0-alpha.5, against a model server that lists the tools it is
+/// offered).
+const NO_EYES: [&str; 3] = ["shell_tool", "unified_exec", "view_image"];
 
 /// How the conversation ended.
 #[derive(Debug, Default)]
@@ -155,6 +163,7 @@ fn config(own: &Value) -> Value {
         "plugins": plugins,
         "mcp_servers": all_off("mcp_servers"),
         "apps": { "_default": { "enabled": false } },
+        "features": NO_EYES.map(|f| (f, false)).into_iter().collect::<HashMap<_, _>>(),
         "web_search": "disabled",
         // The picture is the image model's; this one only asks for it.
         "model_reasoning_effort": "low",
@@ -387,5 +396,10 @@ mod tests {
         assert_eq!(c["plugins"]["mail@x"]["enabled"], false);
         assert_eq!(c["plugins"]["browser@openai-bundled"]["enabled"], false);
         assert!(c["mcp_servers"].get(super::super::tools::SERVER).is_none());
+        // Nor can it look at a file of theirs: the sandbox alone would let
+        // it read any.
+        for eye in ["shell_tool", "unified_exec", "view_image"] {
+            assert_eq!(c["features"][eye], false, "{eye}");
+        }
     }
 }

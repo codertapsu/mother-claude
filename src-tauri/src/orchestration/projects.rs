@@ -148,6 +148,16 @@ pub(crate) fn reserved(state: &AppState) -> Vec<PathBuf> {
     dirs
 }
 
+/// [`reserved`], for what a session that works in `cwd` saves inside that
+/// folder: not Mother Claude's data folder when it is there that the session
+/// works, in the project another computer sent for its task or its role.
+pub(crate) fn reserved_inside(state: &AppState, cwd: &Path) -> Vec<PathBuf> {
+    use crate::machines::work::project_folder;
+    let forms = [cwd.to_path_buf(), paths::canonical_or_given(cwd)];
+    let holds = |d: &PathBuf| forms.iter().any(|c| project_folder(d, c).is_some());
+    reserved(state).into_iter().filter(|d| !holds(d)).collect()
+}
+
 /// Make the folder and its repository; the first commit's id. A folder it
 /// made is taken away again when git fails in it: nothing but git's own
 /// files are in it yet.

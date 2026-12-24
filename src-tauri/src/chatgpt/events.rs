@@ -7,6 +7,7 @@
 //! not know shows nothing; a field that is missing or of another type is
 //! left out.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -45,6 +46,40 @@ pub const PICTURE_TOOL: &str = "ImageGeneration";
 /// Where a picture of a conversation is served.
 fn picture_ref(session: &str, turn: &str, item: &str, n: usize) -> String {
     format!("/api/sessions/{session}/pictures/{turn}/{item}/{n}")
+}
+
+/// A picture ChatGPT made, among a conversation's events.
+#[derive(Debug, Clone, Copy)]
+pub struct Drawn<'a> {
+    pub event: &'a UiEvent,
+    pub image: &'a UiImage,
+    /// What it was asked for with (may be empty).
+    pub prompt: &'a str,
+}
+
+/// The pictures ChatGPT made, in their order: each belongs to a call of the
+/// picture tool. Not the ones it was shown, nor a screenshot another tool
+/// answered with.
+pub fn made_in(events: &[UiEvent]) -> Vec<Drawn<'_>> {
+    let mut asked: HashMap<&str, &str> = HashMap::new();
+    let mut out = Vec::new();
+    for event in events {
+        if let Some(tool) = event.tool.as_ref().filter(|t| t.name == PICTURE_TOOL) {
+            let words = tool.input.as_ref().and_then(|i| i.get("prompt"));
+            asked.insert(&tool.id, words.and_then(Value::as_str).unwrap_or(""));
+        }
+        let Some(image) = &event.image else { continue };
+        // `…/<turn>/<item>/<n>`.
+        let item = image.reference.rsplit('/').nth(1);
+        if let Some(prompt) = item.and_then(|i| asked.get(i)) {
+            out.push(Drawn {
+                event,
+                image,
+                prompt,
+            });
+        }
+    }
+    out
 }
 
 /// One item, done, as events. `cwd`: the conversation's folder, for paths

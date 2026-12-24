@@ -188,7 +188,7 @@ pub async fn save(
                 .filter(|n| !n.is_empty())
         })
         .unwrap_or_else(|| "picture".into());
-    let reserved = crate::orchestration::projects::reserved(&state);
+    let reserved = crate::orchestration::projects::reserved_inside(&state, Path::new(&cwd));
     let saved = tokio::task::spawn_blocking(move || {
         write_into(
             Path::new(&cwd),
@@ -196,7 +196,7 @@ pub async fn save(
             &name,
             &picture.bytes,
             picture.media_type,
-            false,
+            Naming::New,
             &reserved,
         )
     })
@@ -258,24 +258,6 @@ pub fn inside(folder: &str) -> ApiResult<()> {
         .ok_or_else(|| invalid_folder("Name a folder inside the project."))
 }
 
-/// Where `dir` leads, whether it is there or not: the links of the part that
-/// is there followed, the rest as it is written.
-fn leads_to(dir: &Path) -> std::io::Result<PathBuf> {
-    let mut there = dir;
-    let mut rest = Vec::new();
-    loop {
-        match (std::fs::symlink_metadata(there), there.parent()) {
-            (Err(e), Some(up)) if e.kind() == std::io::ErrorKind::NotFound => {
-                rest.extend(there.file_name());
-                there = up;
-            }
-            _ => break,
-        }
-    }
-    let real = crate::claude::paths::canonicalize(there)?;
-    Ok(rest.into_iter().rev().fold(real, |at, part| at.join(part)))
-}
-
 /// The ending of a picture's file.
 pub fn ending(media_type: &str) -> &'static str {
     match media_type {
@@ -286,16 +268,45 @@ pub fn ending(media_type: &str) -> &'static str {
     }
 }
 
-/// Write a picture into `<project>/<folder>`, under a name nothing has yet —
-/// or, with `replace`, over the file that has it. Nothing is made before it
-/// is known where that leads.
+/// Which file a picture becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    /// A new one: of that name, or with a number after it when files have it.
+    New,
+    /// A new one of that name and no other ([`free_name`] gave it).
+    Exactly,
+    /// The one of that name, whether it is there or not.
+    Over,
+}
+
+/// `name`, with a number after it when files have it in `<project>/<folder>`:
+/// the file a new picture becomes, for one who must know it before.
+pub fn free_name(project: &Path, folder: &str, name: &str, media_type: &str) -> String {
+    let dir = project.join(folder);
+    let taken = |n: &String| {
+        let file = dir.join(format!("{n}.{}", ending(media_type)));
+        std::fs::symlink_metadata(file).is_ok()
+    };
+    let mut names = (1..1000).map(|n| numbered(name, n));
+    names.find(|n| !taken(n)).unwrap_or_else(|| name.into())
+}
+
+fn numbered(name: &str, n: usize) -> String {
+    match n {
+        1 => name.to_string(),
+        n => format!("{name}-{n}"),
+    }
+}
+
+/// Write a picture into `<project>/<folder>` as `naming` says. Nothing is
+/// made before it is known where that leads.
 pub fn write_into(
     project: &Path,
     folder: &str,
     name: &str,
     bytes: &[u8],
     media_type: &str,
-    replace: bool,
+    naming: Naming,
     reserved: &[PathBuf],
 ) -> ApiResult<Saved> {
     use std::io::Write;
@@ -306,10 +317,8 @@ pub fn write_into(
     let root = crate::claude::paths::canonicalize(project).map_err(failed)?;
     // A link out of the project is not inside it.
     let place = || -> ApiResult<PathBuf> {
-        let real = leads_to(&dir).map_err(failed)?;
-        if !real.starts_with(&root) {
-            return Err(invalid_folder("That folder leads out of the project."));
-        }
+        let real = crate::claude::paths::leads_to(&dir).filter(|r| r.starts_with(&root));
+        let real = real.ok_or_else(|| invalid_folder("That folder leads out of the project."))?;
         crate::user_file::check_place(&real.join(name), reserved)
             .map_err(|e| ApiError::unprocessable("invalid_folder", e))?;
         Ok(real)
@@ -322,7 +331,7 @@ pub fn write_into(
         path: path.to_string_lossy().into_owned(),
         file: relative.join(file).to_string_lossy().replace('\\', "/"),
     };
-    if replace {
+    if naming == Naming::Over {
         let file = format!("{name}.{ending}");
         let path = real.join(&file);
         // Never what a link of that name leads to, nor a folder.
@@ -340,12 +349,9 @@ pub fn write_into(
         }
         return Ok(saved(&path, &file));
     }
-    for n in 1..1000 {
-        let file = if n == 1 {
-            format!("{name}.{ending}")
-        } else {
-            format!("{name}-{n}.{ending}")
-        };
+    let names = if naming == Naming::New { 1000 } else { 2 };
+    for n in 1..names {
+        let file = format!("{}.{ending}", numbered(name, n));
         let path = real.join(&file);
         match std::fs::OpenOptions::new()
             .write(true)
@@ -360,10 +366,11 @@ pub fn write_into(
             Err(e) => return Err(failed(e)),
         }
     }
-    Err(ApiError::conflict(
-        "name_taken",
-        "Too many pictures have this name.",
-    ))
+    let why = match naming {
+        Naming::New => "Too many pictures have this name.",
+        _ => "A file has this name by now.",
+    };
+    Err(ApiError::conflict("name_taken", why))
 }
 
 #[cfg(test)]
@@ -398,11 +405,11 @@ mod tests {
     #[test]
     fn a_picture_is_saved_beside_the_others_never_over_one() {
         let dir = tempfile::tempdir().unwrap();
-        let write = |folder: &str, bytes: &[u8], replace: bool| {
+        let write = |folder: &str, bytes: &[u8], naming: Naming| {
             let name = "blue-circle";
-            write_into(dir.path(), folder, name, bytes, "image/png", replace, &[])
+            write_into(dir.path(), folder, name, bytes, "image/png", naming, &[])
         };
-        let save = |folder: &str| write(folder, PNG, false);
+        let save = |folder: &str| write(folder, PNG, Naming::New);
         assert_eq!(save("pictures").unwrap().file, "pictures/blue-circle.png");
         assert_eq!(save("pictures").unwrap().file, "pictures/blue-circle-2.png");
         assert_eq!(
@@ -413,17 +420,27 @@ mod tests {
             std::fs::read(dir.path().join("pictures/blue-circle-2.png")).unwrap(),
             PNG
         );
+        // The name it will get is known before, and is then the one it gets.
+        let free = free_name(dir.path(), "pictures", "blue-circle", "image/png");
+        assert_eq!(free, "blue-circle-3");
+        assert_eq!(free_name(dir.path(), "none", "x", "image/png"), "x");
+        let taken = write("pictures", PNG, Naming::Exactly).unwrap_err();
+        assert_eq!(taken.code, "name_taken");
+        assert!(!dir.path().join("pictures/blue-circle-3.png").exists());
         for out in ["../x", "/etc", "a/../../x"] {
             assert!(save(out).is_err(), "{out}");
         }
         // Over it only when that is asked for, and only over a file.
         let newer = [PNG, b" newer"].concat();
-        let saved = write("pictures", &newer, true).unwrap();
+        let saved = write("pictures", &newer, Naming::Over).unwrap();
         assert_eq!(saved.file, "pictures/blue-circle.png");
         assert_eq!(std::fs::read(&saved.path).unwrap(), newer);
-        assert!(write("new", PNG, true).is_ok(), "or where there is none");
+        assert!(
+            write("new", PNG, Naming::Over).is_ok(),
+            "or where there is none"
+        );
         std::fs::create_dir_all(dir.path().join("art/blue-circle.png")).unwrap();
-        assert!(write("art", PNG, true).is_err());
+        assert!(write("art", PNG, Naming::Over).is_err());
         let left = std::fs::read_dir(dir.path().join("pictures")).unwrap();
         assert_eq!(left.count(), 2, "nothing half written");
         let kept = write_into(
@@ -432,7 +449,7 @@ mod tests {
             "x",
             PNG,
             "image/png",
-            false,
+            Naming::New,
             &[crate::claude::paths::canonicalize(dir.path()).unwrap()],
         );
         assert!(kept.is_err(), "nor into a folder that is not for files");
@@ -440,8 +457,17 @@ mod tests {
         let config = dir.path().join("config");
         std::fs::create_dir(&config).unwrap();
         let reserved = [crate::claude::paths::canonicalize(&config).unwrap()];
-        let into =
-            |folder: &str| write_into(dir.path(), folder, "x", PNG, "image/png", false, &reserved);
+        let into = |folder: &str| {
+            write_into(
+                dir.path(),
+                folder,
+                "x",
+                PNG,
+                "image/png",
+                Naming::New,
+                &reserved,
+            )
+        };
         assert!(into("config/skills/art").is_err());
         assert_eq!(std::fs::read_dir(&config).unwrap().count(), 0);
     }
@@ -456,19 +482,28 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         std::os::unix::fs::symlink(&out, project.join("link")).unwrap();
         for folder in ["link", "link/new/deeper"] {
-            assert!(write_into(&project, folder, "x", PNG, "image/png", false, &[]).is_err());
+            assert!(write_into(&project, folder, "x", PNG, "image/png", Naming::New, &[]).is_err());
         }
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "nothing made");
         // One that leads elsewhere inside it is.
         std::fs::create_dir(project.join("art")).unwrap();
         std::os::unix::fs::symlink("art", project.join("inside")).unwrap();
-        let saved = write_into(&project, "inside/new", "x", PNG, "image/png", false, &[]).unwrap();
+        let saved = write_into(
+            &project,
+            "inside/new",
+            "x",
+            PNG,
+            "image/png",
+            Naming::New,
+            &[],
+        )
+        .unwrap();
         assert!(Path::new(&saved.path).is_file());
         assert!(project.join("art/new/x.png").is_file());
         // What a link of its name leads to is not written over.
         std::fs::write(out.join("theirs.png"), "theirs").unwrap();
         std::os::unix::fs::symlink(out.join("theirs.png"), project.join("art/y.png")).unwrap();
-        assert!(write_into(&project, "art", "y", PNG, "image/png", true, &[]).is_err());
+        assert!(write_into(&project, "art", "y", PNG, "image/png", Naming::Over, &[]).is_err());
         assert_eq!(std::fs::read(out.join("theirs.png")).unwrap(), b"theirs");
     }
 

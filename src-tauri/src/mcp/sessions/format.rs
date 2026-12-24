@@ -109,7 +109,8 @@ pub(crate) fn iso(ms: Option<i64>) -> Option<String> {
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
-fn line(e: &UiEvent, tools: bool) -> Option<Line> {
+/// `made`: a picture among them is one ChatGPT made.
+fn line(e: &UiEvent, tools: bool, made: bool) -> Option<Line> {
     let when =
         e.ts.and_then(stamp)
             .map(|t| format!(" · {t}"))
@@ -140,7 +141,8 @@ fn line(e: &UiEvent, tools: bool) -> Option<Line> {
             ),
         ),
         (UiKind::Error, _) => (true, format!("[error{when}] {}", text?)),
-        (UiKind::Image, UiRole::Assistant) => (false, format!("[it made a picture{when}]")),
+        (UiKind::Image, UiRole::Assistant) if made => (false, format!("[it made a picture{when}]")),
+        (UiKind::Image, UiRole::Assistant) => (false, format!("[a tool gave it a picture{when}]")),
         (UiKind::Compact, _) => (false, format!("[the conversation was compacted{when}]")),
         (UiKind::Tool, _) if tools => {
             let t = e.tool.as_ref()?;
@@ -168,10 +170,14 @@ fn line(e: &UiEvent, tools: bool) -> Option<Line> {
 /// The entries of a page of events (the main conversation's, not its
 /// subagents').
 pub(crate) fn lines(events: &[UiEvent], tools: bool) -> Vec<Line> {
+    let made: Vec<&str> = crate::chatgpt::events::made_in(events)
+        .iter()
+        .map(|d| d.event.id.as_str())
+        .collect();
     events
         .iter()
         .filter(|e| e.agent_id.is_none())
-        .filter_map(|e| line(e, tools))
+        .filter_map(|e| line(e, tools, made.contains(&e.id.as_str())))
         .collect()
 }
 
@@ -267,15 +273,9 @@ pub(crate) fn answer_of(events: &[UiEvent]) -> Option<String> {
 
 /// The pictures it made in `events`: their addresses in the API.
 pub(crate) fn pictures_in(events: &[UiEvent]) -> Vec<String> {
-    events
-        .iter()
-        .filter(|e| e.agent_id.is_none() && e.kind == UiKind::Image && e.role != UiRole::User)
-        .map(|e| {
-            e.image
-                .as_ref()
-                .map(|i| i.reference.clone())
-                .unwrap_or_default()
-        })
+    let made = crate::chatgpt::events::made_in(events).into_iter();
+    made.filter(|d| d.event.agent_id.is_none())
+        .map(|d| d.image.reference.clone())
         .collect()
 }
 

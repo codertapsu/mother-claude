@@ -87,11 +87,18 @@ fn references(
     Ok((names, shown))
 }
 
-/// Whether the session's role may write there (a role of a team only).
-fn may_write(state: &AppState, me: &Me, cwd: &str, folder: &str) -> Result<(), ToolError> {
-    let file = Path::new(cwd).join(folder).join("picture.png");
+/// Whether the session's role may write the file `name` there (a role of a
+/// team only).
+fn may_write(
+    state: &AppState,
+    session: &str,
+    cwd: &str,
+    folder: &str,
+    name: &str,
+) -> Result<(), ToolError> {
+    let file = Path::new(cwd).join(folder).join(name);
     let input = json!({ "file_path": file.to_string_lossy() });
-    match guard::decide(state, &me.session, "Write", &input, Some(cwd)) {
+    match guard::decide(state, session, "Write", &input, Some(cwd)) {
         Some(why) => Err(ToolError::new("not_yours", why)),
         None => Ok(()),
     }
@@ -119,7 +126,9 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     let usual = || guard::place_for(state, &me.session, &cwd, FOLDER);
     let folder = a.folder.unwrap_or_else(usual);
     images::inside(&folder).map_err(as_told)?;
-    may_write(state, me, &cwd, &folder)?;
+    // Before anything is asked or drawn: under the name it most likely gets.
+    let likely = name_for(a.name.as_deref(), &[]) + ".png";
+    may_write(state, &me.session, &cwd, &folder, &likely)?;
     let (st, dir, paths) = (state.clone(), cwd.clone(), a.references);
     let (names, shown) = tokio::task::spawn_blocking(move || references(&st, &dir, &paths))
         .await
@@ -159,7 +168,7 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     let words = [picture.prompt.as_deref(), Some(&a.prompt)];
     let name = name_for(a.name.as_deref(), &words);
     let prompt = picture.prompt.clone();
-    let saved = write(state, cwd, folder, name, picture, false).await?;
+    let saved = write_new(state, me, cwd, folder, name, picture).await?;
     approve::audit(
         state,
         "image.create",
@@ -190,20 +199,45 @@ fn name_for(given: Option<&str>, words: &[Option<&str>]) -> String {
         .unwrap_or_else(|| "picture".into())
 }
 
-async fn write(
+/// Write a picture as a new file, one the session's role may make under the
+/// very name it gets.
+async fn write_new(
     state: &AppState,
+    me: &Me,
     cwd: String,
     folder: String,
     name: String,
     picture: images::Bytes,
-    replace: bool,
 ) -> Result<images::Saved, ToolError> {
-    let reserved = crate::orchestration::projects::reserved(state);
-    let (bytes, media_type) = (picture.bytes, picture.media_type);
+    let mut left = 5;
+    loop {
+        let free = images::free_name(Path::new(&cwd), &folder, &name, picture.media_type);
+        let file = format!("{free}.{}", images::ending(picture.media_type));
+        may_write(state, &me.session, &cwd, &folder, &file)?;
+        let naming = images::Naming::Exactly;
+        match write(state, &cwd, &folder, &free, &picture, naming).await {
+            // Somebody made that one meanwhile.
+            Err(e) if e.code == "name_taken" && left > 0 => left -= 1,
+            done => return done,
+        }
+    }
+}
+
+async fn write(
+    state: &AppState,
+    cwd: &str,
+    folder: &str,
+    name: &str,
+    picture: &images::Bytes,
+    naming: images::Naming,
+) -> Result<images::Saved, ToolError> {
     let project = std::path::PathBuf::from(cwd);
+    let reserved = crate::orchestration::projects::reserved_inside(state, &project);
+    let (folder, name) = (folder.to_string(), name.to_string());
+    let (bytes, media_type) = (picture.bytes.clone(), picture.media_type);
     let written = tokio::task::spawn_blocking(move || {
         images::write_into(
-            &project, &folder, &name, &bytes, media_type, replace, &reserved,
+            &project, &folder, &name, &bytes, media_type, naming, &reserved,
         )
     });
     let written = written.await;
@@ -240,13 +274,21 @@ pub(super) async fn save(state: &AppState, me: &Me, a: Save) -> Result<Value, To
     images::inside(&folder).map_err(as_told)?;
     let picture = images::read(state, id, &one.turn, &one.item, 0);
     let picture = picture.await.map_err(as_told)?;
-    let name = name_for(a.name.as_deref(), &[one.prompt.as_deref()]);
+    let named = name_for(a.name.as_deref(), &[one.prompt.as_deref()]);
+    let (naming, name) = match a.replace {
+        true => (images::Naming::Over, named),
+        // The very file it makes is the one that is asked for.
+        false => {
+            let free = images::free_name(Path::new(&kept.cwd), &folder, &named, picture.media_type);
+            (images::Naming::Exactly, free)
+        }
+    };
     let file = format!("{name}.{}", images::ending(picture.media_type));
     let path = Path::new(&kept.cwd).join(&folder).join(file);
     let path = path.to_string_lossy();
     let what = one.prompt.as_deref().unwrap_or("A picture");
     may_save(state, id, kept.access, &kept.cwd, &path, what, a.replace).await?;
-    let saved = write(state, kept.cwd, folder, name, picture, a.replace).await?;
+    let saved = write(state, &kept.cwd, &folder, &name, &picture, naming).await?;
     Ok(json!({ "file": saved.file, "path": saved.path }))
 }
 

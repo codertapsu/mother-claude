@@ -171,31 +171,20 @@ pub async fn made(state: &AppState, id: &str) -> ApiResult<Vec<Made>> {
     made.ok_or_else(|| ApiError::no_such_session(id))
 }
 
-/// Those of a history, the newest first: a call of the picture tool, and the
-/// picture right after it.
-fn made_in(events: &[UiEvent]) -> Vec<Made> {
-    let mut prompt = None;
-    let mut out = Vec::new();
-    for e in events {
-        if let Some(tool) = &e.tool {
-            let words = tool.input.as_ref().and_then(|i| i.get("prompt"));
-            let words = words.and_then(Value::as_str).unwrap_or("").to_string();
-            prompt = (tool.name == events::PICTURE_TOOL).then_some(words);
-        }
-        let place = e.image.as_ref().map(|i| i.reference.rsplit('/'));
-        let (Some(mut place), Some(prompt)) = (place, prompt.as_ref()) else {
-            continue;
-        };
-        if let (Some(_), Some(item), Some(turn)) = (place.next(), place.next(), place.next()) {
-            out.push(Made {
-                turn: turn.to_string(),
-                item: item.to_string(),
-                prompt: Some(prompt.clone()).filter(|p| !p.trim().is_empty()),
-            });
-        }
-    }
-    out.reverse();
-    out
+/// Those of a history ([`events::made_in`]), the newest first.
+fn made_in(all: &[UiEvent]) -> Vec<Made> {
+    let named = |d: events::Drawn<'_>| {
+        let mut place = d.image.reference.rsplit('/').skip(1);
+        Some(Made {
+            item: place.next()?.to_string(),
+            turn: place.next()?.to_string(),
+            prompt: Some(d.prompt.to_string()).filter(|p| !p.trim().is_empty()),
+        })
+    };
+    let made = events::made_in(all).into_iter().filter_map(named);
+    let mut made: Vec<Made> = made.collect();
+    made.reverse();
+    made
 }
 
 /// Read it from Codex, unless it is here.
@@ -387,6 +376,12 @@ mod tests {
                     "failure": { "message": "No." } }),
             ),
             item("t2", picture("p3", "")),
+            // One the person shows it next is none of its own.
+            item(
+                "t3",
+                json!({ "type": "userMessage", "id": "u2", "content": [
+                    { "type": "image", "url": "data:image/png;base64,QUJD" }] }),
+            ),
         ]
         .concat();
         let made = made_in(&all);
