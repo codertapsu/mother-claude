@@ -61,6 +61,9 @@ pub fn router() -> Router<AppState> {
         )
 }
 
+/// How long [`known`] goes by what it knows.
+const KNOWN_FOR_MS: i64 = 30 * 60_000;
+
 /// How ChatGPT stands on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,9 +111,22 @@ pub struct View {
     pub error: Option<String>,
 }
 
+/// How it stands as known already, for an overview somebody asks for now and
+/// then (`machines::resources`): Codex is looked for, and its account read,
+/// only when that was never done or is half an hour ago.
+pub async fn known(state: &AppState) -> View {
+    account::refresh_if_older(state, KNOWN_FOR_MS);
+    let found = state.chatgpt.found_within(KNOWN_FOR_MS).await;
+    view_of(state, found, false)
+}
+
 /// The view as `ctx` may see it.
 pub async fn view(state: &AppState, desktop: bool) -> View {
     let found = state.chatgpt.found(false).await;
+    view_of(state, found, desktop)
+}
+
+fn view_of(state: &AppState, found: Found, desktop: bool) -> View {
     let enabled = state.chatgpt.is_on();
     let known = &state.chatgpt.account;
     let standing = match &found {

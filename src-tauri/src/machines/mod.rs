@@ -47,6 +47,7 @@ pub mod moves;
 pub mod pairing;
 pub mod protocol;
 pub mod relay_pin;
+pub mod resources;
 pub mod revocation;
 pub mod roots;
 pub mod routes;
@@ -169,6 +170,9 @@ pub struct MachinesState {
     pub copies: copies::CopiesState,
     /// Commands run on another computer, or for one (`machines/work/`).
     pub work: work::WorkState,
+    /// What this computer has, and what the paired ones said they have
+    /// (`resources`), in memory only.
+    pub resources: resources::Inventory,
     /// Introductions to another computer, received from paired ones
     /// (`intro`).
     pub(crate) intros: intro::Intros,
@@ -217,6 +221,7 @@ impl MachinesState {
             sync: sync::SyncState::load(data_dir),
             copies: copies::CopiesState::load(data_dir),
             work: work::WorkState::load(data_dir),
+            resources: resources::Inventory::default(),
             intros: intro::Intros::default(),
             bulk_streams: std::sync::Arc::new(AtomicU64::new(0)),
             relay_pin: std::sync::Arc::default(),

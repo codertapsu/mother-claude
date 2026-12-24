@@ -90,6 +90,8 @@ pub fn api_router() -> Router<AppState> {
         .merge(super::work::routes::api_router())
         // Copies kept current (Phase 3b).
         .merge(super::copies::routes::api_router())
+        // What this computer has (docs/PLAN-TOGETHER.md).
+        .merge(super::resources::api_router())
 }
 
 /// The largest request forwarded to another machine (a message with images).

@@ -45,8 +45,9 @@ async fn boot() -> (String, AppState) {
     (format!("http://{addr}"), st)
 }
 
-const READS: [&str; 5] = [
+const READS: [&str; 6] = [
     "/api/host",
+    "/api/host/resources",
     "/api/capacity",
     "/api/routing/policy",
     "/api/routing/report",
@@ -192,4 +193,72 @@ async fn the_desktop_token_does_not_work_through_a_tunnel() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(st.scheduler.limits().user_cap, 3, "unchanged");
+}
+
+/// What this computer has: how much, how full and which versions — never
+/// where something is or who somebody is.
+#[tokio::test]
+async fn what_this_computer_has_is_said_in_names_and_numbers() {
+    use mother_claude_lib::claude::model::{PlanUsageSource, PlanWindow};
+    use mother_claude_lib::machines::resources::Program;
+    use mother_claude_lib::orchestration::host::{HostSample, GIB};
+
+    let (base, st) = boot().await;
+    let read = || async {
+        reqwest::Client::new()
+            .get(format!("{base}/api/host/resources"))
+            .bearer_auth(&st.auth.token)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    // Before anything was measured it says so, and invents nothing.
+    let v = read().await;
+    assert_eq!(v["hardware"]["memory"], 0);
+    assert!(v["room"].get("fits").is_none(), "{v}");
+    assert_eq!(v["chatgpt"]["state"], "missing");
+    assert_eq!(v["claude"], json!([{ "account": "Default" }]));
+
+    st.scheduler.host.set(HostSample {
+        sampled_at: 1,
+        total_memory: 24 * GIB,
+        available_memory: 5 * GIB,
+        cpus: 12,
+        busy: Some(31.5),
+        ..Default::default()
+    });
+    st.machines.resources.use_programs(vec![Program {
+        name: "docker".into(),
+        label: "Docker".into(),
+        version: Some("29.10.2".into()),
+        running: Some(false),
+    }]);
+    let now = chrono::Utc::now().timestamp_millis();
+    st.usage
+        .set_data_for_test(mother_claude_lib::claude::usage::UsageData {
+            windows: vec![PlanWindow {
+                key: "five_hour".into(),
+                label: "Current session".into(),
+                pct: 42.0,
+                resets_at: Some(now + 3_600_000),
+                ..Default::default()
+            }],
+            extra_usage: None,
+            fetched_at: now - 60_000,
+            source: PlanUsageSource::Live,
+        });
+    let v = read().await;
+    assert_eq!(v["hardware"]["cpus"], 12);
+    assert_eq!(v["room"]["busy"], 31.5);
+    // 5 GB free, 2 kept, 600 MB each.
+    assert_eq!(v["room"]["fits"], 5);
+    assert_eq!(
+        v["programs"],
+        json!([{ "name": "docker", "label": "Docker", "version": "29.10.2", "running": false }])
+    );
+    assert_eq!(v["claude"][0]["windows"][0]["pct"], 42.0);
+    assert_eq!(v["claude"][0]["readAt"], now - 60_000);
 }

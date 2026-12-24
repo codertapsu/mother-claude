@@ -14,8 +14,10 @@
 //! measured. "Free" is what the system can hand a new process without
 //! swapping (`sysinfo`'s available memory: free plus reclaimable caches).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -30,6 +32,11 @@ pub const DEFAULT_SESSION: u64 = 600 * MIB;
 /// one runaway process must not stop everything.
 const MIN_ESTIMATE: u64 = 100 * MIB;
 const MAX_ESTIMATE: u64 = 8 * GIB;
+/// How many readings of the processors a sample's `busy` is the mean of: half
+/// a minute of the loop's.
+const BUSY_OVER: usize = 6;
+/// Two readings closer than this say nothing.
+const BUSY_APART: Duration = Duration::from_millis(400);
 /// The most role sessions memory ever admits at once (plan §9).
 pub const HARDWARE_CAP_MAX: usize = 16;
 
@@ -54,6 +61,10 @@ pub struct HostSample {
     pub used_memory: u64,
     /// Logical CPUs.
     pub cpus: usize,
+    /// Percent of them in use, the mean of the last half minute; `None`
+    /// until there are two readings to compare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy: Option<f64>,
     /// 1-, 5- and 15-minute load averages; `None` where the system keeps
     /// none (Windows).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,6 +120,8 @@ pub struct HostMonitor {
     sys: Mutex<Option<sysinfo::System>>,
     /// Whether creating it failed (said once in the log).
     unavailable: AtomicBool,
+    /// The processors' last readings, and when the newest was taken.
+    busy: Mutex<(Option<Instant>, VecDeque<f64>)>,
     last: RwLock<HostSample>,
 }
 
@@ -184,6 +197,7 @@ impl HostMonitor {
                 })
                 .collect();
             sessions.sort_by_key(|s| std::cmp::Reverse(s.rss_bytes));
+            sample.busy = self.busy(sys);
             sample.total_memory = sys.total_memory();
             sample.available_memory = sys.available_memory();
             sample.used_memory = sys.used_memory();
@@ -192,6 +206,24 @@ impl HostMonitor {
         drop(guard);
         self.set(sample.clone());
         sample
+    }
+
+    /// Percent of the processors in use: read against the reading before.
+    fn busy(&self, sys: &mut sysinfo::System) -> Option<f64> {
+        let mut guard = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        let (last, readings) = &mut *guard;
+        if last.is_none_or(|t| t.elapsed() >= BUSY_APART) {
+            sys.refresh_cpu_usage();
+            let now = f64::from(sys.global_cpu_usage());
+            // The first one has nothing to compare with.
+            if last.replace(Instant::now()).is_some() && now.is_finite() {
+                readings.push_back(now.clamp(0.0, 100.0));
+                if readings.len() > BUSY_OVER {
+                    readings.pop_front();
+                }
+            }
+        }
+        (!readings.is_empty()).then(|| readings.iter().sum::<f64>() / readings.len() as f64)
     }
 }
 
@@ -268,5 +300,11 @@ mod tests {
         assert_eq!(monitor.last(), s);
         #[cfg(not(windows))]
         assert!(s.load.is_some());
+        // How busy it is takes a second reading, a while after the first.
+        assert_eq!(s.busy, None);
+        assert_eq!(monitor.sample(&[], 43).busy, None);
+        std::thread::sleep(BUSY_APART);
+        let busy = monitor.sample(&[], 44).busy.unwrap();
+        assert!((0.0..=100.0).contains(&busy), "{busy}");
     }
 }

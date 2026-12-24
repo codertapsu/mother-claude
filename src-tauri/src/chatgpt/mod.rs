@@ -151,14 +151,20 @@ impl ChatGpt {
 
     /// Where Codex is and which one (`fresh`: look again now).
     pub async fn found(&self, fresh: bool) -> Found {
+        self.found_within(if fresh { 0 } else { FOUND_FOR_MS })
+            .await
+    }
+
+    /// [`Self::found`], as it was looked for within `max_ms`.
+    pub async fn found_within(&self, max_ms: i64) -> Found {
         let known = |g: MutexGuard<'_, Option<(i64, Found)>>, since: i64| {
             g.as_ref()
                 .filter(|(at, _)| *at >= since)
                 .map(|(_, f)| f.clone())
         };
         let asked = now_ms();
-        if !fresh {
-            if let Some(f) = known(lock(&self.found), asked - FOUND_FOR_MS) {
+        if max_ms > 0 {
+            if let Some(f) = known(lock(&self.found), asked - max_ms) {
                 return f;
             }
         }

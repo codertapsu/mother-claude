@@ -1,0 +1,284 @@
+//! What a computer has (docs/PLAN-TOGETHER.md, docs/MACHINES.md "What each
+//! computer has"): its processors and memory and how much of them is free
+//! now, the programs a run can use there, its ChatGPT, and how full each
+//! Claude plan is.
+//!
+//! * **Names, versions and numbers only**: never a path, a file, the
+//!   environment, an email or an account's id. It goes to this computer's own
+//!   dashboard (`GET /api/host/resources`) and to a paired computer that may
+//!   see its sessions, and is never written to disk.
+//! * **The load** is the scheduler's own sample of every five seconds
+//!   (`orchestration::host`); nothing is measured for a question.
+//! * **The programs** ([`programs`]) are a fixed list looked for on the
+//!   `PATH` a run has, asked for their versions once an hour — and only on a
+//!   computer that is paired, or whose user looks.
+//! * **ChatGPT and the plans** are what is known already: a question about
+//!   this computer starts no Codex and reads no plan, but for ChatGPT's
+//!   account when nothing was read of it for half an hour.
+
+use axum::extract::State;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::chatgpt::routes::Standing;
+use crate::claude::model::{PlanUsage, PlanWindow, SessionStatus};
+use crate::orchestration::{capacity, host};
+use crate::server::auth::Authed;
+use crate::state::AppState;
+
+pub mod programs;
+
+pub use programs::{Program, Programs};
+
+/// The dashboard's route (merged into `/api` by `machines::routes`).
+pub fn api_router() -> Router<AppState> {
+    Router::new().route("/host/resources", get(get_here))
+}
+
+/// `GET /api/host/resources`: [`Resources`] of this computer.
+async fn get_here(Authed(_): Authed, State(state): State<AppState>) -> Json<Resources> {
+    Json(here(&state).await)
+}
+
+/// A computer as others see it. Read tolerantly: another version may say
+/// more, or less.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Resources {
+    /// Epoch ms by that computer's clock.
+    pub at: i64,
+    pub hardware: Hardware,
+    pub room: Room,
+    /// What of the known list is there; none while they are looked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub programs: Option<Vec<Program>>,
+    pub chatgpt: ChatGptThere,
+    /// Its Claude sign-ins, the Default first.
+    pub claude: Vec<ClaudeThere>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hardware {
+    /// Logical processors.
+    pub cpus: usize,
+    /// `arm64`, `x86_64`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub arch: String,
+    /// Bytes; 0 before the first sample.
+    pub memory: u64,
+}
+
+/// What of it is free now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Room {
+    /// Memory a new process can get without swapping, in bytes.
+    pub free_memory: u64,
+    /// Percent of its processors in use over the last half minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy: Option<f64>,
+    /// Bytes free on the disk Mother Claude keeps its work folders on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_disk: Option<u64>,
+    /// Sessions open there, and those of them that work.
+    pub sessions: usize,
+    pub working: usize,
+    /// How many more sessions of teams fit there now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fits: Option<usize>,
+}
+
+/// ChatGPT on a computer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatGptThere {
+    /// [`Standing`] in its own words (`ready`, `off`, `missing`, …); empty
+    /// from a computer that does not say.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// The plan makes pictures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<PlanWindow>,
+    /// The plan is used up for now (until the window that is full resets).
+    pub used_up: bool,
+}
+
+impl ChatGptThere {
+    /// Turned on, signed in and answering.
+    pub fn is_ready(&self) -> bool {
+        self.state == "ready"
+    }
+}
+
+/// A Claude sign-in on a computer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClaudeThere {
+    /// The name its user gave the account.
+    pub account: String,
+    /// How full its plan is, as last read; empty when nothing is known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<PlanWindow>,
+    /// Epoch ms of that reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+}
+
+/// The standing in the word the API uses for it.
+fn word(standing: Standing) -> String {
+    serde_json::to_value(standing)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn windows_of(usage: &PlanUsage) -> Vec<PlanWindow> {
+    match usage.available {
+        true => usage.windows.clone(),
+        false => Vec::new(),
+    }
+}
+
+/// This computer, as it is now.
+pub async fn here(state: &AppState) -> Resources {
+    let sample = state.scheduler.host.last();
+    let limits = state.scheduler.limits();
+    let (sessions, working) = {
+        let snap = state.snapshot.read().await;
+        let open = |s: SessionStatus| {
+            !matches!(
+                s,
+                SessionStatus::Ended | SessionStatus::Failed | SessionStatus::Stopped
+            )
+        };
+        snap.sessions
+            .iter()
+            .filter(|s| open(s.status))
+            .fold((0, 0), |(all, busy), s| {
+                (
+                    all + 1,
+                    busy + usize::from(s.status == SessionStatus::Working),
+                )
+            })
+    };
+    let fits = capacity::memory_facts(&sample, &limits)
+        .map(|m| host::headroom(m.available, m.reserve, m.estimate).min(host::HARDWARE_CAP_MAX));
+    let disk = state.auth.config_dir.clone();
+    let free_disk = match disk {
+        Some(dir) => tokio::task::spawn_blocking(move || super::setup::checks::free_space(&dir))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let chatgpt = {
+        let v = crate::chatgpt::routes::known(state).await;
+        ChatGptThere {
+            state: word(v.state),
+            plan: v.account.and_then(|a| a.plan),
+            images: v.images,
+            windows: v.usage.as_ref().map(windows_of).unwrap_or_default(),
+            used_up: state.chatgpt.account.used_up().is_some(),
+        }
+    };
+    let claude = state
+        .accounts
+        .accounts()
+        .into_iter()
+        .map(|a| {
+            let usage = crate::claude::usage::current_for(state, &a.id);
+            ClaudeThere {
+                account: a.name,
+                windows: windows_of(&usage),
+                read_at: usage.stream_at.max(usage.fetched_at),
+            }
+        })
+        .collect();
+    Resources {
+        at: chrono::Utc::now().timestamp_millis(),
+        hardware: Hardware {
+            cpus: sample.cpus,
+            arch: arch().to_string(),
+            memory: sample.total_memory,
+        },
+        room: Room {
+            free_memory: sample.available_memory,
+            busy: sample.busy,
+            free_disk,
+            sessions,
+            working,
+            fits,
+        },
+        programs: state.machines.resources.programs(state).await,
+        chatgpt,
+        claude,
+    }
+}
+
+/// The processor's kind, in the name people use for it.
+fn arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// What this computer keeps in memory about itself and the paired ones.
+#[derive(Debug, Default)]
+pub struct Inventory {
+    programs: Programs,
+}
+
+impl Inventory {
+    /// From now on, look for programs for real (the app, at startup).
+    pub fn enable_for_real(&self) {
+        self.programs.enable_for_real();
+    }
+
+    /// Say these are the programs here (tests).
+    #[doc(hidden)]
+    pub fn use_programs(&self, programs: Vec<Program>) {
+        self.programs.use_these(programs);
+    }
+
+    /// The programs here, as last looked for; none before the first look.
+    /// Looks again in the background when that is an hour ago.
+    pub async fn programs(&self, state: &AppState) -> Option<Vec<Program>> {
+        self.programs.known(state).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn another_version_is_read_as_far_as_it_goes() {
+        let r: Resources = serde_json::from_value(json!({
+            "at": 5, "hardware": { "cpus": 8, "gpus": ["x"] },
+            "room": { "freeMemory": 10 }, "chatgpt": { "state": "resting" },
+            "claude": [{ "account": "Default" }], "robots": 3,
+        }))
+        .unwrap();
+        assert_eq!((r.hardware.cpus, r.room.free_memory), (8, 10));
+        assert!(!r.chatgpt.is_ready());
+        assert_eq!(r.claude[0].account, "Default");
+        assert_eq!(r.programs, None);
+        assert_eq!(
+            serde_json::from_value::<Resources>(json!({})).unwrap(),
+            Resources::default()
+        );
+    }
+
+    #[test]
+    fn a_standing_is_said_in_its_own_word() {
+        assert_eq!(word(Standing::Ready), "ready");
+        assert_eq!(word(Standing::SignedOut), "signedOut");
+    }
+}

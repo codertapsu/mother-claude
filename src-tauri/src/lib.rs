@@ -314,6 +314,8 @@ pub fn run() {
     app_state.machines.enable_sync_watch();
     // Copies are kept current after each turn (tests drive their rounds).
     app_state.machines.enable_copies();
+    // What this computer has: its programs are asked for their versions.
+    app_state.machines.resources.enable_for_real();
     // *Start Mother Claude when you sign in, in the tray*: the switch writes
     // the system's login item (tests only record it), and a run the login
     // item started has no window, only a tray icon.

@@ -423,9 +423,14 @@ async fn ask(state: &AppState) -> Result<Read, RpcError> {
 
 /// Read it in the background when what is known is old.
 pub fn refresh_if_old(state: &AppState) {
+    refresh_if_older(state, FRESH_MS);
+}
+
+/// [`refresh_if_old`], for one who asks less of it than somebody looking.
+pub fn refresh_if_older(state: &AppState, than_ms: i64) {
     let old = {
         let known = state.chatgpt.account.lock();
-        !known.reading && now_ms() - known.read_at >= FRESH_MS
+        !known.reading && now_ms() - known.read_at >= than_ms
     };
     if old && state.chatgpt.is_on() {
         let state = state.clone();
