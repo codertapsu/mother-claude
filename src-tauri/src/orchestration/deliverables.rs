@@ -134,7 +134,9 @@ pub fn place_of(state: &AppState, team: &Team, id: u64, n: usize) -> Result<Path
     let folder = role.and_then(|r| team.folder_of(r)).and_then(here);
     let own = role.and_then(|r| checkout_of(team, r)).map(|c| c.path);
     let merged = task.status == TaskStatus::Done && task.unmerged().is_none();
-    let places = if merged { [folder, own] } else { [own, folder] };
+    // Work that is not merged yet is in its role's own checkout alone: the
+    // folder still has the file as it was before.
+    let places = if merged { [folder, own] } else { [own, None] };
     places
         .into_iter()
         .flatten()

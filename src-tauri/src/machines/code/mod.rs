@@ -15,7 +15,8 @@
 //! what its session did comes back as a snapshot of that worktree and
 //! becomes a branch on the asking computer, moved only forward. A team that
 //! works for another gets a copy of its repository on this computer
-//! (`copy`).
+//! (`copy`). What a role that cannot commit leaves in the folder it shares
+//! is kept as a commit of ours for its review (`keep`).
 //!
 //! Ported from spike S2 (`spikes/machines/code/roundtrip.mjs`; findings
 //! F1–F9 in `RESULTS-S2.md`). Invariants:
@@ -43,6 +44,7 @@ mod deliver;
 mod git;
 mod include;
 mod init;
+mod keep;
 mod preflight;
 mod repo;
 mod review;
@@ -72,6 +74,7 @@ pub use deliver::{
 pub use git::{Git, GitOp, GitOutput, GitRunner};
 pub use include::{Carried, LOCAL_SETTINGS, WORKTREE_INCLUDE};
 pub use init::{init_repository, FIRST_COMMIT};
+pub use keep::{drop_kept_work, keep_work};
 pub use preflight::{
     branch_relation, checkout_state, target_check, BranchRelation, CheckoutState, TargetCheck,
 };

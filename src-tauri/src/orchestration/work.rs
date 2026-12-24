@@ -74,6 +74,9 @@ pub fn checkout_of(team: &Team, role: &RoleDef) -> Option<Checkout> {
 /// `None`: nothing to read (a role on another computer at the lead's code,
 /// whose results say; no repository, no commit yet, that computer could not
 /// say, or git failed, which is logged).
+///
+/// For a role ChatGPT runs here it is what stands in the folder, committed
+/// or not ([`kept`]): what it finished before is none of this task's.
 pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(String, bool)> {
     if team.in_place_on(role).is_some() {
         return crate::machines::work::roles::lead::head_there(state, team, &role.id)
@@ -81,6 +84,9 @@ pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(
             .map(|head| (head, !role.worktree));
     }
     let c = checkout_of(team, role)?;
+    if let Some(commit) = kept(state, team, role).await {
+        return Some((commit, !c.worktree));
+    }
     let git = state.machines.moves.git();
     let path = c.path.clone();
     let head = tokio::task::spawn_blocking(move || code::head_of(&git, &path))
@@ -94,6 +100,58 @@ pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(
             None
         }
     }
+}
+
+/// The files of a role ChatGPT runs here that nobody committed, as they
+/// stand in its folder: it cannot commit, so Mother Claude keeps them as a
+/// commit of its own ([`code::keep_work`]), which a review reads as any
+/// other role's. `None`: another role, nothing of its own changed there, no
+/// repository, or git failed (logged).
+async fn kept(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+    if !role.is_chatgpt() || role.read_only {
+        return None;
+    }
+    let folder = checkout_of(team, role)?.path;
+    let git = state.machines.moves.git();
+    let (of, id) = (team.id.clone(), role.id.clone());
+    let (paths, owns) = (role.paths.clone(), team.owned_by(role).to_vec());
+    let read = tokio::task::spawn_blocking(move || {
+        let its = |file: &str| {
+            let at: Vec<String> = file.split('/').map(str::to_string).collect();
+            let names = |g: &String| super::guard::glob_matches(g, &at, cfg!(windows));
+            let any = |globs: &[String]| globs.is_empty() || globs.iter().any(names);
+            any(&paths) && any(&owns)
+        };
+        code::keep_work(&git, &folder, &of, &id, &its)
+    });
+    match read.await.ok()? {
+        Ok(commit) => commit,
+        Err(CodeError::NotARepository(_)) => None,
+        Err(e) => {
+            tracing::warn!(role = %role.id, error = %e, "what a role left in its folder could not be kept");
+            None
+        }
+    }
+}
+
+/// `team` is gone, and what was kept of its roles' work with it ([`kept`]):
+/// of every role, as one that is Claude's now may have been ChatGPT's.
+pub async fn forget_team(state: &AppState, team: &Team) {
+    let roles = team.template.roles.iter();
+    let folders: std::collections::BTreeSet<PathBuf> = roles
+        .filter_map(|r| checkout_of(team, r))
+        .map(|c| c.path)
+        .collect();
+    let (git, id) = (state.machines.moves.git(), team.id.clone());
+    let gone = tokio::task::spawn_blocking(move || {
+        for folder in folders {
+            match code::drop_kept_work(&git, &folder, &id) {
+                Ok(_) | Err(CodeError::NotARepository(_)) => {}
+                Err(e) => tracing::debug!(error = %e, "what a team's roles left was not dropped"),
+            }
+        }
+    });
+    let _ = gone.await;
 }
 
 /// Where `task`'s work starts as it is handed to `role`, and the code its
@@ -364,7 +422,17 @@ pub async fn end_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<End
         .await
         .ok()?;
     match read {
-        Ok(state) => Some(End::Read { state, own: c.own }),
+        Ok(mut head) => {
+            // What it leaves is all in the commit kept of it.
+            if let Some(commit) = kept(state, team, role).await {
+                head.head = Some(commit);
+                (head.dirty, head.dirty_count) = (Vec::new(), 0);
+            }
+            Some(End::Read {
+                state: head,
+                own: c.own,
+            })
+        }
         Err(CodeError::NotARepository(_)) => Some(End::NoGit),
         Err(e) => {
             tracing::warn!(role = %role.id, error = %e, "where a task's work ended could not be read");
@@ -570,10 +638,15 @@ pub async fn task_diff(
     let (head, now) = match work.head.clone() {
         Some(h) => (h, false),
         None => {
-            let here = role.and_then(|r| checkout_of(team, r));
-            let head = match here {
-                Some(c) => head_now(state, &c.path).await,
+            let left = match role {
+                Some(r) => kept(state, team, r).await,
                 None => None,
+            };
+            let here = role.and_then(|r| checkout_of(team, r));
+            let head = match (left, here) {
+                (Some(commit), _) => Some(commit),
+                (None, Some(c)) => head_now(state, &c.path).await,
+                (None, None) => None,
             };
             let head = head.ok_or_else(|| {
                 DiffError::NotRecorded(match elsewhere {
@@ -886,6 +959,11 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
         Some(w) => w.in_place,
         None => team.in_place_on(role).is_some(),
     };
+    // What a role of ChatGPT's leaves there is in no commit, and nothing of
+    // ours is written in a folder of another computer: nobody can tell.
+    if in_place && role.is_chatgpt() {
+        return None;
+    }
     if in_place {
         let read = tokio::time::timeout(
             CHANGED_WAIT,

@@ -335,6 +335,7 @@ pub async fn delete_team(
     // project).
     state.teams.threads.remove(&id);
     super::super::gate::forget_team(&state, &team).await;
+    super::super::work::forget_team(&state, &team).await;
     audit(&state, &ctx, "team.remove", json!({ "team": id }));
     note_device_action(&state, &ctx, &format!("removed the team on {}", team.label));
     super::super::delegation::publish_removed(&state, &id);

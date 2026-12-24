@@ -757,6 +757,63 @@ async fn its_work_is_on_the_chatgpt_plan() {
     assert_eq!(costs["total"]["costUsd"], 0.0);
 }
 
+/// It commits nothing, and its review sees what each of its tasks changed
+/// all the same: in the user's repository nothing moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn its_change_is_read_though_it_commits_nothing() {
+    let t = team(json!({})).await;
+    git(&t.project, &["init", "-q", "."]);
+    std::fs::write(t.project.join("brief.md"), "Short.\n").unwrap();
+    git(&t.project, &["add", "-A"]);
+    git(&t.project, &["commit", "-q", "-m", "seed"]);
+    let id = t.works().await;
+    let finishes = |task: u64, file: &str| {
+        let done = json!({ "id": task, "summary": "Wrote it.", "outcome": "done" });
+        format!("[askpatch {file}][mc task_done {done}]")
+    };
+    let post = t.project.join("copy/post.md");
+    t.unasked(&id, &finishes(1, &post.to_string_lossy())).await;
+    // Somebody else's, in the same folder.
+    std::fs::write(t.project.join("notes.md"), "Mine.\n").unwrap();
+    let task = t.board(1).await;
+    assert_eq!(task["status"], "review", "{task:#}");
+    let changed = |task: &Value| task["result"]["changed"].clone();
+    assert_eq!(changed(&task)["files"], 1, "{task:#}");
+    assert_eq!(changed(&task)["names"], json!(["copy/post.md"]));
+    // (The lead's stand-in writes a log there.)
+    let status = git(&t.project, &["status", "--porcelain=v1", "-uall"]);
+    let mine = |l: &&str| !l.contains("fake-claude.log");
+    let left: Vec<&str> = status.lines().filter(mine).collect();
+    assert_eq!(left, ["?? copy/post.md", "?? notes.md"]);
+    let diff = t.m.get(&format!("/teams/{}/tasks/1/diff", t.id)).await;
+    assert!(diff.to_string().contains("+hello"), "{diff:#}");
+
+    // Its next task is told apart from the first, which nobody committed.
+    let second = t.task("Another", "Then this. [say Fine.]").await;
+    t.until(second, "claimed", |t| t["claimedBy"].is_string())
+        .await;
+    t.quiet(&id).await;
+    let other = t.project.join("copy/other.md");
+    t.unasked(&id, &finishes(second, &other.to_string_lossy()))
+        .await;
+    let task = t.board(second).await;
+    assert_eq!(
+        changed(&task)["names"],
+        json!(["copy/other.md"]),
+        "{task:#}"
+    );
+
+    // What was kept goes with the team.
+    let ours = || git(&t.project, &["for-each-ref", "refs/mother-claude/work"]);
+    assert!(ours().contains("/writer"), "{}", ours());
+    for (does, path) in [("POST", "/stop"), ("DELETE", "")] {
+        let path = format!("/teams/{}{path}", t.id);
+        let (s, v) = t.m.call(does, &path, None).await;
+        assert!(s.is_success(), "{v}");
+    }
+    assert_eq!(ours(), "");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_role_of_chatgpts_runs_on_the_computer_that_has_it() {
     let t = team_apart().await;

@@ -80,7 +80,7 @@ fn is_zero(n: &usize) -> bool {
 /// a real filter keeps (Git LFS) may then read as changed until git
 /// refreshes the index. A driver whose name `-c` cannot carry (an `=` in
 /// it) fails the read rather than run.
-fn no_filters(op: &GitOp, top: &Path) -> Result<Vec<String>, CodeError> {
+pub(super) fn no_filters(op: &GitOp, top: &Path) -> Result<Vec<String>, CodeError> {
     let out = op
         .cmd(top)
         .args([

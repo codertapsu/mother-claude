@@ -15259,6 +15259,21 @@ async fn a_task_delivers_the_files_it_names() {
     let real = std::fs::canonicalize(wt.join("docs/login.md")).unwrap();
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].args.last().unwrap(), real.as_os_str());
+    // Work that no folder here has yet, as of a role on another computer, is
+    // saved instead: the project's own README is the one from before it.
+    let set = |there: bool| {
+        f.st.teams.update(&team_id, |t| {
+            let slot = t.roles.get_mut("frontend").unwrap();
+            slot.remote = there.then(Default::default);
+        });
+    };
+    set(true);
+    let second = reveal.replace("deliverables/1", "deliverables/2");
+    let (status, e) = f.call("POST", &second, &f.desktop(), Some(json!({}))).await;
+    set(false);
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "not_delivered", "{e}");
+    assert_eq!(f.st.reveal.recorded().len(), 1, "nothing was shown");
     wait_for("the lead hears the files are there", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(
