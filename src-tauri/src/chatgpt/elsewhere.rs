@@ -11,7 +11,8 @@
 //!   whoever is signed in there.
 //! * **This computer's own first**; another one's only when it cannot, or
 //!   when it is named. A picture comes back as bytes and is saved here
-//!   (`mcp::sessions::picture`); nothing is written into a folder there.
+//!   (`mcp::sessions::picture`); nothing is written into a folder there. So
+//!   do the pictures of an answer ([`bring`]).
 
 use std::time::Duration;
 
@@ -335,6 +336,107 @@ pub async fn draw_there(
     })
 }
 
+// ─── the pictures of an answer ─────────────────────────────────────────────────
+
+/// Where pictures of other computers' conversations are kept here, in the
+/// data folder: `<machine>/<conversation>/`.
+const BROUGHT: &str = "pictures";
+/// How long one that was brought is kept.
+const BROUGHT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Of one answer, at most.
+const BRING_MAX: usize = 8;
+/// How long one may take to come.
+const BRING_IN: Duration = Duration::from_secs(60);
+
+/// The pictures (their addresses in the API, [`super::images`]) that
+/// conversation `id` of the paired computer `machine` made, brought here:
+/// their files, in that order. One that cannot be had is left out. They stay
+/// a week in Mother Claude's data folder: whoever asked copies what it
+/// keeps.
+pub async fn bring(state: &AppState, machine: &str, id: &str, refs: &[String]) -> Vec<String> {
+    let known = m::ids::is_machine_id(machine) && crate::claude::ids::is_session_id(id);
+    let Some(kept) = state.auth.config_dir.as_ref().filter(|_| known) else {
+        return Vec::new();
+    };
+    let kept = kept.join(BROUGHT);
+    let dir = kept.join(machine).join(id);
+    let from = format!("/api/sessions/{id}/pictures/");
+    let mut files = Vec::new();
+    for address in refs.iter().take(BRING_MAX) {
+        // `<turn>/<item>/<n>`: nothing else becomes a request or a name.
+        let parts: Vec<&str> = address
+            .strip_prefix(&from)
+            .map(|p| p.split('/').collect())
+            .unwrap_or_default();
+        let [turn, item, n] = parts[..] else { continue };
+        let plain = crate::claude::ids::is_simple_id;
+        if !plain(turn) || !plain(item) || !n.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let got = m::transport::request_raw(
+            state,
+            machine,
+            "GET",
+            address,
+            &[],
+            axum::body::Bytes::new(),
+            BRING_IN,
+        );
+        let Ok((200, _, bytes)) = got.await else {
+            continue;
+        };
+        let (dir, name) = (dir.clone(), format!("{item}-{n}"));
+        let written = tokio::task::spawn_blocking(move || keep(&dir, &name, &bytes)).await;
+        files.extend(written.ok().flatten());
+    }
+    if !files.is_empty() {
+        tokio::task::spawn_blocking(move || forget_old(&kept));
+    }
+    files
+}
+
+/// Keep a picture, readable by this user only.
+fn keep(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<String> {
+    let ending = match sniff_image(bytes)? {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let file = dir.join(format!("{name}.{ending}"));
+    std::fs::create_dir_all(dir).ok()?;
+    match crate::persist::write_private(&file, bytes) {
+        Ok(()) => Some(file.to_string_lossy().into_owned()),
+        Err(e) => {
+            tracing::warn!(error = %e, "a picture from another computer could not be kept");
+            None
+        }
+    }
+}
+
+/// Remove the pictures brought more than a week ago, and folders they leave
+/// empty.
+fn forget_old(kept: &std::path::Path) {
+    let inside = |d: &std::path::Path| -> Vec<std::path::PathBuf> {
+        let all = std::fs::read_dir(d).into_iter().flatten().flatten();
+        all.map(|e| e.path()).collect()
+    };
+    for machine in inside(kept) {
+        for conversation in inside(&machine) {
+            for file in inside(&conversation) {
+                let old = std::fs::symlink_metadata(&file)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > BROUGHT_FOR));
+                if old {
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+            let _ = std::fs::remove_dir(&conversation);
+        }
+        let _ = std::fs::remove_dir(&machine);
+    }
+}
+
 /// The paired computers' route (merged into the peer router).
 pub fn peer_router() -> Router<AppState> {
     Router::new().route(
@@ -428,5 +530,24 @@ mod tests {
         let (code, why) = cannot("Studio", &has, Use::Talk).unwrap();
         assert_eq!(code, "chatgpt_limit");
         assert!(why.starts_with("ChatGPT on Studio has used up"), "{why}");
+    }
+
+    #[test]
+    fn what_was_brought_is_kept_a_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join(BROUGHT);
+        let of = |c: &str| kept.join("machine").join(c);
+        let png = b"\x89PNG\r\n\x1a\n";
+        let new = keep(&of("today"), "exec-1-0", png).unwrap();
+        let old = keep(&of("then"), "exec-2-0", png).unwrap();
+        assert!(new.ends_with("exec-1-0.png"));
+        // Words are no picture, whatever they came as.
+        assert_eq!(keep(&of("today"), "exec-3-0", b"<html>"), None);
+        let then = std::time::SystemTime::now() - BROUGHT_FOR * 2;
+        let f = std::fs::File::options().write(true).open(&old).unwrap();
+        f.set_modified(then).unwrap();
+        forget_old(&kept);
+        assert!(std::path::Path::new(&new).is_file());
+        assert!(!of("then").exists());
     }
 }

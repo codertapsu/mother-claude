@@ -697,7 +697,7 @@ async fn mark(state: &AppState, t: &Target) -> Mark {
 struct Answer {
     finished: bool,
     text: Option<String>,
-    /// Pictures it made, on this computer: their files.
+    /// Pictures it made: their files on this computer.
     pictures: Vec<String>,
     status: Option<Status>,
     note: Option<String>,
@@ -861,21 +861,32 @@ async fn wait_transcript(
         seen_busy |= busy;
         let answer = format::answer_of(&said);
         if (seen_busy || answer.is_some()) && !busy && !waiting {
-            let note = match (format::pictures_in(&said), &answer) {
-                (0, None) => Some("It finished its turn without writing an answer.".to_string()),
-                (0, Some(_)) => None,
+            let made = format::pictures_in(&said);
+            let pictures = match place.machine() {
+                Some(m) if !made.is_empty() => elsewhere::bring(state, m, id, &made).await,
+                _ => Vec::new(),
+            };
+            let note = match (made.len() - pictures.len(), &answer) {
+                (0, None) if made.is_empty() => {
+                    Some("It finished its turn without writing an answer.".to_string())
+                }
+                (0, _) => None,
                 (n, _) => Some(format!(
-                    "It made {n} {}: in its conversation on {}.",
-                    if n == 1 { "picture" } else { "pictures" },
+                    "It made {n} {} only in its conversation on {}.",
+                    if n == 1 {
+                        "picture that is"
+                    } else {
+                        "pictures that are"
+                    },
                     place.name(state)
                 )),
             };
             return Answer {
                 finished: true,
                 text: answer,
+                pictures,
                 status,
                 note,
-                ..Default::default()
             };
         }
         if Instant::now() >= deadline {

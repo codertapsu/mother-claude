@@ -284,3 +284,48 @@ async fn a_conversation_starts_where_chatgpt_is() {
     t.without.answer(&card, json!({ "decision": "deny" })).await;
     call.await.unwrap().unwrap_err();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pictures_of_an_answer_there_come_here() {
+    let t = two(json!({}), &["view", "control"]).await;
+    let (project, there) = (t.without.folder("app"), t.with.folder("app"));
+    t.with.trusts(&there);
+    let session = t.without.session(&project).await;
+    let start = json!({ "assistant": "chatgpt", "prompt": "[picture A sun] [say Drawn.]",
+                        "folder": there, "wait": true });
+    let mut call = t.calls(&session, "session_start", start);
+    let card = t.without.card_for(&mut call).await;
+    t.without
+        .answer(
+            &card,
+            json!({ "decision": "allow", "remember": { "scope": "session" } }),
+        )
+        .await;
+    let v = call.await.unwrap().unwrap();
+    assert_eq!(v["answer"], "Drawn.", "{v}");
+    let file = |v: &Value, n: usize| {
+        let path = v["pictures"][n].as_str().unwrap_or_else(|| panic!("{v}"));
+        std::path::PathBuf::from(path)
+    };
+    // In Mother Claude's own folder here, not in the project unasked.
+    let first = file(&v, 0);
+    assert!(std::fs::read(&first).unwrap().starts_with(b"\x89PNG"));
+    assert!(
+        first.starts_with(t.without.dir.join("data/pictures")),
+        "{first:?}"
+    );
+    assert!(v.get("note").is_none(), "{v}");
+    assert!(std::fs::read_dir(&project).unwrap().next().is_none());
+
+    // So do those of a later answer; the first one stays.
+    let id = v["session"].clone();
+    let ask = json!({ "session": id, "question": "[picture A moon] [picture A star] [say Two.]" });
+    let v = t
+        .calls(&session, "session_ask", ask)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v["answer"], "Two.", "{v}");
+    assert!(file(&v, 1).is_file() && file(&v, 0) != file(&v, 1));
+    assert!(first.is_file());
+}

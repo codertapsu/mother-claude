@@ -265,12 +265,18 @@ pub(crate) fn answer_of(events: &[UiEvent]) -> Option<String> {
     Some(keep_end(&texts.join("\n\n"), ANSWER_MAX))
 }
 
-/// How many pictures it made in `events`.
-pub(crate) fn pictures_in(events: &[UiEvent]) -> usize {
+/// The pictures it made in `events`: their addresses in the API.
+pub(crate) fn pictures_in(events: &[UiEvent]) -> Vec<String> {
     events
         .iter()
         .filter(|e| e.agent_id.is_none() && e.kind == UiKind::Image && e.role != UiRole::User)
-        .count()
+        .map(|e| {
+            e.image
+                .as_ref()
+                .map(|i| i.reference.clone())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// `s`, or its last `n` characters after `…`.
