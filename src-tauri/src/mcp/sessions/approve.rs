@@ -302,10 +302,11 @@ pub(crate) fn strip_nulls(v: Value) -> Value {
 
 /// The calling session is a role whose team was started with this session
 /// among the ones it may ask (`orchestration::sources`): naming it was the
-/// consent to read it and to ask it. In words, who agreed.
-fn team_may_ask(state: &AppState, c: &Card<'_>) -> Option<String> {
+/// consent to read what it said and to ask it. What its tools did and
+/// returned is more than that: a person allows it. In words, who agreed.
+pub(super) fn team_may_ask(state: &AppState, c: &Card<'_>) -> Option<String> {
     let t = c.target?;
-    if !matches!(c.action, Action::Read | Action::Ask) || state.rules.paused() {
+    if !matches!(c.action, Action::Read | Action::Ask) || c.tools || state.rules.paused() {
         return None;
     }
     let (team, sources) = crate::orchestration::sources::of_role(state, &c.me.session)?;

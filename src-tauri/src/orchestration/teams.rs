@@ -273,6 +273,11 @@ pub struct RoleSlot {
     /// place of the one it began with.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub charter_changed: bool,
+    /// The sessions its team may ask changed while the computer it runs on
+    /// could not be reached: it holds the role to the earlier list until it
+    /// is told (`sources::put`, `roles::lead::refresh`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sources_due: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

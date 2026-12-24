@@ -64,6 +64,14 @@ impl Me {
                 "The user paused that session: it takes no messages until they resume it. Tell \
                  the user what you wanted it to do instead."
             }
+            "session_paused" => {
+                "That session is paused near a limit of the user's plan, and a question would \
+                 start it again. Go on without it, or ask it once it runs again."
+            }
+            "folder_not_there" => {
+                "The computer that has ChatGPT does not have that folder. Leave the folder out \
+                 for a conversation about no project, or name the computer and a folder there."
+            }
             "ambiguous" => {
                 "More than one session matches that. session_list names them: use the id, and say \
                  on which computer."
@@ -372,6 +380,8 @@ pub(crate) struct Target {
     /// The user paused it in Mother Claude (`SessionSummary::paused`): it
     /// takes no message from another session until they resume it.
     pub paused_by_hand: bool,
+    /// A pause of any kind holds it (by hand, near a limit of its plan).
+    pub paused: bool,
     /// A ChatGPT conversation (absent: Claude Code).
     pub assistant: Option<Assistant>,
 }
@@ -422,6 +432,7 @@ pub(crate) async fn from_summary(state: &AppState, s: &SessionSummary) -> Target
         surface: word(s.surface),
         lives_on: s.lives_on.as_ref().map(|l| l.machine.clone()),
         paused_by_hand: s.paused.as_ref().is_some_and(|p| p.kind == "manual"),
+        paused: s.paused.is_some(),
         assistant: s.assistant,
     }
 }
@@ -473,6 +484,7 @@ pub(crate) fn from_value(v: &Value, machine: &str, computer: &str) -> Option<Tar
         surface: s("surface").unwrap_or_default(),
         lives_on: None,
         paused_by_hand: v.pointer("/paused/kind").and_then(Value::as_str) == Some("manual"),
+        paused: v.get("paused").is_some_and(Value::is_object),
         assistant: assistant_of(v),
         id,
     })

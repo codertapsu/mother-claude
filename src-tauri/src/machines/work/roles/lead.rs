@@ -916,6 +916,7 @@ fn bind(
             if told.is_some() {
                 s.charter_rev = told;
                 s.charter_changed = false;
+                s.sources_due = false;
             }
         }
     });
@@ -981,6 +982,23 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
         return false;
     };
     say(state, team, &r.machine, &r.binding, text).await.is_ok()
+}
+
+/// The sessions `team` may ask changed: the computer role `role` runs on
+/// holds it to them from now on, and its session reads `text` (nothing when
+/// it is empty). False when that computer could not be asked: it is told
+/// with the next look at the role ([`refresh`]). (An older one knows no such
+/// list: each question there is a card.)
+pub async fn tell_sources(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
+    let Some(r) = team.slot(role).remote else {
+        return false;
+    };
+    let path = format!("/peer/teams/roles/{}/message", r.binding);
+    let sources = sources::for_computer(state, team, &r.machine);
+    let body = json!({ "text": text, "sources": sources });
+    let acting = acting(state, team);
+    let told = call(state, &r.machine, "POST", &path, Some(&body), &acting, CALL);
+    !matches!(told.await, Err(e) if e.code == "machine_unreachable")
 }
 
 /// Mother Claude's own words into the session of `binding` on `machine`.
@@ -1492,6 +1510,14 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
     if changed {
         state.teams.nudge();
         crate::orchestration::delegation::publish_team(state, team_id).await;
+    }
+    let reached = after.is_some_and(|s| !s.unreachable && !s.gone);
+    if slot.sources_due && reached && tell_sources(state, &team, role, "").await {
+        state.teams.update(team_id, |t| {
+            if let Some(s) = t.roles.get_mut(role) {
+                s.sources_due = false;
+            }
+        });
     }
     if land_now {
         let (st, team_id, role) = (state.clone(), team_id.to_string(), role.to_string());

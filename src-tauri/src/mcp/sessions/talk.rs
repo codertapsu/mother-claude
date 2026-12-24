@@ -954,6 +954,17 @@ pub(crate) async fn ask(
     }
     let dangerous = unapproved(state, &t).await;
     let c = card(state, Action::Ask, me, &t, Some(question), None, dangerous).await;
+    if t.paused && approve::team_may_ask(state, &c).is_some() {
+        // A question would end the pause, and nobody is asked about it.
+        return Err(me.hears(ToolError::new(
+            "session_paused",
+            format!(
+                "“{}” is paused near a limit of the user's plan, and a question would start it \
+                 again. Go on without it, or ask it once it runs again (session_list says so).",
+                t.name
+            ),
+        )));
+    }
     let allowed = approve::approve(state, c).await?;
     let m = mark(state, &t).await;
     let text = format::message(me, Kind::Question, question);

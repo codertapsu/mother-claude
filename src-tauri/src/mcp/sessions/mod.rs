@@ -582,7 +582,7 @@ pub(crate) fn register(r: &mut Registry) {
             json!({
                 "type": "object",
                 "properties": {
-                    "folder": { "type": "string", "description": "The project folder, an absolute path on that computer." },
+                    "folder": { "type": "string", "description": "The project folder, an absolute path on that computer; without `computer`, one of this computer's." },
                     "project": { "type": "string", "description": "Or the project's name (its folder's name)." },
                     "computer": { "type": "string", "description": "Where: a paired computer's name, or \"here\" (default: here; for ChatGPT, where it is)." },
                     "assistant": { "type": "string", "enum": ["claude", "chatgpt"], "description": "Who answers in it (default claude)." },

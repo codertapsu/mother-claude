@@ -1188,8 +1188,10 @@ pub async fn raise(
             offer
         });
     }
-    // A permission the user gave covers it: allowed at once, no card.
-    let covered = covering(state, &item, cwd.as_deref());
+    // A permission the user gave covers it, or what they named for its
+    // team: allowed at once, no card.
+    let rule = covering(state, &item, cwd.as_deref()).map(|r| rules::describe(&r));
+    let covered = rule.or_else(|| team_asks(state, &item));
     let (id, rx) = state.pending.register(item);
     // The guard exists before the first await: if the raiser's future is
     // dropped while publishing (client gone), the item is withdrawn instead
@@ -1200,8 +1202,8 @@ pub async fn raise(
         session_id: session_id.clone(),
         reason: "request ended",
     };
-    if let Some(rule) = covered {
-        if state.pending.resolve_by_rule(&id, &rules::describe(&rule)) {
+    if let Some(what) = covered {
+        if state.pending.resolve_by_rule(&id, &what) {
             publish_resolution(state, &id);
             return (guard, rx);
         }
@@ -1309,13 +1311,30 @@ fn covering(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> Option<r
     read_as(state, item, cwd, |a| state.rules.covering(&a))
 }
 
+/// Claude Code's own prompt for asking or reading another session, in a role
+/// whose team may ask some of the user's (`orchestration::sources`): which
+/// ones, Mother Claude decides on the call itself. A session that runs is
+/// not started again for sessions named since, so it asks here. In words,
+/// who agreed.
+fn team_asks(state: &AppState, item: &PendingItem) -> Option<String> {
+    let tool = item.tool_name.as_deref()?;
+    let tool = tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX)?;
+    let asks = item.kind == PendingKind::Permission && rules::tool_source(item.source);
+    if !asks || item.dangerous || !matches!(tool, "session_ask" | "session_read") {
+        return None;
+    }
+    if state.rules.paused() {
+        return None;
+    }
+    let (team, may) = crate::orchestration::sources::of_role(state, &item.session_id)?;
+    (!may.is_empty()).then(|| format!("the sessions the team on {team} may ask"))
+}
+
 /// Whether a permission would allow `item` at once (nothing counted): a
 /// channel that would not hold a request nobody can see asks this first.
 pub fn would_be_allowed(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> bool {
-    read_as(state, item, cwd, |a| {
-        state.rules.would_cover(&a).then_some(())
-    })
-    .is_some()
+    let covers = |a: rules::Ask| state.rules.would_cover(&a).then_some(());
+    read_as(state, item, cwd, covers).is_some() || team_asks(state, item).is_some()
 }
 
 /// How waiting for a decision ended.

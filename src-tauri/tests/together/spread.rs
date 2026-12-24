@@ -9,6 +9,8 @@ use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::claude::secrets::Secret;
 use mother_claude_lib::machines::code::GitRunner;
 use mother_claude_lib::machines::work::repos;
+use mother_claude_lib::machines::work::roles::lead;
+use mother_claude_lib::machines::{self, transport};
 use mother_claude_lib::orchestration::limits::Limits;
 use mother_claude_lib::orchestration::teams::Team;
 use mother_claude_lib::orchestration::{charter, launcher};
@@ -526,6 +528,49 @@ async fn a_team_stopped_while_a_role_goes_elsewhere_runs_nothing_there() {
     assert_eq!(v["state"], "started", "{v}");
     let slot = now(&m, &id).slot("two");
     assert!(slot.remote.is_none() && slot.placed.is_none(), "{slot:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_list_reaches_a_computer_that_was_off() {
+    let (m, pc, project) = two(1, 5).await;
+    let workers = json!([{ "id": "one", "title": "One", "machine": pc.name() }]);
+    let id = team(&m, &project, workers, json!({})).await;
+    let v = starts_by_hand(&m, &id, "one").await;
+    assert_eq!(v["state"], "started", "{v}");
+    let knows = m.session(&m.folder("shop")).await;
+    let sources = format!("/teams/{id}/sources");
+    let body = json!({ "sources": [{ "session": knows }] });
+    let (s, v) = m.call("PUT", &sources, Some(body)).await;
+    assert!(s.is_success(), "{v}");
+    let there = || {
+        let r = pc.st.machines.work.roles.all()[0].record();
+        r.spec.unwrap().sources.len()
+    };
+    assert_eq!(there(), 1);
+    // Taken out while that computer is off: it hears of it once it is back.
+    transport::go_offline(&pc.st).await;
+    let (s, v) = m
+        .call("PUT", &sources, Some(json!({ "sources": [] })))
+        .await;
+    assert!(s.is_success(), "{v}");
+    assert!(now(&m, &id).slot("one").sources_due);
+    assert_eq!(there(), 1);
+    transport::come_back(&pc.st);
+    machines::greet(
+        pc.st.clone(),
+        m.id(),
+        machines::machine_info(&m.st).key.clone(),
+    )
+    .await;
+    for _ in 0..400 {
+        lead::refresh(&m.st, &id, "one").await;
+        if there() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(there(), 0);
+    assert!(!now(&m, &id).slot("one").sources_due);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

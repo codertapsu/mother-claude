@@ -678,7 +678,7 @@ fn suggest_all(
 /// The sources whose tool calls a rule may answer (runs and tasks bring
 /// their own offer; the browser's are always dangerous and have grants of
 /// their own; an observed prompt cannot be answered).
-fn tool_source(s: PendingSource) -> bool {
+pub(super) fn tool_source(s: PendingSource) -> bool {
     matches!(
         s,
         PendingSource::Owned

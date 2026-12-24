@@ -7,8 +7,12 @@ use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::chatgpt;
+use mother_claude_lib::claude::{owned, usage, usage_guard};
 use mother_claude_lib::machines::code::GitRunner;
+use mother_claude_lib::orchestration::sources::Source;
 use mother_claude_lib::orchestration::{launcher, runner, scheduler};
+use mother_claude_lib::pending::{self, PendingItem};
+use mother_claude_lib::server::monitor;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
@@ -937,6 +941,30 @@ async fn a_role_of_chatgpts_runs_on_the_computer_that_has_it() {
         "{why}"
     );
     assert_eq!(there.audited("team.guard.deny").len(), 1);
+    // So is a picture it made, though its folder there is in Mother
+    // Claude's own data.
+    t.unasked(&id, "[picture A red kite][mc image_save {}]")
+        .await;
+    assert!(copy.join("copy/a-red-kite.png").is_file());
+
+    // Its team may read a session here, named while it runs: it does from
+    // there, and asks first once that one is taken out again.
+    let knows = claudes(&t.m, "shop", "default").await;
+    let here = t.m.name();
+    let sources = format!("/teams/{}/sources", t.id);
+    let named = json!({ "sources": [{ "session": knows }] });
+    let (s, v) = t.m.call("PUT", &sources, Some(named)).await;
+    assert!(s.is_success(), "{v}");
+    t.quiet(&id).await;
+    let read = json!({ "session": knows, "computer": here });
+    t.unasked(&id, &format!("[mc session_read {read}]")).await;
+    let said = t.answered().to_string();
+    assert!(said.contains("Session “shop”"), "{said}");
+    let none = json!({ "sources": [] });
+    let (s, v) = t.m.call("PUT", &sources, Some(none)).await;
+    assert!(s.is_success(), "{v}");
+    t.quiet(&id).await;
+    t.asked_first(&id, &knows, Some(&here)).await;
 
     // It works on its team's board from there, and what it finished comes
     // back as its task's own branch.
@@ -1072,8 +1100,11 @@ impl Team {
     }
 
     /// … about something somebody is asked first: refused here.
-    async fn asked_first(&self, id: &str, of: &str) {
-        let args = json!({ "session": of, "question": "What is new?", "timeout_s": 20 });
+    async fn asked_first(&self, id: &str, of: &str, on: Option<&str>) {
+        let mut args = json!({ "session": of, "question": "What is new?", "timeout_s": 20 });
+        if let Some(on) = on {
+            args["computer"] = json!(on);
+        }
         self.say(id, &format!("[mc session_ask {args}]")).await;
         let card = self.there().card().await;
         assert_eq!(card["toolName"], "session_ask", "{card}");
@@ -1122,7 +1153,7 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
     assert_eq!(t.m.audited("session.ask").len(), 2);
     // Anything else is asked about as ever: another session, a message, and
     // everything while the user paused what is allowed without asking.
-    t.asked_first(&id, &other).await;
+    t.asked_first(&id, &other, None).await;
     t.say(
         &id,
         &format!(r#"[mc session_send {{"session": "{knows}", "message": "Do it."}}]"#),
@@ -1133,8 +1164,66 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
     t.m.answer(&card, json!({ "decision": "deny" })).await;
     t.quiet(&id).await;
     t.m.st.rules.set_paused(true);
-    t.asked_first(&id, &knows).await;
+    t.asked_first(&id, &knows, None).await;
     t.m.st.rules.set_paused(false);
+    // What it said may be read too; what its tools did is more than that.
+    let read = |more: &str| format!(r#"[mc session_read {{"session": "{knows}"{more}}}]"#);
+    t.unasked(&id, &read("")).await;
+    let said = t.answered().to_string();
+    assert!(said.contains("Session “shop”"), "{said}");
+    t.say(&id, &read(r#", "include_tools": true"#)).await;
+    let card = t.m.card().await;
+    assert_eq!(card["toolName"], "session_read", "{card}");
+    t.m.answer(&card, json!({ "decision": "deny" })).await;
+    t.quiet(&id).await;
+
+    // The lead is Claude's: Claude Code's own prompt for these two tools
+    // needs nobody either, as the call itself is decided here.
+    let team = t.m.st.teams.get(&t.id).unwrap();
+    let lead = team.slot("lead").session_id.expect("the lead runs");
+    let asks = |session: &str, tool: &str| {
+        let prompt = PendingItem {
+            session_id: session.into(),
+            tool_name: Some(format!("mcp__plugin_mother-claude_mc__{tool}")),
+            input: Some(json!({ "session": knows })),
+            ..Default::default()
+        };
+        !pending::would_be_allowed(&t.m.st, &prompt, None)
+    };
+    assert!(!asks(&lead, "session_ask") && !asks(&lead, "session_read"));
+    assert!(asks(&lead, "session_send") && asks(&other, "session_ask"));
+    t.m.st.rules.set_paused(true);
+    assert!(asks(&lead, "session_ask"));
+    t.m.st.rules.set_paused(false);
+
+    // One that is paused near a limit of the plan stays so: nobody is asked
+    // whether a question may end the pause.
+    let path = format!("/sessions/{knows}/message");
+    let (s, v) =
+        t.m.call("POST", &path, Some(json!({ "text": "slow" })))
+            .await;
+    assert!(s.is_success(), "{v}");
+    for _ in 0..200 {
+        if owned::live_state(&t.m.st, &knows).is_some_and(|l| l.turn_active) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    monitor::refresh_once(&t.m.st).await;
+    let resets = mother_claude_lib::claude::registry::now_ms() + 3_600_000;
+    let full = usage::StreamUpdate {
+        windows: vec![("five_hour".into(), 95.0, Some(resets))],
+        rejected: false,
+    };
+    usage::merge_stream_for(&t.m.st, "default", full);
+    usage_guard::tick(&t.m.st).await;
+    monitor::refresh_once(&t.m.st).await;
+    let paused = || usage_guard::paused_summary(&t.m.st, &knows).is_some();
+    assert!(paused());
+    let v = t.asks(&id, &knows, None).await.to_string();
+    assert!(v.contains("is paused near a limit"), "{v}");
+    assert!(v.contains("session_paused") && paused(), "{v}");
+    usage_guard::resume_now(&t.m.st, None).await.unwrap();
 
     // Changed while it runs: it hears of it, and it holds at once.
     let path = format!("/teams/{}/sources", t.id);
@@ -1150,7 +1239,29 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
     );
     let v = t.asks(&id, &other, None).await;
     assert_eq!(v["finished"], true, "{v}");
-    t.asked_first(&id, &knows).await;
+    t.asked_first(&id, &knows, None).await;
+
+    // The ones that stay are as they were named, also while the computer of
+    // one is off; and one is taken out though it is.
+    let off = Source {
+        session: uuid(),
+        machine: Some("0123456789abcdef0123456789abcdef".into()),
+        machine_name: Some("Old PC".into()),
+        name: "Archive".into(),
+        ..Default::default()
+    };
+    t.m.st.teams.update(&t.id, |x| x.sources.push(off.clone()));
+    let both = json!({ "sources": [
+        { "session": knows }, { "session": uuid(), "machine": "old pc" },
+    ] });
+    let (s, v) = t.m.call("PUT", &path, Some(both)).await;
+    assert!(s.is_success(), "{v}");
+    let now = t.m.st.teams.get(&t.id).unwrap().sources;
+    assert_eq!((now.len(), &now[1]), (2, &off));
+    let one = json!({ "sources": [{ "session": knows }] });
+    let (s, v) = t.m.call("PUT", &path, Some(one)).await;
+    assert!(s.is_success(), "{v}");
+    assert_eq!(t.m.st.teams.get(&t.id).unwrap().sources.len(), 1);
 
     // What no session may be asked for is refused by name.
     for (session, code) in [(id.clone(), "session_is_role"), (uuid(), "not_found")] {

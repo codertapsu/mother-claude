@@ -972,6 +972,10 @@ pub struct MessageBody {
     /// packet, a board notice).
     #[serde(default)]
     pub from: Option<String>,
+    /// The sessions its team may ask from now on, as this computer reaches
+    /// them (an older lead says them only as the role starts).
+    #[serde(default)]
+    pub sources: Option<Vec<crate::orchestration::sources::Source>>,
 }
 
 /// `POST /peer/teams/roles/{binding}/message {text, from?}`: the lead's
@@ -993,6 +997,21 @@ pub async fn message(
     b: MessageBody,
 ) -> ApiResult<Value> {
     let h = hosted_of(state, binding, from)?;
+    if let Some(sources) = b.sources.filter(|_| b.from.is_none()) {
+        let may = ctx.may_dangerous();
+        h.update(|r| {
+            r.asks_ungated = may;
+            if let Some(spec) = r.spec.as_mut() {
+                spec.sources = sources;
+                spec.sources
+                    .truncate(crate::orchestration::sources::SOURCES_MAX);
+            }
+        });
+        state.machines.work.roles.save(&h);
+        if b.text.trim().is_empty() {
+            return Ok(json!({ "kept": true }));
+        }
+    }
     if b.text.trim().is_empty() || b.text.len() > owned::MAX_TEXT_BYTES || b.text.contains('\0') {
         return Err(bad("The message."));
     }

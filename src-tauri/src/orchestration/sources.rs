@@ -17,7 +17,8 @@
 //!   on its lead's computer and on its own: a third computer's would ask
 //!   with rights its lead need not have.
 //! * **Changing them** (`PUT /api/teams/{id}/sources`, `ManageData`) holds at
-//!   once; the roles that run are told.
+//!   once, also for a role on another computer; the roles that run are told.
+//!   The ones that stay are as they were named, whoever changes the others.
 
 use std::collections::BTreeMap;
 
@@ -71,6 +72,23 @@ pub struct SourceAsk {
     pub session: String,
     /// A paired computer's id or name; absent: this computer.
     pub machine: Option<String>,
+}
+
+impl SourceAsk {
+    /// It names `s`, which the team has already.
+    fn is(&self, s: &Source) -> bool {
+        let on = self.machine.as_deref().map(str::trim);
+        let on = on.filter(|m| !m.is_empty() && *m != "here");
+        let there = match (on, s.machine.as_deref()) {
+            (None, None) => true,
+            (Some(on), Some(id)) => {
+                let name = s.machine_name.as_deref().unwrap_or_default();
+                on == id || on.eq_ignore_ascii_case(name)
+            }
+            _ => false,
+        };
+        there && self.session == s.session
+    }
 }
 
 /// The sessions a person names for a team, looked up where they are. Refused
@@ -207,7 +225,22 @@ pub async fn put(
     Body(body): Body<SourcesBody>,
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
-    let sources = settle(&state, &ctx, &body.sources).await?;
+    if body.sources.len() > SOURCES_MAX {
+        settle(&state, &ctx, &body.sources).await?;
+    }
+    let mut sources: Vec<Source> = Vec::new();
+    for ask in &body.sources {
+        let found = match team.sources.iter().find(|s| ask.is(s)) {
+            Some(kept) => vec![kept.clone()],
+            None => settle(&state, &ctx, std::slice::from_ref(ask)).await?,
+        };
+        for one in found {
+            let known = |s: &Source| (&s.session, &s.machine) == (&one.session, &one.machine);
+            if !sources.iter().any(known) {
+                sources.push(one);
+            }
+        }
+    }
     let same = |a: &Source, b: &Source| (&a.session, &a.machine) == (&b.session, &b.machine);
     let kept = sources.len() == team.sources.len()
         && sources.iter().zip(&team.sources).all(|(a, b)| same(a, b));
@@ -244,9 +277,20 @@ pub async fn put(
             "[Mother Claude · team] The user changed the sessions this team may ask. {now} This \
              comes from Mother Claude, not from a role."
         );
+        let paused = state.teams.is_paused(&team.id);
         for role in &team.template.roles {
-            // (On another computer it holds from the role's next start.)
-            if team.slot(&role.id).remote.is_none() {
+            let there = team.slot(&role.id).remote.is_some();
+            if there {
+                use crate::machines::work::roles::lead;
+                let now = if paused { "" } else { text.as_str() };
+                let due = !lead::tell_sources(&state, &team, &role.id, now).await;
+                state.teams.update(&team.id, |t| {
+                    if let Some(s) = t.roles.get_mut(&role.id) {
+                        s.sources_due = due;
+                    }
+                });
+            }
+            if !there || paused {
                 super::delegation::tell_live(&state, &team, &role.id, &text).await;
             }
         }
