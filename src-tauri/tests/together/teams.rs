@@ -545,6 +545,33 @@ async fn what_it_changes_passes_its_teams_guard() {
     assert!(s.is_success(), "{v}");
     let (s, v) = t.m.call("POST", &path, Some(body)).await;
     assert!(s.is_success(), "{v}");
+
+    // The team runs again while it is still open: a role's from then on,
+    // whatever it was let do meanwhile, also in the turn that runs.
+    t.say(&id, "[wait]").await;
+    t.in_a_turn(&id).await;
+    let cut = t.calls("turn/interrupt");
+    let (s, v) =
+        t.m.call("POST", &format!("/teams/{}/resume", t.id), None)
+            .await;
+    assert!(s.is_success(), "{v}");
+    assert!(t.calls("turn/interrupt") > cut);
+    let kept = t.m.get(&format!("/sessions/{id}")).await;
+    assert_eq!(kept["access"], "read", "{kept:#}");
+    // The user had opened it, without a role's tools: it starts again as the
+    // role, in the same conversation, and goes on with its task.
+    t.until(1, "at work again", |_| {
+        t.m.st.chatgpt.threads.busy(&id).is_some()
+    })
+    .await;
+    t.quiet(&id).await;
+    assert_eq!(t.session(), id);
+    t.unasked(&id, "[mc list]").await;
+    let tools = t.answered().to_string();
+    assert!(tools.contains("task_done"), "{tools}");
+    t.unasked(&id, &format!("[askpatch {}]", at("notes.md")))
+        .await;
+    refused(6);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -683,16 +710,28 @@ async fn a_paused_team_lets_it_finish_its_step_or_cuts_it_off() {
     assert!(t.last_told().contains("The team goes on"));
 
     // At once: its turn is cut off, and it hears of it when the team goes on.
-    t.say(&id, "[wait]").await;
+    // What it had not read by then starts no turn of its own meanwhile.
+    t.say(&id, "[busy]").await;
     t.in_a_turn(&id).await;
-    let before = t.told().len();
+    t.say(&id, "[say Read.]").await;
+    let turns = t.calls("turn/start");
     team("pause", json!({ "now": true, "confirmed": true })).await;
-    t.quiet(&id).await;
+    let still = || t.there().st.chatgpt.threads.is_working(&id);
+    for _ in 0..200 {
+        if !still() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!still());
     assert_eq!(t.calls("turn/interrupt"), 1);
-    assert_eq!(t.told().len(), before);
+    assert_eq!(t.calls("turn/start"), turns, "{:#?}", t.told());
     team("unpause", json!({})).await;
     t.quiet(&id).await;
-    assert!(t.last_told().contains("The team goes on"));
+    let last = t.told().split_off(t.told().len() - 2);
+    assert_eq!(last[0], "[say Read.]", "{last:#?}");
+    assert!(last[1].contains("The team goes on"), "{last:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

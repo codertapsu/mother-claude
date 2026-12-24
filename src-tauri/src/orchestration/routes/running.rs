@@ -62,7 +62,7 @@ pub async fn stop_team(
     let team = team_of(&state, &id)?;
     links::check_end(&state, &team, links::End::Stop, body.confirm_links)?;
     // Stopped first: the loop starts nothing for it from here.
-    state.teams.update(&id, |t| t.stopped = true);
+    state.teams.stop(&id);
     audit(&state, &ctx, "team.stop", json!({ "team": id }));
     note_device_action(&state, &ctx, &format!("stopped the team on {}", team.label));
     // Every role, even when the caller goes away meanwhile.
@@ -88,6 +88,7 @@ pub(super) async fn stop_sessions(state: &AppState, team: &Team) {
             r.pending_notices.clear();
         });
     }
+    state.teams.closed(&team.id);
     super::super::pause::end_with_stop(state, &team.id).await;
     super::super::delegation::publish_team(state, &team.id).await;
 }
@@ -272,6 +273,7 @@ pub async fn resume_team(
         json!({ "team": id, "gateCommandSha256": gate_sha256 }),
     );
     note_device_action(&state, &ctx, &format!("resumed the team on {}", team.label));
+    super::super::runner::held_again(&state, &team).await;
     state.teams.nudge();
     super::super::delegation::publish_team(&state, &id).await;
     links::tell_leader(&state, &team, false).await;

@@ -56,6 +56,9 @@ pub struct Caller {
     pub assistant: Option<crate::claude::model::Assistant>,
     /// A ChatGPT conversation that is a role of a running team.
     pub role: bool,
+    /// A ChatGPT conversation Mother Claude opens as a role: it is told of a
+    /// role's tools before its team has it, since Codex asks for them once.
+    pub opens_as_role: bool,
 }
 
 impl Caller {
@@ -67,6 +70,11 @@ impl Caller {
             None => tool != sessions::SAVE_TOOL,
             Some(_) => tools::offers(tool) || (self.role && tools::offers_role(tool)),
         }
+    }
+
+    /// Whether it is told of a tool: of one it may use, or will.
+    pub fn is_told_of(&self, tool: &str) -> bool {
+        self.may_use(tool) || (self.opens_as_role && crate::chatgpt::tools::offers_role(tool))
     }
 }
 

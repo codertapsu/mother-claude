@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::teams::{self, PausedRole, Team, TeamPause};
+use crate::chatgpt::threads;
 use crate::claude::usage_guard::{self, PauseRequest};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -266,6 +267,7 @@ pub(crate) async fn hold(state: &AppState, team_id: &str, role_id: &str) -> bool
     } else if busy {
         entry.told = (p.now && cut_off(state, &sid).await)
             || super::delegation::tell_now(state, &team, role_id, PAUSED_NOTICE).await;
+        threads::hold_back(state, &sid);
     }
     let made = entry.pause.clone();
     let kept = state
@@ -294,13 +296,13 @@ pub(crate) async fn hold(state: &AppState, team_id: &str, role_id: &str) -> bool
 }
 
 /// Stop the turn of a ChatGPT conversation of this computer: whether it is
-/// one, and stopped.
+/// one, and stopped. What the turn has not read waits, as its team does.
 async fn cut_off(state: &AppState, session: &str) -> bool {
-    let threads = &state.chatgpt.threads;
-    threads.is_working(session)
-        && crate::chatgpt::threads::interrupt(state, session)
-            .await
-            .is_ok()
+    if !state.chatgpt.threads.is_working(session) {
+        return false;
+    }
+    threads::hold_back(state, session);
+    threads::interrupt(state, session).await.is_ok()
 }
 
 /// Paused already, asked again with *now*: the sessions that still wait
@@ -386,7 +388,12 @@ pub async fn go_on(state: &AppState, team: &Team) -> ApiResult<()> {
                 }
             }
         } else if r.told && team.slot(role).session_id.as_deref() == Some(r.session.as_str()) {
-            super::delegation::tell_now(state, team, role, GOES_ON_NOTICE).await;
+            // One that never read that its team paused is told nothing of
+            // it, unless its turn was cut off.
+            let read = threads::let_go_on(state, &r.session, PAUSED_NOTICE).await;
+            if read || p.now {
+                super::delegation::tell_now(state, team, role, GOES_ON_NOTICE).await;
+            }
         }
     }
     state.teams.update(&team.id, |t| t.paused = None);

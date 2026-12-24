@@ -627,8 +627,8 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
                 // Codex takes a no without a reason, so the reason goes in
                 // before it: ChatGPT reads the two together.
                 let why = why_not(agent.as_deref(), &why);
-                let told = super::threads::send(&state, true, &id, &why, &[]);
-                if !matches!(tokio::time::timeout(TELL_WAIT, told).await, Ok(Ok(_))) {
+                let told = super::threads::tell_open(&state, &id, &why);
+                if !matches!(tokio::time::timeout(TELL_WAIT, told).await, Ok(true)) {
                     tracing::debug!(session = %id, "why the guard refused was not told");
                 }
                 decision = Decision::deny(None);

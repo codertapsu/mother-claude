@@ -89,7 +89,7 @@ pub async fn stop_application(
     }
     // All of them stopped first: no lead hears that another one was.
     for t in &running {
-        state.teams.update(&t.id, |t| t.stopped = true);
+        state.teams.stop(&t.id);
     }
     record(&state, &ctx, "team.stop", &teams[0], &running);
     let (st, all) = (state.clone(), running.clone());

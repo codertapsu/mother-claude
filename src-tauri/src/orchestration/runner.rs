@@ -14,6 +14,7 @@
 use crate::chatgpt::threads;
 use crate::claude::model::PausedSummary;
 use crate::claude::{control, owned, usage_guard};
+use crate::orchestration::teams::Team;
 use crate::state::AppState;
 
 /// Session `id` is a ChatGPT conversation.
@@ -116,6 +117,29 @@ pub(crate) async fn tell(state: &AppState, id: &str, text: &str, sender: Option<
     match sender {
         None => owned::send(state, id, text, &[]).await.is_ok(),
         Some(may) => owned::send_as(state, may, id, text, &[]).await.is_ok(),
+    }
+}
+
+/// `team` runs again: a conversation of ChatGPT's that is still open here
+/// was the user's meanwhile, and is a role's from now on, which changes
+/// nothing by itself. One they opened again was offered none of a role's
+/// tools, which Codex asks for once: it is closed, and starts as the role
+/// when there is work for it. (Claude Code's sessions were stopped, and
+/// start again as their roles are.)
+pub(crate) async fn held_again(state: &AppState, team: &Team) {
+    for role in team.template.roles.iter().filter(|r| r.is_chatgpt()) {
+        let slot = team.slot(&role.id);
+        let here = slot.session_id.filter(|_| slot.remote.is_none());
+        let Some(id) = here.filter(|id| chatgpts(state, id)) else {
+            continue;
+        };
+        let mut held = threads::only_read(state, &id).await;
+        if held.is_ok() && is_up(state, &id) && !state.chatgpt.tools.is_of_role(&id) {
+            held = threads::stop(state, &id).await;
+        }
+        if let Err(e) = held {
+            tracing::warn!(session = %id, code = %e.code, "a role's conversation could not be held to its role");
+        }
     }
 }
 

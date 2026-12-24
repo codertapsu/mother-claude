@@ -178,6 +178,7 @@ class Thread:
         self.data = data
         self.turn = None
         self.tools = None
+        self.offered = []
 
     @property
     def id(self):
@@ -211,8 +212,16 @@ class Thread:
 
     def settings(self, p):
         """Mother Claude's tools, as this opening of it says (never written
-        down)."""
+        down). As Codex does, it asks which there are as it opens, before it
+        has answered, and never again: what is not offered then is no tool of
+        this conversation."""
         self.tools = ((p.get("config") or {}).get("mcp_servers") or {}).get("mother_claude")
+        self.offered = []
+        if self.tools:
+            try:
+                self.offered = [t["name"] for t in ours(self.tools, "tools/list", {})["tools"]]
+            except (OSError, ValueError):
+                pass
 
     def drop_writer(self):
         try:
@@ -279,6 +288,20 @@ class Thread:
             "reasoningEffort": d["effort"],
             "multiAgentMode": "explicitRequestOnly",
         }
+
+
+def ours(server, method, params):
+    """What Mother Claude's server, set as `server` says, answers."""
+    request = urllib.request.Request(
+        server.get("url", "http://127.0.0.1:1/none"),
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+        {"content-type": "application/json", **server.get("http_headers", {})},
+    )
+    with urllib.request.urlopen(request, timeout=30) as r:
+        answer = json.load(r)
+    if "error" in answer:
+        raise ValueError(answer["error"]["message"])
+    return answer["result"]
 
 
 class Interrupted(Exception):
@@ -533,24 +556,15 @@ class Turn:
             "durationMs": None,
         }
         self.begin(dict(item))
-        ours = self.t.tools or {}
-        method, params = "tools/call", {"name": tool, "arguments": args}
-        if tool == "list":
-            method, params = "tools/list", {}
-        request = urllib.request.Request(
-            ours.get("url", "http://127.0.0.1:1/none"),
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
-            {"content-type": "application/json", **ours.get("http_headers", {})},
-        )
         try:
-            with urllib.request.urlopen(request, timeout=30) as r:
-                answer = json.load(r)
-            if "error" in answer:
-                raise ValueError(answer["error"]["message"])
-            result = answer["result"]
             if tool == "list":
-                names = " ".join(t["name"] for t in result["tools"])
+                names = " ".join(self.t.offered)
                 result = {"content": [{"type": "text", "text": names}]}
+            elif tool not in self.t.offered:
+                raise ValueError(f"Unknown tool: {tool} (not one it was offered)")
+            else:
+                given = {"name": tool, "arguments": args}
+                result = ours(self.t.tools or {}, "tools/call", given)
             item["result"] = {
                 "content": result["content"],
                 "structuredContent": result.get("structuredContent"),

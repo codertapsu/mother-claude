@@ -33,6 +33,7 @@ async fn go_on(
 ) -> Result<Option<String>, ApiError> {
     let model = Some(choice.model.as_str()).filter(|m| *m != CHATGPTS_OWN);
     threads::set_up(state, id, model, choice.effort.as_deref(), Access::Read).await?;
+    state.chatgpt.tools.of_role(id);
     match threads::open_again(state, id).await {
         Ok(()) => Ok(Some(id.to_string())),
         Err(e) if e.code == "chatgpt_open_elsewhere" => {
@@ -159,9 +160,8 @@ pub(super) async fn launch(
             .map(|_| ()),
     };
     if let Err(e) = said {
-        if assigned.is_some() {
-            give_back(state, team, &id, "its session did not start");
-        }
+        // (Also a task it held before, which is this conversation's now.)
+        give_back(state, team, &id, "its session did not start");
         // As it was: the conversation it had is its last one again.
         state.teams.update(&team.id, |t| {
             t.roles.insert(role.id.clone(), slot.clone());

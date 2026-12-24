@@ -781,6 +781,13 @@ pub async fn start(
             let bound = state.teams.get(&team.id);
             let team = bound.as_ref().unwrap_or(team);
             stop(state, team, &role.id, "its first message did not go in").await;
+            // What it was to be told it has not heard: the next start says it.
+            state.teams.update(&team.id, |t| {
+                if let Some(s) = t.roles.get_mut(&role.id) {
+                    s.charter_changed = slot.charter_changed;
+                    s.charter_rev = slot.charter_rev;
+                }
+            });
             return Err(StartError::Failed(e.message));
         }
         opening = Some(words);

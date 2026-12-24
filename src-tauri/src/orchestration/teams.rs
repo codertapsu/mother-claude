@@ -955,6 +955,17 @@ struct TeamsInner {
     /// Teams whose board changed since their view last went out: the
     /// loop's next pass sends it again ([`Teams::views_to_send`]).
     stale_views: BTreeSet<String>,
+    /// Stopped teams whose sessions are being closed: until then each is
+    /// still held to its role ([`Teams::stop`]).
+    closing: BTreeSet<String>,
+}
+
+impl TeamsInner {
+    /// `team`'s sessions are its roles': it runs, or they are not closed
+    /// yet.
+    fn holds(&self, team: &Team) -> bool {
+        !team.stopped || self.closing.contains(&team.id)
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1299,6 +1310,19 @@ impl Teams {
         None
     }
 
+    /// `team` stops: the loop starts nothing for it from here on. Its
+    /// sessions stay its roles', with their guard, until each is closed
+    /// ([`Self::closed`]).
+    pub fn stop(&self, team: &str) {
+        self.lock().closing.insert(team.to_string());
+        self.update(team, |t| t.stopped = true);
+    }
+
+    /// Every session of the stopped `team` is closed.
+    pub fn closed(&self, team: &str) {
+        self.lock().closing.remove(team);
+    }
+
     /// The running team and the role of a session Mother Claude started here
     /// for one: never a session started elsewhere that took a role, nor one
     /// of a role that runs on another computer.
@@ -1306,7 +1330,7 @@ impl Teams {
         let inner = self.lock();
         let ours = |t: &&Team| {
             let slot = t.role_of(session).map(|r| t.slot(r));
-            !t.stopped && slot.is_some_and(|s| !s.foreign && s.remote.is_none())
+            inner.holds(t) && slot.is_some_and(|s| !s.foreign && s.remote.is_none())
         };
         let team = inner.teams.values().find(ours)?;
         Some((team.clone(), team.role_of(session)?.to_string()))
@@ -1325,13 +1349,13 @@ impl Teams {
 
     /// What the guard holds a session to (a role session of a running
     /// team whose role limits anything). A stopped team's sessions are not
-    /// held: one continued by hand is the user's again.
+    /// held once they are closed: one continued by hand is the user's again.
     pub fn guard_rule(&self, session: &str) -> Option<Rule> {
         let inner = self.lock();
         let team = inner
             .teams
             .values()
-            .filter(|t| !t.stopped)
+            .filter(|t| inner.holds(t))
             .find(|t| t.role_of(session).is_some())?;
         let role = team.role(team.role_of(session)?)?;
         let rule = Rule {
@@ -2151,6 +2175,15 @@ mod tests {
         // A stopped team holds nobody (a session continued by hand is the
         // user's again).
         teams.update(&id, |t| t.stopped = true);
+        assert!(teams.guard_rule("s-front").is_none());
+        assert!(teams.owned_role("s-front").is_none());
+        teams.update(&id, |t| t.stopped = false);
+        // One that is being stopped does, until its sessions are closed.
+        teams.stop(&id);
+        assert!(teams.get(&id).unwrap().stopped);
+        assert!(teams.guard_rule("s-front").is_some());
+        assert_eq!(teams.owned_role("s-front").unwrap().1, "frontend");
+        teams.closed(&id);
         assert!(teams.guard_rule("s-front").is_none());
         teams.update(&id, |t| t.stopped = false);
         // A fork moves the role to its new session; the old one is

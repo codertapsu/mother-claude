@@ -216,6 +216,9 @@ struct Conversation {
     ended_turn: Option<String>,
     activity: Option<Activity>,
     waiting: Vec<Waiting>,
+    /// Its team is paused: what waits stays here until that goes on
+    /// ([`hold_back`]).
+    held_back: bool,
     /// What Codex says it runs with.
     model: Option<String>,
     effort: Option<String>,
@@ -984,7 +987,7 @@ async fn open_new(
     how: impl FnOnce(&mut Value) -> (&'static str, fn(RpcError) -> ApiError),
 ) -> ApiResult<(u64, Value, String)> {
     let tools = &state.chatgpt.tools;
-    let secret = tools.secret_for(None);
+    let secret = tools.secret_for(None, role.is_some());
     let opened = async {
         let params = settings(state, kept, &secret, role).await;
         let mut params = params.map_err(rpc_error)?;
@@ -1071,7 +1074,7 @@ async fn open(state: &AppState, id: &str) -> ApiResult<u64> {
         // That Codex ended, and nobody said so yet.
         cut_off(state, process, id, None).await;
     }
-    let secret = state.chatgpt.tools.secret_for(Some(id));
+    let secret = state.chatgpt.tools.secret_for(Some(id), false);
     // (What it is told it was told when it began: Codex takes no other words
     // for it later. A role whose charter changed reads it in a message.)
     let params = settings(state, &kept, &secret, None).await;
@@ -1136,6 +1139,7 @@ async fn release(state: &AppState, id: &str) {
     if let Some(process) = process {
         unsubscribe(state, process, id).await;
     }
+    state.chatgpt.tools.let_go(id);
 }
 
 async fn unsubscribe(state: &AppState, process: u64, id: &str) {
@@ -1199,6 +1203,8 @@ async fn put_in(state: &AppState, id: &str, message: Waiting) -> ApiResult<Messa
     let (delivery, after) = deliver(state, id, message).await?;
     drop(_one);
     state.chatgpt.threads.with(id, |c| {
+        // Somebody writes to it: what waited goes in after.
+        c.held_back = false;
         let k = &mut c.kept;
         k.open = true;
         k.active_at = now_ms();
@@ -1492,6 +1498,9 @@ fn flush_soon(state: &AppState, id: &str) {
 async fn flush(state: &AppState, id: &str) -> ApiResult<()> {
     let gate = gate_of(state, id)?;
     let _one = gate.lock().await;
+    if state.chatgpt.threads.with(id, |c| c.held_back) == Some(true) {
+        return Ok(());
+    }
     // A message sent meanwhile started the next turn and stays with it:
     // these go into that one.
     let left: Vec<Waiting> = state
@@ -1541,6 +1550,63 @@ fn say_withdrawn(state: &AppState, id: &str, n: usize) {
         );
         ws::publish_notice(state, NoticeLevel::Warning, text, Some(id));
     }
+}
+
+/// Its team is paused: from here on nothing that waits for it starts a turn
+/// — what the turn that runs has not read when it ends, too — until
+/// [`let_go_on`], or somebody writes to it.
+pub(crate) fn hold_back(state: &AppState, id: &str) {
+    state.chatgpt.threads.with(id, |c| c.held_back = true);
+}
+
+/// Its team goes on: what waited is sent, but not `no_more` (the words that
+/// told it to stop, when it never read them). Whether it had read those, or
+/// was told none.
+pub(crate) async fn let_go_on(state: &AppState, id: &str, no_more: &str) -> bool {
+    let left = state.chatgpt.threads.with(id, |c| {
+        c.held_back = false;
+        let before = c.waiting.len();
+        c.waiting.retain(|w| w.given || w.text != no_more);
+        (before == c.waiting.len(), !c.still_waiting().is_empty())
+    });
+    let (read, waits) = left.unwrap_or((true, false));
+    if waits && !state.chatgpt.threads.is_working(id) {
+        if let Err(e) = flush(state, id).await {
+            tracing::debug!(session = %id, code = %e.code, "what waited for a paused team was not sent");
+        }
+    }
+    read
+}
+
+/// Tell it something in the turn that runs, or in one of its own while it is
+/// open here: a conversation that was closed meanwhile is not opened for it.
+pub(super) async fn tell_open(state: &AppState, id: &str, text: &str) -> bool {
+    let Ok(gate) = gate_of(state, id) else {
+        return false;
+    };
+    let _one = gate.lock().await;
+    let open = |c: &mut Conversation| c.kept.open && c.open_in.is_some();
+    if state.chatgpt.threads.with(id, open) != Some(true) {
+        return false;
+    }
+    let message = Waiting {
+        id: uuid::Uuid::new_v4().to_string(),
+        text: text.to_string(),
+        at: now_ms(),
+        ..Waiting::default()
+    };
+    deliver(state, id, message).await.is_ok()
+}
+
+/// It is a role's again: whatever it was let do meanwhile, it changes
+/// nothing by itself from here on, and a turn that may do more ends.
+pub(crate) async fn only_read(state: &AppState, id: &str) -> ApiResult<()> {
+    change(state, id, |c| c.kept.access = Access::Read).await?;
+    let more = |c: &mut Conversation| c.turn.as_ref().is_some_and(|t| t.access != Access::Read);
+    if state.chatgpt.threads.with(id, more) == Some(true) {
+        interrupt(state, id).await?;
+    }
+    Ok(())
 }
 
 /// Stop the turn that runs.
@@ -1692,6 +1758,7 @@ async fn close(state: &AppState, id: &str) -> ApiResult<()> {
     release(state, id).await;
     state.chatgpt.threads.with(id, |c| {
         c.turn = None;
+        c.held_back = false;
         c.kept.open = false;
     });
     crate::pending::withdraw_session(state, id, "session ended").await;

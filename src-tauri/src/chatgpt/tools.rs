@@ -38,8 +38,14 @@ pub const SERVER: &str = "mother_claude";
 const TOOL_TIMEOUT_SECS: u64 = 45 * 60;
 const STARTUP_TIMEOUT_SECS: u64 = 20;
 
-/// Whose secret it is: a conversation's id, once Codex gave it one.
-type Owner = Option<String>;
+/// Whose secret it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Owner {
+    /// The conversation's id, once Codex gave it one.
+    id: Option<String>,
+    /// It is opened as a role of a team ([`Tools::of_role`]).
+    role: bool,
+}
 
 /// The conversations' secrets (`state.chatgpt.tools`).
 #[derive(Default)]
@@ -62,25 +68,50 @@ impl Tools {
 
     /// The secret of a conversation that is about to be opened: its own, or
     /// a new one (`None`: it has no id yet, [`Tools::bind`] gives it).
-    pub(super) fn secret_for(&self, id: Option<&str>) -> String {
+    /// `role`: it is opened as a role of a team.
+    pub(super) fn secret_for(&self, id: Option<&str>, role: bool) -> String {
         let mut secrets = self.lock();
         let own = id.and_then(|id| {
-            secrets
-                .iter()
-                .find(|(_, owner)| owner.as_deref() == Some(id))
-                .map(|(secret, _)| secret.clone())
+            let its = |(_, owner): &(&String, &mut Owner)| owner.id.as_deref() == Some(id);
+            secrets.iter_mut().find(its)
         });
-        own.unwrap_or_else(|| {
-            let secret = random_token(CHATGPT_PREFIX);
-            secrets.insert(secret.clone(), id.map(str::to_string));
-            secret
-        })
+        if let Some((secret, owner)) = own {
+            owner.role |= role;
+            return secret.clone();
+        }
+        let secret = random_token(CHATGPT_PREFIX);
+        let id = id.map(str::to_string);
+        secrets.insert(secret.clone(), Owner { id, role });
+        secret
+    }
+
+    /// The conversation `id` is opened next as a role of a team: Codex asks
+    /// for the tools once, as it opens one, and before the team has it.
+    pub(crate) fn of_role(&self, id: &str) {
+        self.secret_for(Some(id), true);
+    }
+
+    /// Whether the conversation `id` was opened as a role: it was offered a
+    /// role's tools.
+    pub(crate) fn is_of_role(&self, id: &str) -> bool {
+        let secrets = self.lock();
+        let its = |owner: &&Owner| owner.id.as_deref() == Some(id);
+        secrets.values().find(its).is_some_and(|owner| owner.role)
+    }
+
+    /// The conversation `id` was let go: who opens it next says whether it
+    /// is a role.
+    pub(super) fn let_go(&self, id: &str) {
+        let mut secrets = self.lock();
+        for owner in secrets.values_mut() {
+            owner.role &= owner.id.as_deref() != Some(id);
+        }
     }
 
     /// Codex opened the conversation this secret was made for.
     pub(super) fn bind(&self, secret: &str, id: &str) {
         if let Some(owner) = self.lock().get_mut(secret) {
-            *owner = Some(id.to_string());
+            owner.id = Some(id.to_string());
         }
     }
 
@@ -91,7 +122,8 @@ impl Tools {
 
     /// The conversation is gone from the list.
     pub(super) fn forget(&self, id: &str) {
-        self.lock().retain(|_, owner| owner.as_deref() != Some(id));
+        self.lock()
+            .retain(|_, owner| owner.id.as_deref() != Some(id));
     }
 
     pub(super) fn clear(&self) {
@@ -189,6 +221,7 @@ pub async fn caller(state: &AppState, token: &str, peer: Option<SocketAddr>) -> 
     let owner = state.chatgpt.tools.owner(token)?;
     let nobody = Caller {
         assistant: Some(Assistant::ChatGpt),
+        opens_as_role: owner.role,
         ..Caller::default()
     };
     let pid = state.chatgpt.rpc.pid();
@@ -202,7 +235,7 @@ pub async fn caller(state: &AppState, token: &str, peer: Option<SocketAddr>) -> 
             return Some(nobody);
         }
     }
-    let Some(id) = owner.filter(|id| state.chatgpt.threads.has(id)) else {
+    let Some(id) = owner.id.filter(|id| state.chatgpt.threads.has(id)) else {
         return Some(nobody);
     };
     let role = crate::orchestration::runner::is_role(state, &id);
@@ -226,13 +259,25 @@ mod tests {
     fn a_secret_is_one_conversations() {
         let tools = Tools::default();
         // Made before Codex gave it an id.
-        let new = tools.secret_for(None);
+        let new = tools.secret_for(None, false);
         assert!(new.starts_with(CHATGPT_PREFIX));
-        assert_eq!(tools.owner(&new), Some(None));
+        assert_eq!(tools.owner(&new), Some(Owner::default()));
         tools.bind(&new, ID);
-        assert_eq!(tools.owner(&new), Some(Some(ID.into())));
-        assert_eq!(tools.secret_for(Some(ID)), new, "the same while it is ours");
-        let other = tools.secret_for(None);
+        let owner = |role: bool| Owner {
+            id: Some(ID.into()),
+            role,
+        };
+        assert_eq!(tools.owner(&new), Some(owner(false)));
+        let same = tools.secret_for(Some(ID), false);
+        assert_eq!(same, new, "the same while it is ours");
+        // It becomes a role of a team, and stays one it is opened as.
+        tools.of_role(ID);
+        assert_eq!(tools.secret_for(Some(ID), false), new);
+        assert_eq!(tools.owner(&new), Some(owner(true)));
+        tools.let_go(ID);
+        assert_eq!(tools.owner(&new), Some(owner(false)));
+        let other = tools.secret_for(None, true);
+        assert!(tools.owner(&other).unwrap().role);
         assert_ne!(other, new);
         tools.discard(&other);
         for no in [other.as_str(), "", "mcg_", CHATGPT_PREFIX, "mcm_x"] {
