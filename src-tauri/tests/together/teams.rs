@@ -1200,7 +1200,7 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
     // whether a question may end the pause.
     let path = format!("/sessions/{knows}/message");
     let (s, v) =
-        t.m.call("POST", &path, Some(json!({ "text": "slow" })))
+        t.m.call("POST", &path, Some(json!({ "text": "long" })))
             .await;
     assert!(s.is_success(), "{v}");
     for _ in 0..200 {
@@ -1216,9 +1216,17 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
         rejected: false,
     };
     usage::merge_stream_for(&t.m.st, "default", full);
-    usage_guard::tick(&t.m.st).await;
-    monitor::refresh_once(&t.m.st).await;
     let paused = || usage_guard::paused_summary(&t.m.st, &knows).is_some();
+    // (As the guard's own loop, which looks again as a session changes: its
+    // first look may come before this one shows as working.)
+    for _ in 0..200 {
+        usage_guard::tick(&t.m.st).await;
+        monitor::refresh_once(&t.m.st).await;
+        if paused() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(paused());
     let v = t.asks(&id, &knows, None).await.to_string();
     assert!(v.contains("is paused near a limit"), "{v}");

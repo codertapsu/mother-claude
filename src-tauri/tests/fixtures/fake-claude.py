@@ -781,15 +781,16 @@ def run_turn(msg):
     if text == "hello" or (not text and images):
         stream_text(f"Hello there ({len(images)} images)", answered)
         result("hello", answered)
-    elif text == "slow":
+    elif text in ("slow", "long"):
+        # (`long`: until it is interrupted.)
         STATE["busy"] = True
         stream_text("Working slowly", answered)
-        pump(time.time() + 1.5)
+        pump(time.time() + (30 if text == "long" else 1.5))
         STATE["busy"] = None
         if STATE["interrupted"]:
             result("[Request interrupted by user]", answered, "error_during_execution", True)
         else:
-            result("slow done", answered)
+            result(f"{text} done", answered)
     elif text == "slow-fold":
         # A message sent meanwhile is taken into this turn at its next step,
         # as the CLI does at a tool boundary: started now, answered by this
