@@ -631,6 +631,29 @@ export function mayReadDeliverable(t: TeamTask, d: DeliverableItem): boolean {
   return !!t.result && d.found?.state === 'ok';
 }
 
+/** A file one of a goal's tasks delivered. */
+export interface GoalResult {
+  task: TeamTask;
+  item: DeliverableItem;
+}
+
+/** What goal `goal`'s tasks delivered and Mother Claude's check found, by
+ * the task that delivered it (the first first): of a file delivered again,
+ * the newest. */
+export function resultsOf(goal: number, tasks: readonly TeamTask[]): GoalResult[] {
+  const when = (t: TeamTask) => t.endedAt ?? t.updatedAt;
+  const newest = new Map<string, GoalResult>();
+  const done = tasks.filter((t) => t.goalId === goal && !!t.result);
+  for (const task of [...done].sort((a, b) => when(a) - when(b) || a.id - b.id)) {
+    for (const item of deliverablesOf(task)) {
+      // (Two roles may work in two folders.)
+      const key = `${task.role ?? ''}|${item.path}`;
+      if (mayReadDeliverable(task, item)) newest.set(key, { task, item });
+    }
+  }
+  return [...newest.values()].sort((a, b) => a.task.id - b.task.id || a.item.n - b.item.n);
+}
+
 /** A deliverable as Mother Claude shows it (`GET …/deliverables/{n}`):
  * UTF-8 text, or an image told by its first bytes. */
 export interface DeliverableView {

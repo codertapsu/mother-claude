@@ -49,6 +49,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GoalQuestionsComponent } from './goal-questions.component';
 import { GoalRetroComponent } from './goal-retro.component';
 import { GoalPackagesComponent } from './goal-packages.component';
+import { GoalResultsComponent } from './goal-results.component';
 import { GoalSuggestionsComponent } from './goal-suggestions.component';
 import { LinksAskComponent } from './links-ask.component';
 import { TaskGateComponent } from './task-gate.component';
@@ -120,6 +121,7 @@ export function goalStatusLabel(g: TeamGoal, team: TeamView): string {
   imports: [
     FormsModule,
     GoalPackagesComponent,
+    GoalResultsComponent,
     GoalQuestionsComponent,
     GoalRetroComponent,
     GoalSuggestionsComponent,
@@ -342,6 +344,12 @@ export function goalStatusLabel(g: TeamGoal, team: TeamView): string {
               <mc-verdict-list subject="goal" [verdicts]="r.verdicts" />
             </div>
           }
+          <mc-goal-results
+            [team]="team()"
+            [goal]="g"
+            [tasks]="tasks()"
+            (openTask)="openTask.emit($event)"
+          />
           @if (g.packages?.length) {
             <mc-goal-packages [team]="team()" [goal]="g" />
           }

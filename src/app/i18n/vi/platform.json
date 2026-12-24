@@ -1944,5 +1944,8 @@
   "Find a session by its name or project": "Tìm phiên theo tên hoặc dự án",
   "No session matches.": "Không có phiên nào khớp.",
   "Take out {name}": "Bỏ {name}",
-  "Untitled session": "Phiên chưa đặt tên"
+  "Untitled session": "Phiên chưa đặt tên",
+  "Results": "Kết quả",
+  "not accepted yet": "chưa được chấp nhận",
+  "task #{id}": "tác vụ #{id}"
 }
