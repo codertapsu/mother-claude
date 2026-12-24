@@ -144,7 +144,7 @@ fn resolve(
 ) -> Result<crate::machines::store::PeerRecord, String> {
     let there = slot.remote.as_ref().map(|r| r.machine.as_str());
     let given = placed.or(there);
-    let spec = role.machine_spec().or(given).unwrap_or_default();
+    let spec = role.names_computer().or(given).unwrap_or_default();
     let Some(parsed) = super::parse_spec(spec) else {
         return Err(format!("The {} role names no computer.", role.title));
     };
@@ -162,33 +162,41 @@ fn resolve(
         .machines
         .store_read(|f| f.peer(&chosen.id).cloned())
         .ok_or_else(|| super::unresolved_text(spec, &super::Unresolved::Unknown))?;
-    if let Some(why) = why_not(state, &peer) {
-        return Err(why);
+    match refuses(state, &peer, role) {
+        Some(why) => Err(why),
+        None => Ok(peer),
     }
-    if crate::claude::owned::is_dangerous_mode(Some(role.mode())) {
-        let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
-        if peer
-            .their_grants
-            .is_some_and(|g| !g.allows(Grant::Dangerous, lan))
-        {
-            return Err(format!(
-                "The {} role runs in {} on {name}, which needs {name}'s Dangerous permission for \
-                 this computer: on {name}, open Computers, press Change on {this}'s card and tick \
-                 Dangerous.",
-                role.title,
-                role.mode(),
-                name = peer.display_name(),
-                this = m::this_name(state)
-            ));
-        }
+}
+
+/// Why `role` cannot run on `peer` now; `None`: it can.
+pub(crate) fn refuses(
+    state: &AppState,
+    peer: &crate::machines::store::PeerRecord,
+    role: &RoleDef,
+) -> Option<String> {
+    if let Some(why) = why_not(state, peer) {
+        return Some(why);
     }
-    Ok(peer)
+    let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
+    let free = crate::claude::owned::is_dangerous_mode(Some(role.mode()));
+    let given = peer.their_grants;
+    if !free || given.is_none_or(|g| g.allows(Grant::Dangerous, lan)) {
+        return None;
+    }
+    Some(format!(
+        "The {} role runs in {} on {name}, which needs {name}'s Dangerous permission for this \
+         computer: on {name}, open Computers, press Change on {this}'s card and tick Dangerous.",
+        role.title,
+        role.mode(),
+        name = peer.display_name(),
+        this = m::this_name(state)
+    ))
 }
 
 /// The paired computer a role runs on, or would start on now: the one its
 /// own folder is on, else the one its `machine` names (for an `os:`, the
 /// one it ran on before), else the one it was given. `None` when it runs
-/// here, or names no computer this one knows.
+/// here, was given none yet, or names no computer this one knows.
 pub fn computer_of(
     state: &AppState,
     team: &Team,
@@ -199,7 +207,7 @@ pub fn computer_of(
         Some(id) => id,
         None => {
             let there = slot.remote.as_ref().map(|r| r.machine.as_str());
-            match role.machine_spec() {
+            match role.names_computer() {
                 Some(spec) => {
                     let parsed = super::parse_spec(spec)?;
                     let candidates = super::candidates(state);

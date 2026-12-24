@@ -9,10 +9,8 @@
 //! process writes a conversation.
 
 use super::*;
-use crate::chatgpt::elsewhere;
 use crate::chatgpt::threads::{self, Start};
 use crate::claude::model::Access;
-use crate::mcp::sessions::target::Place;
 use crate::server::error::ApiError;
 
 /// ChatGPT does not have that conversation any more, or not to go on with.
@@ -50,28 +48,6 @@ async fn go_on(
             Ok(None)
         }
         Err(e) => Err(e),
-    }
-}
-
-/// The paired computer whose ChatGPT runs a role nobody named a computer
-/// for: this computer's own comes first, and a role stays where its
-/// conversation is. `None`: it runs here, or where its template says. Else
-/// why ChatGPT is ready nowhere now.
-pub(super) async fn place(
-    state: &AppState,
-    team: &Team,
-    role: &RoleDef,
-    slot: &RoleSlot,
-) -> Result<Option<String>, String> {
-    let has_one = |id: &str| state.chatgpt.threads.has(id);
-    let stays = team.runs_elsewhere(role) || slot.session_id.as_deref().is_some_and(has_one);
-    if !role.is_chatgpt() || stays {
-        return Ok(None);
-    }
-    match elsewhere::find(state, None, elsewhere::Use::Role).await {
-        Ok(Place::Here) => Ok(None),
-        Ok(Place::Peer { id, .. }) => Ok(Some(id)),
-        Err(e) => Err(e.message),
     }
 }
 

@@ -244,6 +244,10 @@ pub struct RoleSlot {
     /// binding this computer minted for it there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteSlot>,
+    /// Why it runs where it runs, when Mother Claude chose the computer
+    /// (`launcher::place`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placed: Option<String>,
     /// The charter revision its conversation started with, or was last
     /// brought up to (`charter::CHARTER_REV`); absent: it started before
     /// revisions were kept.
@@ -285,6 +289,7 @@ impl RoleSlot {
         self.foreign = false;
         self.worktree_path = None;
         self.remote = None;
+        self.placed = None;
         self.charter_rev = None;
         self.charter_changed = false;
         self.account = None;

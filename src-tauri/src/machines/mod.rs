@@ -177,6 +177,8 @@ pub struct MachinesState {
     /// What this computer has, and what the paired ones said they have
     /// (`resources`), in memory only.
     pub resources: resources::Inventory,
+    /// What was sent where lately, for the next choice between computers.
+    pub(crate) sent: choice::Sent,
     /// Introductions to another computer, received from paired ones
     /// (`intro`).
     pub(crate) intros: intro::Intros,
@@ -227,6 +229,7 @@ impl MachinesState {
             copies: copies::CopiesState::load(data_dir),
             work: work::WorkState::load(data_dir),
             resources: resources::Inventory::default(),
+            sent: choice::Sent::default(),
             intros: intro::Intros::default(),
             bulk_streams: std::sync::Arc::new(AtomicU64::new(0)),
             relay_pin: std::sync::Arc::default(),

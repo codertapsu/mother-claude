@@ -56,6 +56,7 @@ use crate::state::AppState;
 
 pub(crate) mod chatgpt;
 mod packet;
+mod place;
 mod quiet;
 mod remind;
 mod tick;
@@ -496,11 +497,19 @@ pub async fn start_role(
             .read(&team.project, |b| b.get(id).cloned())
     });
     let decision = choose(state, &team, &role, task.as_ref());
-    let placed = chatgpt::place(state, &team, &role, &slot).await;
-    if team.runs_elsewhere(&role) || matches!(placed, Ok(Some(_))) {
+    let placed = place::choose(state, &team, &role, &slot).await;
+    let at = placed.as_ref().ok().and_then(|c| c.as_ref());
+    let there = at.and_then(|c| c.place.machine()).map(str::to_string);
+    let why = at.map(|c| c.why.clone());
+    if team.runs_elsewhere(&role) || there.is_some() {
         // That computer admits it itself (with every role session it runs).
-        let at = placed.ok().flatten();
-        return start_remote(state, team, role, slot, task, decision, at).await;
+        let started = start_remote(state, team, role, slot, task, decision, there.clone()).await;
+        if let (Ok(_), Some(there)) = (&started, there) {
+            state.machines.sent.note(&there);
+            note_place(state, team_id, role_id, why);
+            super::delegation::publish_team(state, team_id).await;
+        }
+        return started;
     }
     let req = request(&team, &role, &decision, task.as_ref());
     let now = now_ms();
@@ -535,6 +544,9 @@ pub async fn start_role(
     state
         .teams
         .with_runtime(team_id, role_id, |r| r.waiting = None);
+    if why.is_some() {
+        note_place(state, team_id, role_id, why);
+    }
     let st = state.clone();
     let (team_id, role_id) = (team_id.to_string(), role_id.to_string());
     to_the_end(async move {
@@ -582,6 +594,14 @@ pub async fn start_role(
     })
     .await
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
+}
+
+/// Why a role runs on the computer Mother Claude chose for it
+/// ([`place::choose`]).
+fn note_place(state: &AppState, team: &str, role: &str, why: Option<String>) {
+    state.teams.update(team, |t| {
+        t.roles.entry(role.to_string()).or_default().placed = why;
+    });
 }
 
 /// Why a role ChatGPT runs waits: ChatGPT cannot be used here now. It never

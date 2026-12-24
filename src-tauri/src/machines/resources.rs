@@ -28,7 +28,7 @@ use super::grants::Grant;
 use crate::chatgpt::routes::Standing;
 use crate::claude::model::{PlanUsage, PlanWindow, SessionStatus};
 use crate::orchestration::host::GIB;
-use crate::orchestration::{capacity, host};
+use crate::orchestration::{capacity, host, launcher};
 use crate::server::auth::Authed;
 use crate::server::context::ClientContext;
 use crate::server::error::ApiResult;
@@ -119,9 +119,13 @@ pub struct Room {
     /// Sessions open there, and those of them that work.
     pub sessions: usize,
     pub working: usize,
-    /// How many more sessions of teams fit there now.
+    /// How many more sessions fit there now, by its memory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fits: Option<usize>,
+    /// How many more roles of teams start there now: by its memory, and its
+    /// user's limit on them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<usize>,
 }
 
 /// ChatGPT on a computer.
@@ -293,6 +297,9 @@ pub async fn here(state: &AppState) -> Resources {
     };
     let fits = capacity::memory_facts(&sample, &limits)
         .map(|m| host::headroom(m.available, m.reserve, m.estimate).min(host::HARDWARE_CAP_MAX));
+    let roles = launcher::running_workers(state).await;
+    let workers = roles.iter().filter(|w| !w.lead).count();
+    let places = fits.map(|n| n.min(limits.user_cap.saturating_sub(workers)));
     let disk = state.auth.config_dir.clone();
     let free_disk = match disk {
         Some(dir) => tokio::task::spawn_blocking(move || super::setup::checks::free_space(&dir))
@@ -338,6 +345,7 @@ pub async fn here(state: &AppState) -> Resources {
             sessions,
             working,
             fits,
+            places,
         },
         programs: state.machines.resources.programs(state).await,
         chatgpt,
