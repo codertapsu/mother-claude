@@ -190,6 +190,11 @@ write (`sessions/*.json` with a living pid; `.claude.json.lock` younger than
 rename); writes an audit line. Nothing writes to a directory in the
 background, ever.
 
+*Joined later:* deleting conversations (§14.3), landing a session moved from
+another computer (docs/PLAN-MACHINES.md §5.8) and changing a skill for every
+session (docs/SKILLS.md: under `skills/<name>/` alone, never a shared file, so
+it runs beside live sessions; the dangerous right).
+
 **D5 — The child environment is composed from the account, not inherited.**
 
 | Account | `CLAUDE_CONFIG_DIR` | auth overrides (`ACCOUNT_OVERRIDE_ENV`) |

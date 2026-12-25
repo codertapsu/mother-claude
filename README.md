@@ -26,6 +26,10 @@ without turning on Claude's own Remote Control.
   your own plan, and let the two ask each other for a text or a picture. Off
   until you turn it on. See
   [docs/CHATGPT.md](docs/CHATGPT.md).
+- **Skills**: teach Claude to do something your way. Add a skill from a folder,
+  a GitHub link or your own words to one session to try it, then make it work in
+  its project or in every session, with undo. See
+  [docs/SKILLS.md](docs/SKILLS.md).
 - **Teams**: a lead plans a goal and hands its tasks to other sessions, each in
   its own files, with reviews and your approval in between, or for a first
   version soon with one review at the end. A goal shows where its time went. A

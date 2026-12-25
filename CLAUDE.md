@@ -1093,7 +1093,7 @@ their proxy, `view`), each changed on the computer that keeps it.
   user action: `claude plugin install/uninstall` from the desktop, a standing
   grant the user chose, a transcript purge through the SDK. Tests and scripts
   must never run the plugin installer against the real config. Our own code
-  writes into a config directory in exactly six explicit user actions
+  writes into a config directory in exactly seven explicit user actions
   (docs/ACCOUNTS.md D4, docs/PLAN-MACHINES.md §5.8): creating a new
   directory account's empty directory (mode 0700, `DesktopOnly`),
   **move/copy** of sessions or projects between directory accounts and
@@ -1105,8 +1105,11 @@ their proxy, `view`), each changed on the computer that keeps it.
   a session to, moving one an earlier pull placed under the other machine's
   path — kept for undo; a force pull or restore replaces the copy here,
   also kept for undo), **deleting** conversations and projects
-  (`claude/transfer/delete.rs`, docs/ACCOUNTS.md §14.3) and **landing a
-  session moved from another computer** (below). Move/copy, restore, pull
+  (`claude/transfer/delete.rs`, docs/ACCOUNTS.md §14.3), **landing a
+  session moved from another computer** (below) and **changing a skill for
+  every session** (`claude/skills.rs`, docs/SKILLS.md: added, edited, moved
+  or removed under `skills/<name>/` alone, the dangerous right, its own undo
+  copy; never a shared file, so beside live sessions). Move/copy, restore, pull
   and deleting are the desktop's or a paired device's (`ManageData`,
   docs/ACCOUNTS.md §13.9):
   carrying a folder's trust and copying the settings or MCP servers need the
@@ -1179,6 +1182,39 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   atomic, read entry by entry), never Claude Code's settings or anything
   under a config directory. Audits keep each pattern's SHA-256, never its
   text. Changes go out as `{t:"permissions"}`.
+
+## Skills (docs/SKILLS.md)
+
+`src-tauri/src/claude/skills.rs` and `skills/`. Invariants:
+
+- **Three levels, one door.** A skill is one session's, a project's
+  (`<project>/.claude/skills/<name>/`, at the repository's top as Claude Code
+  reads it) or everywhere (`<config dir>/skills/<name>/`, per directory
+  account). Every change goes through `skills::change`, one at a time, needs
+  the **dangerous right** (never the local-script token; a paired computer
+  with `control` and `dangerous`), is audited without a path or text, and can
+  be undone for seven days (`skills::changes`: the steps written before they
+  are taken; an undo never writes over or deletes anything).
+- **Shown before it is added.** A source (files from the person's device, a
+  zip, GitHub's archive of a public repository, a text written here) is read
+  and held in memory (`skills::source::Shelf`); `POST /api/skills` writes
+  exactly that. Nothing is unpacked to disk, no link followed, no git run, no
+  other host asked. A plugin in a skill's place is refused.
+- **One session's own skills are Mother Claude's**: a plugin folder named
+  `session` in the data folder (`skills/sessions/<id>/`), given to every
+  process of that session as a second `--plugin-dir`
+  (`skills::live::launch_dir` in `ControlRegistry::spawn`) and called
+  `/session:<name>`. A fork gets a copy, a deleted conversation takes them
+  along, a move takes them to a computer that gave its `dangerous` grant
+  (`machines::moves::skills`). Never for a session that runs elsewhere, a
+  client's of the HTTP API or ChatGPT's.
+- **Loading** (verified on CLI 2.1.358): a running session gets its first one
+  with `reload_plugins {add_plugins}`, between turns only (`turn_ended`),
+  then `reload_skills` at any time; that request also makes the sessions
+  Mother Claude runs read a project's or an account's changed skills
+  (`reload_where`), as they do not watch those folders.
+- Never touched: `skills/synced/` (claude.ai's), what a linked skill points
+  to, a plugin's. Tests never use a real `~/.claude/skills`.
 
 ## Claude Code's plugins (docs/PLUGINS.md)
 
