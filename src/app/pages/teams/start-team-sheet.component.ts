@@ -422,6 +422,39 @@ function spreadBefore(): Record<string, boolean> {
           </div>
         </details>
 
+        <fieldset class="care">
+          <legend class="field-label">{{ 'How careful' | t }}</legend>
+          <div class="row">
+            <label class="check">
+              <input
+                type="radio"
+                name="care"
+                value="usual"
+                [checked]="!quick()"
+                (change)="quick.set(false)"
+              />
+              <span>{{ 'Its usual care' | t }}</span>
+            </label>
+            <label class="check">
+              <input
+                type="radio"
+                name="care"
+                value="quick"
+                [checked]="quick()"
+                (change)="quick.set(true)"
+              />
+              <span>{{ 'A first version soon' | t }}</span>
+            </label>
+          </div>
+          <span class="field-hint">{{
+            quick()
+              ? ('For something to try first. Nobody reviews each task: the whole is reviewed once, at the end. Everyone works at high effort at most, takes the simplest way that works, and names small flaws instead of fixing them. You can change this while the team runs.'
+                | t)
+              : ('Each finished task goes through the reviews of the template before the next one builds on it, and models and effort are as your rules say.'
+                | t)
+          }}</span>
+        </fieldset>
+
         @if (!leader()) {
           <fieldset class="approver">
             <legend class="field-label">{{ "Each goal's plan" | t }}</legend>
@@ -881,6 +914,7 @@ function spreadBefore(): Record<string, boolean> {
         align-items: center;
         font-size: 0.85rem;
       }
+      .care,
       .approver {
         display: flex;
         flex-direction: column;
@@ -890,6 +924,7 @@ function spreadBefore(): Record<string, boolean> {
         border: 0;
         min-width: 0;
       }
+      .care .row,
       .approver .row {
         gap: 1rem;
       }
@@ -960,6 +995,12 @@ export class StartTeamSheetComponent {
   protected readonly brief = signal('');
   /** Who approves a goal's plan in this team: the template's choice until
    * the person picks. */
+  /** A first version soon, for this start: never remembered, as it leaves
+   * reviews out. */
+  protected readonly quick = linkedSignal({
+    source: () => this.template()?.id,
+    computation: () => false,
+  });
   protected readonly approver = linkedSignal<Approver>(
     () => this.template()?.approvals?.plan ?? 'lead',
   );
@@ -1623,6 +1664,7 @@ export class StartTeamSheetComponent {
         ...(this.others() && (this.spread() || this.spreads() !== false)
           ? { spread: this.spread() }
           : {}),
+        ...(this.quick() ? { quick: true } : {}),
       });
       this.brief.set('');
       this.sources.set([]);

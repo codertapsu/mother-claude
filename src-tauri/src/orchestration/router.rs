@@ -92,6 +92,11 @@ pub struct TaskFacts {
     /// The account its session runs under; absent: the project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The most effort it may run at, whatever the policy and its
+    /// escalations say (a team that wants a first version soon). Your
+    /// override wins over it, as over everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_cap: Option<String>,
 }
 
 /// The router's answer, with the reason the UI shows.
@@ -152,6 +157,20 @@ pub fn decide_route(
     s: &RouteSignals,
     facts: &TaskFacts,
 ) -> Decision {
+    let mut d = route(policy, limits, s, facts);
+    let Some(cap) = facts.effort_cap.as_deref() else {
+        return d;
+    };
+    let above = policy::effort_rank(d.choice.effort.as_deref()) > policy::effort_rank(Some(cap));
+    if above && facts.user_override.is_none() {
+        d.choice.effort = Some(cap.to_string());
+        d.reason = format!("{}; {cap} at most, for a first version soon", d.reason);
+    }
+    d
+}
+
+/// [`decide_route`] before [`TaskFacts::effort_cap`].
+fn route(policy: &Policy, limits: &Limits, s: &RouteSignals, facts: &TaskFacts) -> Decision {
     // 1. Your override.
     if let Some(choice) = &facts.user_override {
         return Decision {
@@ -525,5 +544,35 @@ mod tests {
             route(&RouteSignals::default(), &f).choice,
             mc("fable", "high")
         );
+    }
+
+    #[test]
+    fn a_first_version_soon_takes_high_effort_at_most() {
+        let mut p = Policy::default();
+        p.classes.insert("implement".into(), mc("opus", "max"));
+        let capped = |class, escalation, user_override| TaskFacts {
+            effort_cap: Some("high".into()),
+            escalation,
+            user_override,
+            ..facts(Some(class))
+        };
+        let decide =
+            |f: &TaskFacts| decide_route(&p, &Limits::default(), &RouteSignals::default(), f);
+        let d = decide(&capped(TaskClass::Implement, 0, None));
+        assert_eq!(d.choice, mc("opus", "high"));
+        assert_eq!(
+            d.reason,
+            "the policy for implementation tasks; high at most, for a first version soon"
+        );
+        // Below it nothing changes; a hard task still gets a better model.
+        assert_eq!(
+            decide(&capped(TaskClass::Test, 0, None)).choice,
+            mc("sonnet", "medium")
+        );
+        let hard = decide(&capped(TaskClass::Test, 3, None));
+        assert_eq!(hard.choice, mc("opus", "high"), "{}", hard.reason);
+        // What you set on the task itself wins, as ever.
+        let yours = capped(TaskClass::Implement, 0, Some(mc("opus", "max")));
+        assert_eq!(decide(&yours).choice, mc("opus", "max"));
     }
 }

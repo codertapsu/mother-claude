@@ -158,8 +158,9 @@ pub fn choose(
     role: &RoleDef,
     task: Option<&Task>,
 ) -> router::Decision {
+    let cap = team.quick.then_some(super::teams::QUICK_EFFORT);
     if role.is_chatgpt() {
-        return chatgpt_choice(role);
+        return chatgpt_choice(role, cap);
     }
     let class = task
         .and_then(|t| t.class.as_deref())
@@ -179,6 +180,7 @@ pub fn choose(
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
         account: Some(team.account_of(&role.id).to_string()),
+        effort_cap: cap.map(str::to_string),
     };
     let mut d = router::choose(state, &facts);
     // Whatever the policy says, only a valid model and effort reach argv.
@@ -203,16 +205,58 @@ pub fn choose(
 /// one ChatGPT takes itself.
 pub const CHATGPTS_OWN: &str = "chatgpt";
 
-/// What a role ChatGPT runs takes: its own model and effort, or ChatGPT's.
-/// The policy is about Claude's models.
-fn chatgpt_choice(role: &RoleDef) -> router::Decision {
+/// What a role ChatGPT runs takes: its own model and effort — `cap` at most
+/// — or ChatGPT's. The policy is about Claude's models.
+fn chatgpt_choice(role: &RoleDef, cap: Option<&str>) -> router::Decision {
+    use super::policy::effort_rank;
     let (model, reason) = match &role.model {
         Some(m) => (m.as_str(), "the role's model"),
         None => (CHATGPTS_OWN, "the model ChatGPT takes itself"),
     };
+    let effort = role.effort.as_deref();
+    let capped = cap.filter(|c| effort.is_some() && effort_rank(effort) > effort_rank(Some(c)));
     router::Decision {
-        choice: ModelChoice::new(model, role.effort.as_deref()),
-        reason: reason.into(),
+        choice: ModelChoice::new(model, capped.or(effort)),
+        reason: match capped {
+            Some(c) => format!("{reason}; {c} at most, for a first version soon"),
+            None => reason.into(),
+        },
+    }
+}
+
+/// `team`'s running sessions take what is chosen for them as the team is now:
+/// its user changed how much effort it may take (`Team::quick`), which holds
+/// for the work at hand too. Each on its own, so a slow one holds up none.
+pub(crate) fn tune_running(state: &AppState, team: &Team) {
+    for role in &team.template.roles {
+        let (state, team, role) = (state.clone(), team.id.clone(), role.id.clone());
+        tokio::spawn(async move {
+            // As the team is now: it may have been changed back since.
+            let Some(team) = state.teams.get(&team) else {
+                return;
+            };
+            let Some(role) = team.role(&role).cloned() else {
+                return;
+            };
+            let slot = team.slot(&role.id);
+            let Some(session) = slot.session_id.clone() else {
+                return;
+            };
+            if !liveness(&state, &slot).await.0 {
+                return;
+            }
+            let held = |b: &super::board::Board| b.held_by(&session).cloned();
+            let task = state.teams.boards.read(&team.project, held);
+            let d = choose(&state, &team, &role, task.as_ref());
+            let d = tune::tune(&state, &team, &role, &session, task.as_ref(), d).await;
+            if let Some(t) = task {
+                let _ = state.teams.boards.mutate(&team.project, |b| {
+                    b.set_model(t.id, d.choice, &d.reason, now_ms());
+                    Ok::<_, super::board::BoardError>(())
+                });
+            }
+            super::delegation::publish_team(&state, &team.id).await;
+        });
     }
 }
 
@@ -1457,6 +1501,7 @@ mod tests {
             led_by: None,
             sources: Vec::new(),
             spread: false,
+            quick: false,
             extra: BTreeMap::new(),
         }
     }

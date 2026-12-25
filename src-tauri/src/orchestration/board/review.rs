@@ -361,6 +361,10 @@ pub struct ReviewRule {
     /// gave (`links::Plans::Lead`): theirs need no last verdict of the
     /// user's, who gives the one on the whole application.
     pub leading: Option<String>,
+    /// The team wants a first version soon (`Team::quick`): no stage takes a
+    /// task by itself and none waits for the lead's review — but one finished
+    /// with concerns —; a goal's final review reads the whole, as ever.
+    pub quick: bool,
 }
 
 impl ReviewRule {
@@ -414,7 +418,8 @@ impl ReviewRule {
     }
 
     /// The stages that take `task`, in order: none for a review task, or
-    /// the lead's own; never one for final reviews alone; one that names
+    /// the lead's own, or in a team that wants a first version soon
+    /// ([`Self::quick`]); never one for final reviews alone; one that names
     /// `paths` only when Mother Claude's read of its work
     /// ([`TaskReport::changed`]) touches one of them, or cannot tell, or
     /// there is none.
@@ -429,7 +434,7 @@ impl ReviewRule {
         task: &Task,
         changed: Option<&Changed>,
     ) -> Vec<&super::super::templates::Stage> {
-        if task.is_review() || task.role.is_some() && task.role == self.lead {
+        if self.quick || task.is_review() || task.role.is_some() && task.role == self.lead {
             return Vec::new();
         }
         let touched = |paths: &[String]| {

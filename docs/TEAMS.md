@@ -458,6 +458,33 @@ template's, this one, a paired computer, or any of an OS — and, under
   each files and when, **none ticked**: the ones you tick become the
   team's own (`routines`: their places in the template).
 
+## A first version soon
+
+*How careful* on the start sheet (`"quick": true` on `POST /api/teams`), and
+a line on the running team's page (`PUT /api/teams/{id}/quick {quick}`,
+`ManageData`): the team aims for something you can try, before something
+finished (`Team::quick`). It is never remembered for the next start, as it
+leaves reviews out. What it changes:
+
+* **No task is reviewed by itself.** A finished task is done at once — one
+  finished with concerns waits for the lead's look — and the lead merges it.
+  The goal's **final review** reads the whole change once, in every stage of
+  the template, and yours last when you gave yourself the last verdict.
+  Checks Mother Claude runs go on as ever.
+* **High effort at most** (`QUICK_EFFORT`), the lead too, whatever the
+  routing policy and its escalations say; a hard task still gets a better
+  model. What you set on a task itself wins.
+* **Each role hears what to leave for later** (its charter's first line on
+  how the team works): the lead plans the smallest version that works from
+  end to end, a worker takes the simplest way and checks it once, a reviewer
+  asks for changes only where it does not work or lacks what was asked. Small
+  flaws are named, not fixed.
+
+Changed while the team runs, the roles that run hear so and take the other
+effort at once (`launcher::tune_running`), the others with their next start;
+what is in review goes on there, and its reviewer's yes ends it. Turned off
+again, every task finished from then on goes through its reviews.
+
 ## Several folders
 
 A team works in its **home folder** — the project it is started on: the
@@ -3863,6 +3890,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
 | `…/tasks/{n}/deliverables/{k}/reveal` (`POST`) | the desktop only: that file selected in the file manager (`409 not_delivered` when no folder here has it) |
 | `…/sources` (`PUT {sources: [{session, machine?}]}`) | `ManageData`: the sessions the team may ask, all of them (*Sessions a team may ask*); `422 too_many_sessions`, `session_is_role`, `not_supported`, `unknown_session` |
+| `…/quick` (`PUT {quick}`) | `ManageData`: a first version soon, or with every review again (*A first version soon*) |
 | `…/spread` (`PUT {spread}`) | `ManageData`, and the dangerous right to turn it on: whether the workers that have not started yet go where there is room (*Where a role runs*) |
 | `POST /api/teams/assistants` (`{template, project, folders?, overrides?}`) | any authenticated caller: whom each role that is ChatGPT's where a computer has it would go to (*Who runs a role*); nothing starts |
 | `…/tasks/{n}/gate` (`GET ?check=`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log, or a check's on another computer (`404 gate_not_run`), and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |

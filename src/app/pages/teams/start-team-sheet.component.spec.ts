@@ -681,6 +681,22 @@ describe('StartTeamSheetComponent', () => {
       return backend.bodyOf('POST /teams') as { spread?: boolean; overrides?: object };
     };
 
+    it('aims for a first version soon when asked, for this start alone', async () => {
+      asDesktop();
+      await render([crew, appAndApi]);
+      await choose('project', 'shop');
+      const care = (v: string) =>
+        el().querySelector<HTMLInputElement>(`input[name="care"][value="${v}"]`)!;
+      expect(care('usual').checked).toBe(true);
+      care('quick').click();
+      await settle();
+      expect(text(el())).toContain('the whole is reviewed once, at the end');
+      expect(((await start()) as { quick?: boolean }).quick).toBe(true);
+      care('usual').click();
+      await settle();
+      expect(((await start()) as { quick?: boolean }).quick).toBeUndefined();
+    });
+
     it('spreads its workers when asked, and remembers that for the template', async () => {
       asDesktop();
       await render([crew, appAndApi]);

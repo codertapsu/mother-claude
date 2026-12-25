@@ -502,9 +502,19 @@ pub struct Team {
     /// start, on the one with the most room then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spread: bool,
+    /// Its user wants a first version soon (docs/TEAMS.md "A first version
+    /// soon"): no task is reviewed by itself, the goal's final review reads
+    /// the whole once, nobody works at more than [`QUICK_EFFORT`], and each
+    /// role is told what to leave for later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
+
+/// The most effort a role of a team that wants a first version soon works
+/// at: the levels above it take several times as long for each step.
+pub const QUICK_EFFORT: &str = "high";
 
 impl Team {
     /// What `role` may change in the home folder besides its own paths: what
@@ -599,6 +609,7 @@ impl Team {
             gate: self.gate_rule(),
             finish_by_user: self.template.finish_by_user(),
             leading: self.answered_by().map(|l| l.team.clone()),
+            quick: self.quick,
         }
     }
 
@@ -1744,6 +1755,9 @@ pub struct TeamView {
     /// The sessions its roles may ask ([`super::sources`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<super::sources::Source>,
+    /// Its user wants a first version soon ([`Team::quick`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
     /// Its workers spread over the user's computers ([`Team::spread`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub spread: bool,
@@ -2108,6 +2122,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         leads,
         sources: team.sources.clone(),
         spread: team.spread,
+        quick: team.quick,
         label: team.label.clone(),
         template_id: team.template_id.clone(),
         template_name: team.template.name.clone(),
@@ -2167,6 +2182,7 @@ mod tests {
             led_by: None,
             sources: Vec::new(),
             spread: false,
+            quick: false,
             extra: BTreeMap::new(),
         }
     }

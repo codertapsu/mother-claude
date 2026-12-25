@@ -62,7 +62,7 @@ use library::{
 };
 use roles::{release_role, start_role, stop_role, take_role};
 use running::{
-    delete_team, get_team, list_teams, observed, pause_team, resume_team, spread_team,
+    delete_team, get_team, list_teams, observed, pause_team, quick_team, resume_team, spread_team,
     stop_sessions, stop_team, unpause_team,
 };
 pub(super) use start::{check_role_place, confirm_gate};
@@ -169,6 +169,7 @@ pub fn router() -> axum::Router<AppState> {
             axum::routing::put(super::sources::put),
         )
         .route("/teams/{id}/spread", axum::routing::put(spread_team))
+        .route("/teams/{id}/quick", axum::routing::put(quick_team))
         .route("/teams/{id}/roles/{role}/start", post(start_role))
         .route("/teams/{id}/roles/{role}/stop", post(stop_role))
         .route(

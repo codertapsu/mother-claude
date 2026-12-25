@@ -27,10 +27,11 @@ without turning on Claude's own Remote Control.
   until you turn it on. See
   [docs/CHATGPT.md](docs/CHATGPT.md).
 - **Teams**: a lead plans a goal and hands its tasks to other sessions, each in
-  its own files, with reviews and your approval in between. A role may be
-  ChatGPT's, and a team may ask sessions you already have. Templates for
-  software, content, research and business come with worked examples. See
-  [docs/TEAMS.md](docs/TEAMS.md).
+  its own files, with reviews and your approval in between, or for a first
+  version soon with one review at the end. A goal shows where its time went. A
+  role may be ChatGPT's, and a team may ask sessions you already have.
+  Templates for software, content, research and business come with worked
+  examples. See [docs/TEAMS.md](docs/TEAMS.md).
 - **Your computers as one**: pair a Mac and a Windows PC, end-to-end encrypted.
   See and drive the other one's sessions, move one with its code, keep a project
   in sync, run its tests there, and let work go to the computer that has what it

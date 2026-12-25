@@ -216,6 +216,19 @@ the finisher's claim): `done` needs each passed, but only from a finisher
 whose conversation was told (`charter::knows_acceptance`, its slot's
 revision; elsewhere only once its computer lists `teamBoard3`) — never a
 rule a running role has not heard.
+**A first version soon** (`Team::quick`, `quick` at the start or `PUT
+/api/teams/{id}/quick`, `ManageData`): no task goes through a review stage
+(`ReviewRule::quick`), the goal's final review through all of them, nobody
+works above `QUICK_EFFORT` (`TaskFacts::effort_cap`; your override on a task
+wins), and each role is told what to leave for later (`Charter::pace`; a
+change is told at once, `charter::pace_told`). **A role's running session
+takes the model and effort chosen for its next task** (`launcher::tune`,
+before the packet; elsewhere through its message route), never over what a
+person set in it (`OwnedLive::by_hand`; a model they chose for one task wins
+for that task), and the board keeps what it runs with. **Where a goal's time went** (`orchestration::timing`, in the
+retrospective) is computed at each read from its tasks' histories, with the
+longest row of tasks that build on one another; the lead hears of a row of
+five as it writes it (`timing::row_note`).
 **A paused team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
 out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe

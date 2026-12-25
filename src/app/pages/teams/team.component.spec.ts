@@ -263,6 +263,22 @@ describe('TeamComponent', () => {
     expect(line().querySelector('button')).toBeNull();
   });
 
+  it('says how careful it is, and changes that while it runs', async () => {
+    backend.routes.set(`/teams/${team.id}/quick`, () => ({
+      status: 200,
+      body: { ...team, quick: true },
+    }));
+    const el = await render();
+    const line = () => el.querySelector('mc-team-quick') as HTMLElement;
+    expect(line().textContent).toContain('with its usual care');
+    (line().querySelector('button[name="quick"]') as HTMLButtonElement).click();
+    await flush();
+    fixture.detectChanges();
+    expect(backend.bodyOf(`PUT /teams/${team.id}/quick`)).toEqual({ quick: true });
+    expect(line().textContent).toContain('for a first version soon');
+    expect(line().querySelector('button')?.textContent).toContain('Its usual care again');
+  });
+
   it('says which roles ChatGPT runs, which have no permission mode', async () => {
     const both = {
       ...team,

@@ -35,6 +35,8 @@ pub struct StartBody {
     /// Its workers spread over the user's computers; absent: as the user
     /// set for new teams (`limits::Limits::spread_teams`).
     pub spread: Option<bool>,
+    /// A first version soon (docs/TEAMS.md "A first version soon").
+    pub quick: bool,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
@@ -868,6 +870,7 @@ pub async fn start_team(
         led_by,
         sources,
         spread: body.spread.unwrap_or(state.scheduler.limits().spread_teams),
+        quick: body.quick,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -887,6 +890,7 @@ pub async fn start_team(
             "routines": team.routines.len(),
             "sources": team.sources.iter().map(|s| &s.session).collect::<Vec<_>>(),
             "spread": team.spread,
+            "quick": team.quick,
             "ledBy": super::super::links::audited(team.led_by.as_ref()),
         }),
     );

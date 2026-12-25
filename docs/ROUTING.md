@@ -245,6 +245,9 @@ In order of precedence:
 4. **The task class** → the policy's model and effort.
 5. **The role's default**, else Sonnet at medium.
 
+A team that wants a first version soon (docs/TEAMS.md) works at high effort at
+most: `TaskFacts.effortCap` lowers what 2 to 5 chose, never your override.
+
 Default policy (`routing-policy.json`, the plan's first template):
 
 | Classes | Model · effort |

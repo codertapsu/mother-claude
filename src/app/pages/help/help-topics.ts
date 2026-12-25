@@ -3752,6 +3752,7 @@ const TOPICS: HelpTopicSource[] = [
           'If the template names **Folders** besides the project, say where each one is: its **Computer** (this one or a paired one) and its **Folder**. An **optional** one may stay empty.',
           'With several accounts, choose the **Account**.',
           "Optional: write a **Brief for the lead (optional)**, or press one of the template's examples under **Start from an example:** to fill it in; **Before you start:** says what to have ready, **What comes out:** what the team delivers. The brief becomes the board's first goal.",
+          'Under **How careful**, choose **Its usual care**, or **A first version soon** for something you want to try first (below).',
           "Under **Each goal's plan**, choose **Ask me** to approve each goal's plan before its tasks start, or **Go ahead** to let the lead start them. The template decides which is chosen first; the built-in ones ask you.",
           "Under **Each goal's final review**, choose **Ask me** to give each goal's final verdict yourself once its tasks are done, before the lead finishes it, or **Go ahead** to leave it to the team. The built-in ones ask you.",
           "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
@@ -3769,6 +3770,17 @@ const TOPICS: HelpTopicSource[] = [
           "Claude Code's own agent teams, in your interactive sessions, are not Mother Claude's teams: what they report is under **Sessions › Agents › Teammates**.",
         ],
         links: [{ label: 'Open Teams', path: '/teams' }],
+      },
+      {
+        heading: 'A first version soon, or with care',
+        intro:
+          'A team reads every finished task before the next one builds on it. That finds mistakes early, and it takes time: most of a large goal is one task waiting for another.',
+        points: [
+          '**A first version soon** leaves that out: the lead plans the smallest version that works from end to end, a finished task counts at once, and the whole is reviewed once, at the end. Everyone works at high effort at most, and small flaws are named instead of fixed. Checks Mother Claude runs go on as ever.',
+          "Choose it when you start the team, or press **Aim for a first version soon** on the page of a team that runs: its roles hear so at once. **Its usual care again** brings the reviews back for every task finished from then on. It is not remembered for the template's next team.",
+          "What makes a team slow is mostly not its number of roles: **max** effort (**Teams › Capacity › Models**), many tasks in a row for one role, and a reviewer who reads everything at that effort. A goal's sheet shows which it was, under **Where the time went**.",
+          'A job of a few hours is often done sooner by one session. A team pays off when several parts can be built side by side, or when the work must be checked by somebody who did not write it.',
+        ],
       },
       {
         heading: 'Start on a new project',

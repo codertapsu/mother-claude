@@ -594,6 +594,34 @@ pub fn changed(team: &Team, role: &RoleDef, place: Option<&Place>) -> String {
     )
 }
 
+/// What a role that runs hears when its user wants a first version soon, or
+/// no longer does ([`Team::quick`]), and what that changes for it now.
+pub fn pace_told(team: &Team, role: &RoleDef) -> String {
+    let c = Charter {
+        team,
+        role,
+        place: None,
+    };
+    let steps = match role.lead {
+        true => format!(
+            " How your team's work is reviewed and finished now: {} {}",
+            c.review_step(),
+            c.finish_step()
+        ),
+        false => String::new(),
+    };
+    let now = match team.quick {
+        true => c.pace().trim_start_matches("- ").trim_end().to_string(),
+        false => "Your user no longer wants a first version soon: work with your usual care \
+                  again, as your charter says."
+            .to_string(),
+    };
+    format!(
+        "[Mother Claude · team] {now}{steps} This holds for what you do now, too. It comes from \
+         Mother Claude, as your user set it."
+    )
+}
+
 fn update_from(
     updates: &[Update],
     team: &Team,
@@ -657,6 +685,7 @@ impl Charter<'_> {
             self.place(),
             own,
             "\n## How this team works\n\n".to_string(),
+            self.pace(),
             self.board(),
             self.others(),
             self.sources(),
@@ -737,6 +766,41 @@ impl Charter<'_> {
             "" => String::new(),
             own => format!("\n{own}\n"),
         }
+    }
+
+    /// What it leaves for later while its user wants a first version soon
+    /// ([`Team::quick`]), by what the role does.
+    fn pace(&self) -> String {
+        if !self.team.quick {
+            return String::new();
+        }
+        let role = self.role;
+        let reviews = !self.review_stages().is_empty();
+        let does = if role.lead {
+            "Plan the smallest version that works from end to end: few tasks, side by side where \
+             they can be. What can wait goes into a later goal. Of what the final review finds, \
+             have what is critical or important fixed, and name the rest in your report."
+        } else if role.read_only && !reviews {
+            "Answer what the packet asks, with what shows it, and stop there."
+        } else if role.read_only {
+            "Ask for changes only where it does not work or lacks what the goal asks for; \
+             everything else goes with your approval, as minor findings."
+        } else {
+            "Take the simplest way that does what the packet asks. Check what it must do and \
+             what would break it, once; leave rare cases and polish, and name them in your \
+             summary (they are no concerns)."
+        };
+        let also = match reviews && !role.read_only {
+            true => {
+                " In a review, ask for changes only where it does not work or lacks what the goal \
+                 asks for."
+            }
+            false => "",
+        };
+        format!(
+            "- **Your user wants a first version soon**, one they can try, before a finished one. \
+             {does}{also}\n"
+        )
     }
 
     /// Whether it has `team_send` where it runs: on the team's computer, or
@@ -1408,8 +1472,10 @@ impl Charter<'_> {
                 .unwrap_or_default();
             own.push(format!("merge it{into}"));
         }
+        // (Nobody reviews a task by itself for a first version soon.)
+        let quick = self.team.quick;
         let stages = t.task_stages();
-        if !stages.is_empty() {
+        if !stages.is_empty() && !quick {
             let gate = mc_gate
                 .map(|g| format!(" {g}, sends a failure back, and"))
                 .unwrap_or_default();
@@ -1431,7 +1497,7 @@ impl Charter<'_> {
         let mc_gate = mc_gate
             .map(|g| format!(" Mother Claude {g}, and sends a failure back."))
             .unwrap_or_default();
-        if !t.reviews() {
+        if !t.reviews() || quick {
             let then = match own.is_empty() {
                 true => String::new(),
                 false => format!(" Then {}.", and_list(own)),
@@ -1484,8 +1550,10 @@ impl Charter<'_> {
         }
         let verdict = "task_review {\"goal\": N, …}";
         let mine = stages.iter().any(|s| self.by_lead(s));
-        // The ones of the team, when some are for this review alone.
-        let named = match stages.iter().any(|s| s.final_only) {
+        // The ones of the team, when some are for this review alone — or
+        // all are, for a first version soon.
+        let alone = self.team.quick || stages.iter().any(|s| s.final_only);
+        let named = match alone {
             true => {
                 let user_s = usize::from(t.finish_by_user());
                 let of = &stages[..stages.len().saturating_sub(user_s)];
@@ -2052,6 +2120,7 @@ mod tests {
             led_by: None,
             sources: Vec::new(),
             spread: false,
+            quick: false,
             extra: BTreeMap::new(),
         }
     }
@@ -2816,6 +2885,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_role_that_runs_hears_that_its_user_wants_a_first_version_soon() {
+        let mut team = started(templates::builtins().remove(0));
+        let told = |team: &Team, id: &str| pace_told(team, team.role(id).unwrap());
+        team.quick = true;
+        let dev = told(&team, "backend");
+        assert!(
+            dev.starts_with(
+                "[Mother Claude · team] **Your user wants a first version soon**, one they can try"
+            ),
+            "{dev}"
+        );
+        assert!(dev.contains("Take the simplest way"), "{dev}");
+        assert!(!dev.contains("How your team's work is reviewed"), "{dev}");
+        // The lead hears how work is finished now: no review of each task,
+        // the whole once.
+        let lead = told(&team, "lead");
+        assert!(
+            lead.contains("A finished task is done at once")
+                && lead.contains("Mother Claude opens its final review on the whole change")
+                && lead.contains("\"reviewer\" by \"reviewer\""),
+            "{lead}"
+        );
+        // Turned off again: as before.
+        team.quick = false;
+        let lead = told(&team, "lead");
+        assert!(
+            lead.contains("no longer wants a first version soon")
+                && lead.contains("has each finished task reviewed in the team's stages"),
+            "{lead}"
+        );
+        let dev = told(&team, "backend");
+        assert!(dev.contains("your usual care again"), "{dev}");
+    }
+
     /// Every built-in team, and the largest one, with each of its roles
     /// where it may run: here, and on another computer with team messages,
     /// with the older board, and with neither (the lead only here).
@@ -3408,6 +3512,13 @@ mod tests {
             "led-own-repository.lead".into(),
             charter(&own, own.role("lead").unwrap()),
         );
+        // A team whose user wants a first version soon.
+        let mut quick = started(templates::builtins().remove(0));
+        quick.quick = true;
+        for id in ["lead", "backend", "scout", "reviewer"] {
+            let role = quick.role(id).unwrap();
+            pin(format!("quick.{id}"), charter(&quick, role));
+        }
         // No pinned file is left behind by a role that is gone.
         let mut on_disk: Vec<String> = std::fs::read_dir(fixtures())
             .unwrap()

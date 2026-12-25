@@ -407,6 +407,7 @@ mod tests {
             led_by: None,
             sources: Vec::new(),
             spread: false,
+            quick: false,
             extra: Default::default(),
         }
     }

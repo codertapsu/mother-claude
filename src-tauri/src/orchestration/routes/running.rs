@@ -208,6 +208,70 @@ pub async fn spread_team(
     Ok(Json(teams::view(&state, &team).await))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuickBody {
+    pub quick: bool,
+}
+
+/// `PUT /api/teams/{id}/quick {quick}`: whether the team aims for a first
+/// version soon ([`Team::quick`]). Its roles that run hear it at once, the
+/// others with their next start; what is in review goes on there. Answers
+/// the team.
+pub async fn quick_team(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<QuickBody>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    if team.quick != body.quick {
+        state.teams.update(&team.id, |t| t.quick = body.quick);
+        audit(
+            &state,
+            &ctx,
+            "team.quick",
+            json!({ "team": id, "quick": body.quick }),
+        );
+        let does = match body.quick {
+            true => format!("asked the team on {} for a first version soon", team.label),
+            false => format!("asked the team on {} for its usual care", team.label),
+        };
+        note_device_action(&state, &ctx, &does);
+        // Every role, even when the caller goes away meanwhile.
+        let (st, t) = (state.clone(), team_of(&state, &id)?);
+        super::super::launcher::to_the_end(async move { tell_pace(&st, &t).await }).await;
+        state.teams.nudge();
+        super::super::delegation::publish_team(&state, &team.id).await;
+    }
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// The roles of `team` that run hear how careful it is to be now, and work
+/// at the effort that takes; the others hear it with their next start.
+async fn tell_pace(state: &AppState, team: &Team) {
+    use super::super::charter;
+    for role in &team.template.roles {
+        let text = charter::pace_told(team, role);
+        let told = !team.stopped
+            && super::super::delegation::tell_live(state, team, &role.id, &text).await;
+        state.teams.update(&team.id, |t| {
+            let slot = t.roles.get_mut(&role.id);
+            let Some(slot) = slot.filter(|s| s.session_id.is_some()) else {
+                return;
+            };
+            if !told {
+                slot.charter_changed = true;
+            }
+        });
+    }
+    if !team.stopped {
+        // What it works at changes now, not with each role's next task.
+        super::super::launcher::tune_running(state, team);
+    }
+}
+
 /// A paused team starts no role, and gives none to a session.
 pub(super) fn not_paused(team: &Team) -> ApiResult<()> {
     match team.paused {

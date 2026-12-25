@@ -675,6 +675,7 @@ mod tests {
             led_by: None,
             sources: Vec::new(),
             spread: false,
+            quick: false,
             extra: BTreeMap::new(),
         }
     }
@@ -1661,6 +1662,7 @@ mod tests {
             gate: None,
             finish_by_user: false,
             leading: None,
+            quick: false,
         };
         let scout = Actor::Session {
             session: "s-scout".into(),
@@ -2217,6 +2219,7 @@ mod tests {
             gate: None,
             finish_by_user: true,
             leading: None,
+            quick: false,
         };
         let user = Actor::User("Pixel".into());
         let scout = Actor::Session {

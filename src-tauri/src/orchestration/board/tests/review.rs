@@ -1094,6 +1094,63 @@ fn a_stage_for_final_reviews_takes_the_goal_and_never_a_task() {
     assert_eq!(rule.final_stages().len(), 3);
 }
 
+/// A team that wants a first version soon (`Team::quick`): a finished task
+/// is done at once, one with concerns waits for the lead, what is in review
+/// goes on there, and the goal's final review has every stage.
+#[test]
+fn for_a_first_version_soon_no_task_is_reviewed_by_itself() {
+    let careful = staged(&[("check", "checker"), ("final", "lead")]);
+    let quick = ReviewRule {
+        quick: true,
+        ..careful.clone()
+    };
+    let b = finished(&quick, "impl-a");
+    let t = b.get(1).unwrap();
+    assert_eq!((t.status, t.stage()), (TaskStatus::Done, None));
+    assert_eq!(quick.final_stages(), careful.final_stages());
+    // A team without stages, whose lead reviews each task: the same.
+    let plain = ReviewRule {
+        reviews: true,
+        quick: true,
+        ..Default::default()
+    };
+    let b = finished(&plain, "impl-a");
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+    assert_eq!(plain.final_stages().len(), 1, "the lead, on the whole");
+
+    // What its worker is not sure of the lead looks at.
+    let mut b = Board::new("/p");
+    b.create(draft("Parser", "impl-a"), &lead(), &crew(), 1)
+        .unwrap();
+    let w = worker("s-impl-a", "impl-a");
+    b.claim(1, &w, &crew(), 2).unwrap();
+    let unsure = report(&["Slow on large files"]);
+    b.finish_with(1, unsure, Outcome::DoneWithConcerns, &quick, &w, 3)
+        .unwrap();
+    let t = b.get(1).unwrap();
+    assert_eq!((t.status, t.stage()), (TaskStatus::Review, None));
+
+    // Asked for while a task is in review: its reviewer's yes ends it.
+    let mut b = finished(&careful, "impl-a");
+    let child = b.open_review(1, &careful, 4)[0].task.id;
+    let c = worker("s-checker", "checker");
+    b.claim(child, &c, &crew(), 5).unwrap();
+    b.review(1, verdict("approve"), &c, &quick, 6).unwrap();
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+    // One sent back is done once it is finished again.
+    let mut b = finished(&careful, "impl-a");
+    let child = b.open_review(1, &careful, 4)[0].task.id;
+    b.claim(child, &c, &crew(), 5).unwrap();
+    let mut no = verdict("changes");
+    no.findings = vec![finding("important", "It loses the last line")];
+    b.review(1, no, &c, &quick, 6).unwrap();
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Todo);
+    b.claim(1, &w, &crew(), 7).unwrap();
+    b.finish_with(1, report(&[]), Outcome::Done, &quick, &w, 8)
+        .unwrap();
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+}
+
 /// The user gives the last verdict on the whole application, not on what a
 /// team that works for another does of it — unless that team asks them.
 #[test]

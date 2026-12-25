@@ -1731,6 +1731,15 @@ export class ApiService {
     });
   }
 
+  /** Whether a team aims for a first version soon, or works with its usual
+   * care. */
+  setTeamQuick(id: string, quick: boolean): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/quick`, {
+      method: 'PUT',
+      body: JSON.stringify({ quick }),
+    });
+  }
+
   /** A new project folder for a team (the desktop only): a git repository
    * with one empty commit, `name` inside `parent`. */
   createTeamProject(body: NewProjectBody): Promise<NewProject> {

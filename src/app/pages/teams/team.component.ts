@@ -51,6 +51,7 @@ import { TeamNeedsComponent } from './team-needs.component';
 import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
 import { TeamSourcesComponent } from './team-sources.component';
+import { TeamQuickComponent } from './team-quick.component';
 import { TeamSpreadComponent } from './team-spread.component';
 import { TeamRequestSheetComponent } from './team-request-sheet.component';
 import { TeamRoutinesComponent } from './team-routines.component';
@@ -110,6 +111,7 @@ function wantedOf(q: ParamMap): Wanted | null {
     TeamNeedsComponent,
     TeamRosterComponent,
     TeamSourcesComponent,
+    TeamQuickComponent,
     TeamSpreadComponent,
     TeamThreadComponent,
     TeamBoardComponent,
@@ -220,6 +222,7 @@ function wantedOf(q: ParamMap): Wanted | null {
         }
         <mc-team-sources [team]="t" (changed)="team.set($event)" />
         @if (!t.stopped) {
+          <mc-team-quick [team]="t" (changed)="team.set($event)" />
           <mc-team-spread [team]="t" (changed)="team.set($event)" />
         }
         @if (t.checkMachines?.length && !t.stopped) {

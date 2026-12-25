@@ -16464,6 +16464,162 @@ async fn the_git_commands_a_task_opens_with_need_no_card() {
     assert_eq!(bash(&dev, format!("in {at} {given}")).await, denied);
 }
 
+/// A first version soon (docs/TEAMS.md): no task is reviewed by itself, the
+/// goal's final review reads the whole in every stage, nobody works at more
+/// than high effort — and turned off while the team runs, its roles hear so at
+/// once and the next task is reviewed again.
+#[tokio::test]
+async fn a_team_that_wants_a_first_version_soon_is_reviewed_once_at_the_end() {
+    use mother_claude_lib::orchestration::board;
+    let f = boot().await;
+    let first = repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "soon",
+                "name": "Soon",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "model": "sonnet"},
+                    {"id": "checker", "title": "Checker", "model": "opus"}
+                ],
+                "review": { "stages": [{"id": "check", "by": "checker"}] },
+                "integration": { "review": true, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    // The user's own rule: the most effort there is.
+    let (status, v) = f.call("GET", "/routing/policy", &f.desktop(), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let mut policy = v["policy"].clone();
+    for class in ["implement", "plan", "review"] {
+        policy["classes"][class] = json!({ "model": "opus", "effort": "max" });
+    }
+    let (status, v) = f
+        .call("PUT", "/routing/policy", &f.desktop(), Some(policy))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({
+                "project": f.project(),
+                "template": "soon",
+                "brief": "A timer I can try.",
+                "approvals": { "plan": "lead" },
+                "quick": true
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    assert_eq!(team["quick"], true, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let task = |id: u64| f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead runs", || !f.argv_of(&lead).is_empty()).await;
+    let argv = f.argv_of(&lead);
+    assert_eq!(flag(&argv, "--effort").as_deref(), Some("high"));
+    let charter = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        charter.contains("**Your user wants a first version soon**"),
+        "{charter}"
+    );
+    let active = json!({ "id": 1, "status": "active" });
+    let out = json_of(&f.tool(Some(&lead), "team_goal", active).await);
+    assert_eq!(out["goal"]["base"], first.as_str(), "{out}");
+    let packet = |title: &str| json!({ "title": title, "goal": title, "role": "dev", "goalId": 1, "class": "implement" });
+    let create = |title: &'static str| {
+        let (f, lead) = (&f, lead.clone());
+        async move {
+            let out = json_of(&f.tool(Some(&lead), "task_create", packet(title)).await);
+            out["task"]["id"].as_u64().unwrap()
+        }
+    };
+    let held = |id: u64| {
+        let (f, team_id) = (&f, team_id.clone());
+        async move {
+            tick_until(&f.st, "the task is held", || {
+                task(id).unwrap().status.held()
+            })
+            .await;
+            f.role_session(&team_id, "dev").unwrap()
+        }
+    };
+    let timer = create("Timer").await;
+    let dev = held(timer).await;
+    wait_for("the developer runs", || !f.argv_of(&dev).is_empty()).await;
+    assert_eq!(
+        flag(&f.argv_of(&dev), "--effort").as_deref(),
+        Some("high"),
+        "the policy's max, held at high"
+    );
+    let reason = task(timer).unwrap().model_reason.unwrap();
+    assert!(reason.ends_with("for a first version soon"), "{reason}");
+    let done = json!({ "id": timer, "summary": "It counts." });
+    json_of(&f.tool(Some(&dev), "task_done", done).await);
+    assert_eq!(task(timer).unwrap().status, board::TaskStatus::Done);
+    // The whole, once, by the reviewer.
+    let review = || {
+        let of_goal = |t: &&board::Task| t.review_of_goal == Some(1);
+        f.st.teams
+            .boards
+            .read(&project, |b| b.tasks.iter().find(of_goal).cloned())
+    };
+    tick_until(&f.st, "the final review", || review().is_some()).await;
+    assert_eq!(review().unwrap().role.as_deref(), Some("checker"));
+
+    // Its usual care again, while it runs: told at once, and the next task
+    // is reviewed by itself.
+    let path = format!("/teams/{team_id}/quick");
+    let off = json!({ "quick": false });
+    let (status, team) = f.call("PUT", &path, &f.desktop(), Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{team}");
+    assert!(team.get("quick").is_none(), "{team}");
+    for who in [&lead, &dev] {
+        wait_for("it hears so", || {
+            let said = "no longer wants a first version soon";
+            f.messages(who).iter().any(|m| m.contains(said))
+        })
+        .await;
+    }
+    let bell = create("Bell").await;
+    let dev = held(bell).await;
+    assert_eq!(
+        f.st.control.state(&dev).unwrap().effort.as_deref(),
+        Some("max"),
+        "the policy's again"
+    );
+    // Soon again, in the middle of that task: it goes on at less effort at
+    // once, as the lead does, and the board says so. And back.
+    for (quick, effort) in [(true, "high"), (false, "max")] {
+        let body = json!({ "quick": quick });
+        let (status, team) = f.call("PUT", &path, &f.desktop(), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{team}");
+        wait_for("the work at hand takes it", || {
+            let runs = |s: &str| f.st.control.state(s).and_then(|l| l.effort);
+            let on_board = task(bell).and_then(|t| t.model).and_then(|m| m.effort);
+            [runs(&lead), runs(&dev), on_board]
+                .iter()
+                .all(|e| e.as_deref() == Some(effort))
+        })
+        .await;
+    }
+    let done = json!({ "id": bell, "summary": "It rings." });
+    json_of(&f.tool(Some(&dev), "task_done", done).await);
+    let t = task(bell).unwrap();
+    assert_eq!(t.status, board::TaskStatus::Review);
+    assert_eq!(t.stage().unwrap().stage, "check");
+}
+
 /// A role that runs without permission prompts, asked by Claude Code all the
 /// same (docs/TEAMS.md "A question nobody answers"): once nobody answered in
 /// the time the user set it hears no, with Claude Code's reason, and goes on;

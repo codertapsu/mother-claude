@@ -901,6 +901,13 @@ export class MockTeams {
     }
     if (rest === 'pause' && method === 'POST') return this.pauseTeam(team, b);
     if (rest === 'unpause' && method === 'POST') return this.unpauseTeam(team);
+    if (rest === 'quick' && method === 'PUT') {
+      const next = this.update(team, (t) => {
+        if (b['quick'] === true) t.quick = true;
+        else delete t.quick;
+      });
+      return json(next);
+    }
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
     if (rm) return this.roleAction(team, decodeURIComponent(rm[1]), rm[2], method, b);
     if (rest === 'template' && method === 'GET') return json(this.templateOf(team));
@@ -1349,6 +1356,7 @@ export class MockTeams {
         : {}),
       counts: {},
       ...(typeof b['brief'] === 'string' && b['brief'] ? { brief: b['brief'] } : {}),
+      ...(b['quick'] === true ? { quick: true } : {}),
       ...(link ? { ledBy: link } : {}),
       ...(this.links.copyOf(project) ? { copyOf: this.links.copyOf(project) } : {}),
     };

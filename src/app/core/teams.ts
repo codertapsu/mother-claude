@@ -1627,6 +1627,9 @@ export interface TeamView {
   sources?: TeamSource[];
   /** Its workers run where there is room, each chosen as it first starts. */
   spread?: boolean;
+  /** You want a first version soon: no task is reviewed by itself, the whole
+   * once at the end, and nobody works at more than high effort. */
+  quick?: boolean;
   label: string;
   templateId: string;
   templateName: string;
@@ -1848,6 +1851,8 @@ export interface StartTeamBody {
   sources?: SourceAsk[];
   /** Its workers run where there is room; absent: as set for new teams. */
   spread?: boolean;
+  /** A first version soon; absent: the usual care. */
+  quick?: boolean;
 }
 
 /** `409 confirm_command`'s details: the command Mother Claude would run

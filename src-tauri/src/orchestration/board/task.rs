@@ -2524,7 +2524,7 @@ impl Board {
             // A worker's concerns are reviewed, whether or not the team
             // reviews.
             Outcome::DoneWithConcerns if !lead => TaskStatus::Review,
-            Outcome::Done if rule.reviews && !lead => TaskStatus::Review,
+            Outcome::Done if rule.reviews && !rule.quick && !lead => TaskStatus::Review,
             Outcome::Done | Outcome::DoneWithConcerns => TaskStatus::Done,
         };
         // Mother Claude's gate and checks come first: their pass leads on
@@ -2586,6 +2586,11 @@ impl Board {
             let state = rule.state(stages[at], task, round);
             task.log(now, SYSTEM, "stage", Some(stage_line(&state)));
             task.review = Some(state);
+        } else if stages.is_empty() {
+            // No stage takes it (any more): what one said before is over, so
+            // its checks count their own rounds and the lead looks at its
+            // concerns.
+            task.review = None;
         }
         let kind = match to {
             TaskStatus::Review => ChangeKind::Review,

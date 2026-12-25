@@ -838,6 +838,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nếu mẫu nêu thêm **Thư mục** ngoài dự án, hãy cho biết mỗi thư mục ở đâu: **Máy tính** của nó (máy này hoặc một máy đã ghép đôi) và **Thư mục**. Thư mục **không bắt buộc** có thể để trống.',
           'Nếu có nhiều tài khoản, chọn **Tài khoản**.',
           'Tùy chọn: viết **Yêu cầu cho trưởng nhóm (không bắt buộc)**, hoặc nhấn một ví dụ của mẫu ở **Bắt đầu từ một ví dụ:** để điền sẵn; **Trước khi bắt đầu:** cho biết cần chuẩn bị gì, **Kết quả nhận được:** cho biết nhóm sẽ giao gì. Yêu cầu trở thành mục tiêu đầu tiên trên bảng.',
+          'Ở **Mức cẩn thận**, chọn **Cẩn thận như thường lệ**, hoặc **Sớm có bản đầu tiên** cho thứ bạn muốn dùng thử trước (bên dưới).',
           'Ở **Kế hoạch của mỗi mục tiêu**, chọn **Hỏi tôi** để tự duyệt kế hoạch của từng mục tiêu trước khi các tác vụ của nó bắt đầu, hoặc **Cứ tiến hành** để trưởng nhóm tự cho chúng bắt đầu. Mẫu quyết định lựa chọn ban đầu; các mẫu có sẵn đều hỏi bạn.',
           'Ở **Lần xem xét cuối của mỗi mục tiêu**, chọn **Hỏi tôi** để tự đưa ra kết luận cuối cho từng mục tiêu khi các tác vụ của nó đã xong, trước khi trưởng nhóm hoàn tất nó, hoặc **Cứ tiến hành** để nhóm tự quyết. Các mẫu có sẵn đều hỏi bạn.',
           'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
@@ -855,6 +856,17 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Các nhóm tác tử của chính Claude Code, trong các phiên tương tác của bạn, không phải nhóm của Mother Claude: những gì chúng báo nằm ở **Phiên › Tác tử › Đồng đội**.',
         ],
         links: [{ label: 'Mở Nhóm', path: '/teams' }],
+      },
+      {
+        heading: 'Sớm có bản đầu tiên, hay cẩn thận',
+        intro:
+          'Một nhóm đọc từng tác vụ đã xong trước khi tác vụ sau dựa vào nó. Cách này tìm ra lỗi sớm, nhưng mất thời gian: phần lớn một mục tiêu lớn là tác vụ này chờ tác vụ kia.',
+        points: [
+          '**Sớm có bản đầu tiên** bỏ bước đó: trưởng nhóm lên kế hoạch cho phiên bản nhỏ nhất chạy được từ đầu đến cuối, một tác vụ xong là được tính ngay, và toàn bộ được xem xét một lần, ở cuối. Mọi vai trò làm việc ở mức nỗ lực cao là tối đa, và lỗi nhỏ được nêu ra thay vì sửa. Các lệnh kiểm tra do Mother Claude chạy vẫn như thường.',
+          'Chọn nó khi bắt đầu nhóm, hoặc nhấn **Hướng tới sớm có bản đầu tiên** trên trang của một nhóm đang chạy: các vai trò của nhóm biết ngay. **Trở lại cẩn thận như thường lệ** đưa các bước xem xét trở lại cho mọi tác vụ xong từ lúc đó. Lựa chọn này không được nhớ cho nhóm sau của mẫu.',
+          'Điều làm một nhóm chậm thường không phải là số vai trò: đó là mức nỗ lực **max** (**Nhóm › Công suất › Mô hình**), nhiều tác vụ nối tiếp nhau cho một vai trò, và một người xem xét đọc mọi thứ ở mức đó. Trang của mục tiêu cho biết đó là gì, ở **Thời gian đã đi vào đâu**.',
+          'Một việc vài giờ thường được một phiên làm xong sớm hơn. Một nhóm có lợi khi nhiều phần có thể làm song song, hoặc khi công việc phải được kiểm tra bởi ai đó không viết ra nó.',
+        ],
       },
       {
         heading: 'Bắt đầu trên một dự án mới',
