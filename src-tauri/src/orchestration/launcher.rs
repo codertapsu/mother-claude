@@ -1305,20 +1305,23 @@ pub(crate) fn claim_for(
                 })
                 .ok()
         }
-        Some(t) if t.status.held() && t.claimed_by.as_deref() != Some(id) => {
-            // Held by its previous session: the new one holds it, unless
-            // that one no longer does.
+        Some(t) if t.status.held() => {
+            // It goes on with the task it holds. A new session of the role
+            // takes it over, unless its previous one no longer holds it;
+            // and it runs on what this start chose, not on what it had.
             let tid = t.id;
             let from = t.claimed_by.clone().unwrap_or_default();
-            if let Err(e) = state
-                .teams
-                .boards
-                .mutate(&team.project, |b| b.rehold(tid, &from, id, now))
-            {
+            let choice = decision.choice.clone();
+            let went = state.teams.boards.mutate(&team.project, |b| {
+                b.rehold(tid, &from, id, now)?;
+                b.set_model(tid, choice, &decision.reason, now);
+                Ok::<_, super::board::BoardError>(())
+            });
+            if let Err(e) = went {
                 tracing::info!(
                     task = tid,
                     error = %e,
-                    "a role's new session did not take its task over"
+                    "a role's session does not hold its task any more"
                 );
             }
             None
@@ -1712,6 +1715,19 @@ mod tests {
                 on_board(held)
             )
         );
+        // The board says what it runs on now, also when the same
+        // conversation is resumed with another effort.
+        assert_eq!(task(held).model, Some(decision.choice.clone()));
+        let harder = router::Decision {
+            choice: ModelChoice::new("sonnet", Some("high")),
+            reason: "chosen".into(),
+        };
+        let copy = task(held);
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fork", &harder, None).is_none());
+        let now = task(held);
+        assert_eq!(now.model, Some(harder.choice));
+        assert_eq!(now.model_reason.as_deref(), Some("chosen"));
+        assert_eq!(now.claimed_by.as_deref(), Some("s-fork"));
 
         // Read before the lead gave it to another role, whose session took
         // it: it stays there, and the session starts without it.
@@ -1737,6 +1753,7 @@ mod tests {
         });
         assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision, None).is_none());
         assert_eq!(task(moved).claimed_by.as_deref(), Some("s-be"));
+        assert_eq!(task(moved).model, None, "it is another role's");
         assert_eq!(first("s-new", &copy), "");
 
         // Read while it was to do, cancelled before the claim: nothing.
