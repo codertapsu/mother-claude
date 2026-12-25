@@ -19,6 +19,8 @@ use crate::claude::temp;
 use crate::claude::transfer::{is_job_id, new_job_id, private_dir};
 
 const FILE: &str = "skill.json";
+/// What the steps took away, in the change's folder.
+const TAKEN: &str = "taken";
 
 /// What happened to a skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,10 @@ pub struct Change {
     pub from: Option<Place>,
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// Every step was taken. Without it Mother Claude ended first, and the
+    /// last one may not have been.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone_at: Option<i64>,
 }
@@ -94,6 +100,16 @@ pub struct Work {
     change: Change,
 }
 
+impl Step {
+    /// The skills folder it is about.
+    pub fn folder(&self) -> Option<&Path> {
+        match self {
+            Self::Put { dir, .. } | Self::Took { dir, .. } => dir.parent(),
+            Self::Wrote { file, .. } => file.parent()?.parent(),
+        }
+    }
+}
+
 impl Work {
     pub fn begin(
         root: &Path,
@@ -116,6 +132,7 @@ impl Work {
                 place: place.clone(),
                 from: from.cloned(),
                 steps: Vec::new(),
+                finished: false,
                 undone_at: None,
             },
             dir,
@@ -130,7 +147,7 @@ impl Work {
 
     /// The next step's place in the change's own folder.
     fn saved(&self) -> PathBuf {
-        PathBuf::from("taken").join(self.change.steps.len().to_string())
+        PathBuf::from(TAKEN).join(self.change.steps.len().to_string())
     }
 
     /// `step` is written down, then done; when it fails it is forgotten.
@@ -156,7 +173,8 @@ impl Work {
             let kept = own.join(&saved);
             match temp::carry_off(dir, &kept)? {
                 None => Ok(()),
-                // A file in use stayed: all of it goes back.
+                // A file in use stayed: all of it goes back. What does not is
+                // still there for [`Self::give_up`].
                 Some(e) => {
                     let _ = temp::put_back(&kept, dir);
                     Err(e)
@@ -205,18 +223,27 @@ impl Work {
     /// Everything back as it was: a later step failed.
     pub fn give_up(self) {
         let back = revert(&self.dir, &self.change);
-        match back {
-            Ok(()) => {
+        // What was taken and is not back is only in the change's folder: it
+        // stays.
+        let left = back.err().map(|e| e.to_string()).or_else(|| {
+            let left = holds_a_file(&self.dir.join(TAKEN));
+            left.then(|| "a file in use could not go back".to_string())
+        });
+        match left {
+            None => {
                 let _ = std::fs::remove_dir_all(&self.dir);
             }
-            // What was taken is only in the change's folder now: it stays.
-            Err(e) => {
-                tracing::error!(change = %self.change.id, error = %e, "a skill's change stopped halfway; its copy stays")
+            Some(why) => {
+                tracing::error!(change = %self.change.id, why, "a skill's change stopped halfway; its copy stays")
             }
         }
     }
 
-    pub fn done(self) -> Change {
+    pub fn done(mut self) -> Change {
+        self.change.finished = true;
+        if let Err(e) = self.save() {
+            tracing::warn!(change = %self.change.id, error = %e, "a skill's change could not be marked finished");
+        }
         self.change
     }
 }
@@ -232,19 +259,55 @@ fn is_there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
+/// Whether anything but folders is in `dir`.
+fn holds_a_file(dir: &Path) -> bool {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.into_iter().any(|e| match e.file_type() {
+        Ok(k) if k.is_dir() => holds_a_file(&e.path()),
+        _ => true,
+    })
+}
+
 /// Whether a skill's folder still holds what a change put there.
 fn holds(dir: &Path, rev: &str) -> bool {
-    files::read(dir)
-        .is_ok_and(|c| c.links.is_empty() && c.over.is_none() && files::rev(&c.files) == rev)
+    // (A repository made in it since is somebody's, too.)
+    let same = |c: files::Content| {
+        c.links.is_empty()
+            && c.skipped.is_empty()
+            && c.over.is_none()
+            && files::rev(&c.files) == rev
+    };
+    files::read(dir).is_ok_and(same)
+}
+
+/// There is nothing of step `i` to take back: it put a folder there that is
+/// gone since, or it was written down and never taken — the last one of a
+/// change that was cut off, when nothing says it was.
+fn nothing_of(own: &Path, change: &Change, i: usize) -> bool {
+    let last = !change.finished && i + 1 == change.steps.len();
+    match &change.steps[i] {
+        Step::Put { dir, .. } => !is_there(dir),
+        Step::Took { dir, saved } => last && is_there(dir) && !is_there(&own.join(saved)),
+        Step::Wrote { file, sha, saved } => {
+            last && !is_there(&own.join(saved)) && files::read_sha(file).as_ref() != Some(sha)
+        }
+    }
 }
 
 /// Whether undoing `change` would lose or write over anything.
 fn may_revert(own: &Path, change: &Change) -> Result<(), NoUndo> {
     let mut freed: Vec<&Path> = Vec::new();
-    for step in change.steps.iter().rev() {
+    for (i, step) in change.steps.iter().enumerate().rev() {
+        if nothing_of(own, change, i) {
+            if let Step::Put { dir, .. } = step {
+                freed.push(dir);
+            }
+            continue;
+        }
         match step {
             Step::Put { dir, rev, .. } => {
-                if is_there(dir) && !holds(dir, rev) {
+                // One without its `SKILL.md` was never finished.
+                if is_there(&dir.join(files::SKILL_MD)) && !holds(dir, rev) {
                     return Err(NoUndo::Changed);
                 }
                 freed.push(dir);
@@ -261,8 +324,7 @@ fn may_revert(own: &Path, change: &Change) -> Result<(), NoUndo> {
                 if !is_there(&own.join(saved)) {
                     return Err(NoUndo::Gone);
                 }
-                let now = std::fs::read(file).map(|b| files::sha(&b)).ok();
-                if now.as_ref() != Some(sha) {
+                if files::read_sha(file).as_ref() != Some(sha) {
                     return Err(NoUndo::Changed);
                 }
             }
@@ -274,6 +336,9 @@ fn may_revert(own: &Path, change: &Change) -> Result<(), NoUndo> {
 /// Take the steps of `change` back, the last one first.
 fn revert(own: &Path, change: &Change) -> io::Result<()> {
     for (i, step) in change.steps.iter().enumerate().rev() {
+        if !matches!(step, Step::Put { .. }) && nothing_of(own, change, i) {
+            continue;
+        }
         match step {
             Step::Put { dir, made, .. } => {
                 if is_there(dir) {
@@ -305,6 +370,11 @@ fn load(root: &Path, id: &str) -> Option<Change> {
     is_job_id(id)
         .then(|| crate::persist::read_json(&root.join(id).join(FILE)))
         .flatten()
+}
+
+/// A change that is kept, by its id.
+pub fn get(root: &Path, id: &str) -> Option<Change> {
+    load(root, id)
 }
 
 /// Take a change back.
@@ -461,6 +531,80 @@ mod tests {
         w.give_up();
         assert_eq!(text(&dir).as_deref(), Some("old"));
         assert!(recent(&p.undo, 5).is_empty());
+    }
+
+    /// As Mother Claude left it when it ended in the middle of a replace.
+    #[test]
+    fn a_change_that_was_cut_off_can_be_undone() {
+        let begun = |p: &Place2| {
+            let dir = p.skills.join("pdf");
+            std::fs::create_dir_all(&p.skills).unwrap();
+            files::write_new(&dir, &skill("old")).unwrap();
+            let work = Work::begin(&p.undo, What::Replaced, "pdf", &everywhere(), None);
+            (dir, work.unwrap())
+        };
+        // Before the old one was taken away.
+        let p = place();
+        let (dir, mut w) = begun(&p);
+        w.change.steps.push(Step::Took {
+            dir: dir.clone(),
+            saved: "taken/0".into(),
+        });
+        w.save().unwrap();
+        undo(&p.undo, &w.change.id).unwrap();
+        assert_eq!(text(&dir).as_deref(), Some("old"));
+
+        // While the new one was written: half of it is there, no SKILL.md.
+        let p = place();
+        let (dir, mut w) = begun(&p);
+        w.take(&dir).unwrap();
+        w.change.steps.push(Step::Put {
+            dir: dir.clone(),
+            rev: files::rev(&skill("new")),
+            made: vec![],
+        });
+        w.save().unwrap();
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        std::fs::write(dir.join("notes/a.md"), "a").unwrap();
+        undo(&p.undo, &w.change.id).unwrap();
+        assert_eq!(files::read(&dir).unwrap().files, skill("old"));
+    }
+
+    /// Its copy is gone (a clean-up that stopped halfway): nothing is taken
+    /// away for a skill that cannot come back.
+    #[test]
+    fn a_finished_change_without_its_copy_is_not_undone() {
+        let p = place();
+        let dir = p.skills.join("pdf");
+        std::fs::create_dir_all(&p.skills).unwrap();
+        files::write_new(&dir, &skill("old")).unwrap();
+        let mut w = Work::begin(&p.undo, What::Replaced, "pdf", &everywhere(), None).unwrap();
+        w.take(&dir).unwrap();
+        w.put(&dir, &skill("new")).unwrap();
+        let id = w.done().id;
+        std::fs::remove_dir_all(p.undo.join(&id).join(TAKEN)).unwrap();
+        assert_eq!(undo(&p.undo, &id), Err(NoUndo::Gone));
+        assert_eq!(text(&dir).as_deref(), Some("new"));
+        // The same for one that only took something away.
+        let mut w = Work::begin(&p.undo, What::Removed, "pdf", &everywhere(), None).unwrap();
+        w.take(&dir).unwrap();
+        let id = w.done().id;
+        std::fs::remove_dir_all(p.undo.join(&id).join(TAKEN)).unwrap();
+        files::write_new(&dir, &skill("another")).unwrap();
+        assert_eq!(undo(&p.undo, &id), Err(NoUndo::Gone));
+        assert_eq!(text(&dir).as_deref(), Some("another"));
+    }
+
+    #[test]
+    fn what_could_not_go_back_is_never_deleted() {
+        let p = place();
+        let w = Work::begin(&p.undo, What::Removed, "pdf", &everywhere(), None).unwrap();
+        // A step that failed and left something in the change's folder.
+        let left = w.dir.join("taken/0/notes");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("a.md"), "only here").unwrap();
+        w.give_up();
+        assert!(left.join("a.md").is_file());
     }
 
     #[cfg(unix)]

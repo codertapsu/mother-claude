@@ -23,9 +23,9 @@ use crate::state::AppState;
 
 /// How long what was read is held, and how many reads.
 const KEPT: Duration = Duration::from_secs(30 * 60);
-const READS_MAX: usize = 4;
+const READS_MAX: usize = 3;
 /// Everything one read may hold.
-const READ_MAX: u64 = 60 * 1024 * 1024;
+const READ_MAX: u64 = 40 * 1024 * 1024;
 /// The skills one read offers.
 const SKILLS_MAX: usize = 200;
 /// A repository's archive, as it comes and unpacked.
@@ -63,10 +63,13 @@ impl Sent {
     /// The file it is. `Err`: its content is no base64.
     pub fn file(&self) -> Result<File, String> {
         let bytes = base64::engine::general_purpose::STANDARD.decode(self.data.trim());
+        let bytes = bytes.map_err(|_| format!("{} came damaged", self.path))?;
         Ok(File {
             path: self.path.replace('\\', "/").trim_matches('/').to_string(),
-            bytes: bytes.map_err(|_| format!("{} came damaged", self.path))?,
-            exec: self.exec,
+            // Neither a browser nor Windows says which files may be run: their
+            // first line does.
+            exec: self.exec || bytes.starts_with(b"#!"),
+            bytes,
         })
     }
 }
@@ -196,6 +199,9 @@ fn view(found: &Found) -> Look {
 
 // ─────────────────────────────── reading ───────────────────────────────
 
+/// The skills found, and how many more there are.
+type Harvest = (Vec<Found>, usize);
+
 fn invalid(why: impl Into<String>) -> ApiError {
     ApiError::unprocessable("invalid_source", why)
 }
@@ -209,12 +215,12 @@ fn decode(data: &str) -> ApiResult<Vec<u8>> {
 /// Read what a source holds: `{read, skills: [{index, name, at, …}], more}`.
 /// Nothing is added yet.
 pub async fn read(state: &AppState, source: Source) -> ApiResult<Value> {
-    let blocking = |run: Box<dyn FnOnce() -> ApiResult<Vec<Found>> + Send>| async {
+    let blocking = |run: Box<dyn FnOnce() -> ApiResult<Harvest> + Send>| async {
         tokio::task::spawn_blocking(run)
             .await
             .map_err(|e| ApiError::internal(e.to_string()))?
     };
-    let mut found = match source {
+    let (found, more) = match source {
         Source::Github { link } => {
             let link = parse_link(&link).map_err(invalid)?;
             from_github(state, link).await?
@@ -229,7 +235,7 @@ pub async fn read(state: &AppState, source: Source) -> ApiResult<Value> {
             name,
             description,
             instructions,
-        } => vec![written(&name, &description, &instructions)?],
+        } => (vec![written(&name, &description, &instructions)?], 0),
     };
     if found.is_empty() {
         return Err(ApiError::unprocessable(
@@ -237,8 +243,6 @@ pub async fn read(state: &AppState, source: Source) -> ApiResult<Value> {
             "There is no skill in it: a skill is a folder with a file named SKILL.md.",
         ));
     }
-    let more = found.len().saturating_sub(SKILLS_MAX);
-    found.truncate(SKILLS_MAX);
     let skills: Vec<Value> = found
         .iter()
         .enumerate()
@@ -286,7 +290,7 @@ fn written(name: &str, description: &str, instructions: &str) -> ApiResult<Found
     })
 }
 
-fn from_files(sent: Vec<Sent>, name: Option<String>) -> ApiResult<Vec<Found>> {
+fn from_files(sent: Vec<Sent>, name: Option<String>) -> ApiResult<Harvest> {
     if sent.len() > ENTRIES_MAX {
         return Err(invalid("Those are too many files."));
     }
@@ -319,12 +323,13 @@ fn from_files(sent: Vec<Sent>, name: Option<String>) -> ApiResult<Vec<Found>> {
             link: false,
         })
         .collect();
-    let plans = plan(&listed, "", name.as_deref().unwrap_or_default());
+    let mut plans = plan(&listed, "", name.as_deref().unwrap_or_default());
+    let more = shorten(&mut plans);
     let mut all: HashMap<usize, Vec<u8>> = files.into_iter().map(|f| f.bytes).enumerate().collect();
-    Ok(assemble(plans, &listed, &mut all))
+    Ok((assemble(plans, &listed, &mut all), more))
 }
 
-fn from_zip(bytes: Vec<u8>, file: &str) -> ApiResult<Vec<Found>> {
+fn from_zip(bytes: Vec<u8>, file: &str) -> ApiResult<Harvest> {
     let broken = |e: zip::result::ZipError| invalid(format!("The file is not a readable zip: {e}"));
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(broken)?;
     if zip.len() > ENTRIES_MAX {
@@ -348,13 +353,15 @@ fn from_zip(bytes: Vec<u8>, file: &str) -> ApiResult<Vec<Found>> {
     let stem = file.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
     let mut plans = plan(&listed, "", stem);
+    let more = shorten(&mut plans);
     let mut all = HashMap::new();
+    // What a zip says of a file's size may be wrong: what is unpacked counts.
+    let mut room = READ_MAX;
     for p in &mut plans {
         for (i, _) in p.wanted.clone() {
             let mut bytes = Vec::new();
+            let limit = room.min(BYTES_MAX) + 1;
             let read = zip.by_index(i).map_err(|e| e.to_string()).and_then(|f| {
-                // What it says of its size may be wrong.
-                let limit = BYTES_MAX + 1;
                 f.take(limit)
                     .read_to_end(&mut bytes)
                     .map_err(|e| e.to_string())
@@ -362,10 +369,15 @@ fn from_zip(bytes: Vec<u8>, file: &str) -> ApiResult<Vec<Found>> {
             if let Err(e) = read {
                 p.problem = Some(format!("{}: could not be read ({e}).", listed[i].path));
             }
+            if bytes.len() as u64 >= limit {
+                p.problem = Some(files::too_big());
+                bytes.clear();
+            }
+            room -= bytes.len() as u64;
             all.insert(i, bytes);
         }
     }
-    Ok(assemble(plans, &listed, &mut all))
+    Ok((assemble(plans, &listed, &mut all), more))
 }
 
 // ─────────────────────────────── the skills in it ───────────────────────────────
@@ -389,6 +401,13 @@ struct Plan {
     wanted: Vec<(usize, String)>,
     left_out: Vec<String>,
     problem: Option<String>,
+}
+
+/// At most [`SKILLS_MAX`] of them; how many more there were.
+fn shorten(plans: &mut Vec<Plan>) -> usize {
+    let more = plans.len().saturating_sub(SKILLS_MAX);
+    plans.truncate(SKILLS_MAX);
+    more
 }
 
 /// `path` below `folder` (empty: the top).
@@ -663,26 +682,28 @@ impl Link {
     }
 }
 
-async fn from_github(state: &AppState, link: Link) -> ApiResult<Vec<Found>> {
+async fn from_github(state: &AppState, link: Link) -> ApiResult<Harvest> {
     let base = state.skills.read.github();
     let client = client(&base)?;
+    let mut there = false;
     for (reference, path) in link.candidates() {
         let Some(archive) = fetch(&client, &base, &link, &reference).await? else {
             continue;
         };
-        let repo = link.repo.clone();
-        let mut found = tokio::task::spawn_blocking(move || from_tar(&archive, &path, &repo))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))??;
-        if let Some(skill) = &link.skill {
-            let is = |f: &Found| {
-                f.name.eq_ignore_ascii_case(skill) || f.at.rsplit('/').next() == Some(skill)
-            };
-            if found.iter().any(is) {
-                found.retain(is);
-            }
+        there = true;
+        let (repo, skill) = (link.repo.clone(), link.skill.clone());
+        let found =
+            tokio::task::spawn_blocking(move || from_tar(&archive, &path, &repo, skill.as_deref()))
+                .await
+                .map_err(|e| ApiError::internal(e.to_string()))??;
+        // A shorter name may be a tag's, without that folder: the branch
+        // meant comes next.
+        if !found.0.is_empty() {
+            return Ok(found);
         }
-        return Ok(found);
+    }
+    if there {
+        return Ok((Vec::new(), 0));
     }
     Err(ApiError::not_found(
         "repository_not_found",
@@ -727,7 +748,7 @@ async fn fetch(
 ) -> ApiResult<Option<Vec<u8>>> {
     let away = |why: String| {
         ApiError::new(
-            axum::http::StatusCode::BAD_GATEWAY,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             "github_unreachable",
             format!("GitHub could not be read: {why}"),
         )
@@ -767,9 +788,10 @@ fn too_large() -> ApiError {
     )
 }
 
-/// The skills in GitHub's archive of a repository, below `under`. Gone
-/// through twice: what there is, then the files that are wanted.
-fn from_tar(archive: &[u8], under: &str, repo: &str) -> ApiResult<Vec<Found>> {
+/// The skills in GitHub's archive of a repository, below `under` — the one
+/// called `skill`, when there is one. Gone through twice: what there is, then
+/// the files that are wanted.
+fn from_tar(archive: &[u8], under: &str, repo: &str, skill: Option<&str>) -> ApiResult<Harvest> {
     let mut listed: Vec<Listed> = Vec::new();
     each(archive, |_, path, entry| {
         let kind = entry.header().entry_type();
@@ -785,10 +807,16 @@ fn from_tar(archive: &[u8], under: &str, repo: &str) -> ApiResult<Vec<Found>> {
         });
         Ok(())
     })?;
-    let plans = plan(&listed, under.trim_matches('/'), repo);
+    let mut plans = plan(&listed, under.trim_matches('/'), repo);
+    // By its folder first: a repository may hold more than are read.
+    let is = |name: &str| skill.is_some_and(|s| s.eq_ignore_ascii_case(name));
+    let folder = |p: &Plan| is(p.at.rsplit('/').next().unwrap_or_default());
+    if plans.iter().any(folder) {
+        plans.retain(folder);
+    }
+    let more = shorten(&mut plans);
     let wanted: HashSet<usize> = plans
         .iter()
-        .take(SKILLS_MAX)
         .flat_map(|p| p.wanted.iter().map(|(i, _)| *i))
         .collect();
     let mut all = HashMap::new();
@@ -800,7 +828,12 @@ fn from_tar(archive: &[u8], under: &str, repo: &str) -> ApiResult<Vec<Found>> {
         }
         Ok(())
     })?;
-    Ok(assemble(plans, &listed, &mut all))
+    let mut found = assemble(plans, &listed, &mut all);
+    if found.iter().any(|f| is(&f.name)) {
+        found.retain(|f| is(&f.name));
+        return Ok((found, 0));
+    }
+    Ok((found, more))
 }
 
 type Entry<'a, 'b> = tar::Entry<'a, std::io::Take<flate2::read::GzDecoder<&'b [u8]>>>;
@@ -921,7 +954,7 @@ mod tests {
 
     #[test]
     fn a_chosen_folder_is_the_skill_in_it() {
-        let got = from_files(
+        let (got, _) = from_files(
             vec![
                 sent("pdf/SKILL.md", SKILL),
                 sent("pdf/scripts/fill.py", "print()"),
@@ -945,7 +978,7 @@ mod tests {
 
     #[test]
     fn a_folder_of_skills_offers_each() {
-        let got = from_files(
+        let (got, _) = from_files(
             vec![
                 sent("skills/README.md", "x"),
                 sent("skills/pdf/SKILL.md", SKILL),
@@ -962,23 +995,24 @@ mod tests {
     #[test]
     fn one_markdown_file_is_a_skill() {
         let one = |path: &str, name: Option<&str>, text: &str| {
-            from_files(vec![sent(path, text)], name.map(String::from)).unwrap()
+            from_files(vec![sent(path, text)], name.map(String::from))
+                .unwrap()
+                .0
         };
         assert_eq!(one("SKILL.md", None, SKILL)[0].name, "pdf");
         assert_eq!(one("SKILL.md", Some("notes"), "x")[0].name, "notes");
         assert_eq!(one("Release Notes.md", None, "x")[0].name, "release-notes");
         // One without any name is still shown: the person gives it one.
         assert_eq!(one("SKILL.md", None, "x")[0].name, "");
-        assert!(from_files(vec![sent("a.txt", "x")], None)
-            .unwrap()
-            .is_empty());
+        let none = from_files(vec![sent("a.txt", "x")], None).unwrap();
+        assert!(none.0.is_empty());
     }
 
     #[test]
     fn a_skill_that_is_too_much_says_so_and_still_shows_its_text() {
         let mut files = vec![sent("big/SKILL.md", SKILL)];
         files.extend((0..FILES_MAX).map(|i| sent(&format!("big/{i}.md"), "x")));
-        let got = from_files(files, None).unwrap();
+        let (got, _) = from_files(files, None).unwrap();
         assert!(got[0].problem.as_ref().unwrap().contains("201 files"));
         assert_eq!(got[0].files.len(), 1);
     }
@@ -1003,7 +1037,7 @@ mod tests {
             ("pdf/run.sh", b"#!/bin/sh\n", 0o755),
             ("__MACOSX/pdf/._SKILL.md", b"x", 0o644),
         ]);
-        let got = from_zip(zip, "pdf.zip").unwrap();
+        let (got, _) = from_zip(zip, "pdf.zip").unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].files.len(), 2);
         // (A zip written on Windows says nothing of who may run a file.)
@@ -1012,7 +1046,7 @@ mod tests {
         // At its top: named after the file.
         let top = zip_of(&[("SKILL.md", b"Take notes.", 0o644)]);
         assert_eq!(
-            from_zip(top, "C:\\x\\Take Notes.skill").unwrap()[0].name,
+            from_zip(top, "C:\\x\\Take Notes.skill").unwrap().0[0].name,
             "take-notes"
         );
         assert!(from_zip(b"no zip".to_vec(), "a.zip").is_err());
@@ -1024,7 +1058,7 @@ mod tests {
             ("pdf/SKILL.md", SKILL.as_bytes(), 0o644),
             ("pdf/../../evil.sh", b"x", 0o755),
         ]);
-        let got = from_zip(zip, "pdf.zip").unwrap();
+        let (got, _) = from_zip(zip, "pdf.zip").unwrap();
         assert!(view(&got[0]).problem.unwrap().contains("not a path inside"));
     }
 
@@ -1055,23 +1089,67 @@ mod tests {
             ("skills/docx/SKILL.md", "---\nname: docx\n---\nx"),
             (".git/skills/no/SKILL.md", "x"),
         ]);
-        let all = from_tar(&tar, "", "skills").unwrap();
+        let read = |under: &str, skill: Option<&str>| from_tar(&tar, under, "skills", skill);
+        let (all, _) = read("", None).unwrap();
         let names: Vec<&str> = all.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["docx", "pdf"]);
         assert_eq!(all[1].left_out, ["link.md"]);
         assert_eq!(all[1].files.len(), 2);
-        let one = from_tar(&tar, "skills/pdf", "skills").unwrap();
+        let (one, _) = read("skills/pdf", None).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].at, "skills/pdf");
         // Not one whose name only starts the same.
-        assert!(from_tar(&tar, "skills/pd", "skills").unwrap().is_empty());
-        assert!(from_tar(b"nothing", "", "skills").is_err());
+        assert!(read("skills/pd", None).unwrap().0.is_empty());
+        assert!(from_tar(b"nothing", "", "skills", None).is_err());
+        // One by its name; all of them when it is none of theirs.
+        let named = |skill: &str| -> Vec<String> {
+            let (found, _) = read("", Some(skill)).unwrap();
+            found.into_iter().map(|f| f.name).collect()
+        };
+        assert_eq!(named("PDF"), ["pdf"]);
+        assert_eq!(named("nothing"), ["docx", "pdf"]);
+    }
+
+    /// More skills than are read at once: the one that was named is among
+    /// them, whole.
+    #[test]
+    fn a_skill_is_found_by_its_name_in_a_very_large_repository() {
+        let names: Vec<String> = (0..SKILLS_MAX + 30)
+            .map(|i| format!("skills/s{i:03}/SKILL.md"))
+            .collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "Do it.")).collect();
+        let tar = tar_of(&files);
+        let (all, more) = from_tar(&tar, "", "big", None).unwrap();
+        assert_eq!((all.len(), more), (SKILLS_MAX, 30));
+        let (one, more) = from_tar(&tar, "", "big", Some("s225")).unwrap();
+        assert_eq!((one.len(), more, one[0].name.as_str()), (1, 0, "s225"));
+        assert_eq!(one[0].files[0].bytes, b"Do it.");
+    }
+
+    /// A zip may say a file is small and hold a great deal.
+    #[test]
+    fn a_zip_that_unpacks_to_too_much_is_refused() {
+        let big = vec![0u8; BYTES_MAX as usize + 1];
+        let zip = zip_of(&[
+            ("a/SKILL.md", SKILL.as_bytes(), 0o644),
+            ("a/big.bin", &big, 0o644),
+        ]);
+        let (got, _) = from_zip(zip, "a.zip").unwrap();
+        assert!(got[0].problem.as_ref().unwrap().contains("larger than"));
+    }
+
+    #[test]
+    fn a_script_from_a_browser_may_be_run() {
+        let files = vec![sent("a/SKILL.md", SKILL), sent("a/run.sh", "#!/bin/sh\n")];
+        let (got, _) = from_files(files, None).unwrap();
+        let exec: Vec<bool> = got[0].files.iter().map(|f| f.exec).collect();
+        assert_eq!(exec, [false, true]);
     }
 
     #[test]
     fn a_repository_that_is_a_skill_itself_is_named_after_it() {
         let tar = tar_of(&[("SKILL.md", "Take notes."), ("more/pdf/SKILL.md", SKILL)]);
-        let got = from_tar(&tar, "", "Notes_Taker").unwrap();
+        let (got, _) = from_tar(&tar, "", "Notes_Taker", None).unwrap();
         let names: Vec<&str> = got.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["notes-taker", "pdf"]);
     }

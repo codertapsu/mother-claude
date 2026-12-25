@@ -36,6 +36,9 @@ pub struct Content {
     pub files: Vec<File>,
     /// Links in it: never followed.
     pub links: Vec<String>,
+    /// What [`is_litter`] and may still matter to somebody: its repository,
+    /// what its programs installed. A file manager's own files are not named.
+    pub skipped: Vec<String>,
     /// Why it was not read whole.
     pub over: Option<String>,
 }
@@ -57,6 +60,11 @@ pub fn is_litter(name: &str) -> bool {
             | "desktop.ini"
     ) || name.ends_with(".pyc")
         || name.starts_with("._")
+}
+
+/// Litter nobody misses: a file manager's, and what comes again by itself.
+fn is_dust(name: &str) -> bool {
+    is_litter(name) && !matches!(name, ".git" | ".hg" | ".svn" | "node_modules" | ".venv")
 }
 
 /// Whether `path` is, or is in, something [`is_litter`].
@@ -105,9 +113,13 @@ pub fn check(files: &[File]) -> Result<(), String> {
         return Err(too_big());
     }
     let mut seen: Vec<String> = Vec::new();
+    let mut plugin = false;
     for f in files {
         check_path(&f.path)?;
-        let key = f.path.to_lowercase();
+        // As a Mac's or Windows' disk reads it.
+        let parts: Vec<String> = f.path.split('/').map(crate::pending::as_read).collect();
+        plugin |= parts == [".claude-plugin", "plugin.json"];
+        let key = parts.join("/");
         if seen.contains(&key) {
             return Err(format!(
                 "{}: two files with this name, which a Mac or Windows takes for one.",
@@ -116,8 +128,7 @@ pub fn check(files: &[File]) -> Result<(), String> {
         }
         seen.push(key);
     }
-    let plugin = |f: &&File| f.path.eq_ignore_ascii_case(".claude-plugin/plugin.json");
-    if files.iter().any(|f| plugin(&f)) {
+    if plugin {
         return Err(
             "It is a plugin, not only a skill: it could bring hooks and MCP servers. Install it \
              on the Plugins page."
@@ -187,6 +198,9 @@ fn read_into(
         }
         let name = e.file_name().to_string_lossy().into_owned();
         if is_litter(&name) {
+            if !is_dust(&name) {
+                out.skipped.push(relative(root, &e.path()));
+            }
             continue;
         }
         let (path, kind) = (e.path(), e.file_type()?);
@@ -271,6 +285,11 @@ pub fn rev(files: &[File]) -> String {
 /// SHA-256 of some bytes.
 pub fn sha(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
+}
+
+/// SHA-256 of a file, when it can be read.
+pub fn read_sha(file: &Path) -> Option<String> {
+    std::fs::read(file).ok().map(|b| sha(&b))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -386,6 +405,7 @@ mod tests {
         }
         let got = read(tmp.path()).unwrap();
         assert_eq!(got.files, [file("SKILL.md", "x")]);
+        assert_eq!(got.skipped, [".git", "node_modules"]);
         assert_eq!(measure(tmp.path()).0, 1);
     }
 
@@ -411,8 +431,13 @@ mod tests {
         assert!(why(&[file("README.md", "x")]).contains("no SKILL.md"));
         let two = [good.clone(), file("a.md", "1"), file("A.md", "2")];
         assert!(why(&two).contains("two files"));
-        let plugin = [good.clone(), file(".claude-plugin/plugin.json", "{}")];
-        assert!(why(&plugin).contains("Plugins page"));
+        for path in [
+            ".claude-plugin/plugin.json",
+            ".Claude-Plugin/plugin.j\u{17f}on",
+        ] {
+            let plugin = [good.clone(), file(path, "{}")];
+            assert!(why(&plugin).contains("Plugins page"), "{path}");
+        }
         let many: Vec<File> = (0..=FILES_MAX).map(|i| file(&format!("{i}"), "")).collect();
         let many = [vec![good.clone()], many].concat();
         assert!(why(&many).contains("files"));

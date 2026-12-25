@@ -300,8 +300,9 @@ pub fn list(state: &AppState) -> Vec<super::JobView> {
         ids.sort_unstable_by(|a, b| b.cmp(a));
         out.extend(
             ids.iter()
-                .take(50)
+                // (A skill's changes are kept beside them, without one.)
                 .filter_map(|id| super::manifest(&root, id))
+                .take(50)
                 .map(|m| view_of(state, &m)),
         );
     }

@@ -46,8 +46,8 @@ const SYNCED: &str = "synced";
 const NAME_MAX: usize = 64;
 /// A `SKILL.md` written in the app, at most.
 pub const TEXT_MAX: usize = 256 * 1024;
-/// How many changes the page offers to undo.
-const CHANGES_SHOWN: usize = 12;
+/// How many changes are offered to undo.
+const CHANGES_SHOWN: usize = 100;
 
 /// Where a skill applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +117,8 @@ pub enum About {
     Agent,
     /// It does not say what it is for: Claude cannot tell when to use it.
     NoDescription,
+    /// Settings that could not be read here: Claude Code may read them.
+    Unread,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -198,8 +200,9 @@ pub fn check_new_name(name: &str) -> ApiResult<()> {
     if name.is_empty() || name.len() > NAME_MAX || !name.chars().all(plain) {
         return bad("A skill's name has lower-case letters, digits and hyphens, at most 64.");
     }
-    if name.starts_with('-') || name.ends_with('-') {
-        return bad("A skill's name does not start or end with a hyphen.");
+    // (Two in a row are part of what ends the front matter.)
+    if name.starts_with('-') || name.ends_with('-') || name.contains("--") {
+        return bad("A skill's name has single hyphens, within it.");
     }
     if name == SYNCED || name.starts_with("anthropic-skills") || paths::portable_name(name) != name
     {
@@ -330,6 +333,38 @@ fn project_folder(state: &AppState, raw: &str) -> ApiResult<PathBuf> {
     Ok(folder)
 }
 
+/// The account whose directory a session of `account` reads its skills from:
+/// a token account uses the Default's.
+fn home_account(state: &AppState, account: &str) -> String {
+    let own = state
+        .accounts
+        .homes()
+        .into_iter()
+        .any(|(id, _)| id == account);
+    if own { account } else { DEFAULT_ID }.to_string()
+}
+
+/// A place by what it really is: a folder within a repository is that
+/// repository, a token account the Default. As it was given when it is none.
+fn settled(state: &AppState, place: &Place) -> Place {
+    match place {
+        Place::Project { project } => {
+            let folder = project_folder(state, project).ok();
+            let top = folder.as_deref().and_then(|f| f.parent()?.parent());
+            let top = top.map(|t| t.to_string_lossy().into_owned());
+            Place::Project {
+                project: top.unwrap_or_else(|| project.clone()),
+            }
+        }
+        Place::Everywhere { account: Some(id) } if state.accounts.home(id).is_some() => {
+            Place::Everywhere {
+                account: Some(home_account(state, id)),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
 /// The folder a place's skills are in (it may not be there yet).
 pub(crate) fn folder_of(state: &AppState, place: &Place) -> ApiResult<PathBuf> {
     match place {
@@ -374,7 +409,12 @@ pub fn rows(folder: &Path, prefix: &str) -> Vec<Row> {
         .filter_map(|e| {
             let name = e.file_name().to_str()?.to_string();
             let dir = existing(folder, &name).ok()?;
-            let said = text::read(&head(&dir.join(SKILL_MD), TEXT_MAX as u64));
+            // A `SKILL.md` that is a link says nothing here (its folder may
+            // be one): what it leads to may be no skill's.
+            let main = dir.join(SKILL_MD);
+            let own = std::fs::symlink_metadata(&main).is_ok_and(|m| m.is_file());
+            let whole = own.then(|| head(&main, TEXT_MAX as u64));
+            let said = text::read(&whole.unwrap_or_default());
             let (files, bytes, changed_at) = files::measure(&dir);
             Some(Row {
                 command: format!("/{prefix}{}", said.name.as_deref().unwrap_or(&name)),
@@ -479,6 +519,7 @@ pub fn look(name: &str, prefix: &str, content: &[File]) -> Look {
     note(!said.runs.is_empty(), About::Runs, said.runs.clone());
     note(said.hooks, About::Hooks, Vec::new());
     note(!said.tools.is_empty(), About::Tools, said.tools.clone());
+    note(!said.unread.is_empty(), About::Unread, said.unread.clone());
     note(!programs.is_empty(), About::Programs, programs);
     note(!secrets.is_empty(), About::Secrets, secrets);
     note(said.hidden, About::Hidden, Vec::new());
@@ -613,8 +654,30 @@ fn project_view(project: &Path, skills: Vec<Row>) -> Value {
     })
 }
 
+/// The projects among these folders a skill can be added to, each once, with
+/// the folder of its skills: many folders are one project, and the ones
+/// Claude Code made for a worktree are none of their own.
+fn projects_in(
+    state: &AppState,
+    folders: &[crate::claude::model::ProjectInfo],
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
+    for p in folders {
+        let project = project_of(state, Path::new(&p.path));
+        if seen.contains(&project) || in_claude_worktree(&project) {
+            continue;
+        }
+        seen.push(project.clone());
+        if let Ok(folder) = project_folder(state, &project.to_string_lossy()) {
+            out.push((project, folder));
+        }
+    }
+    out
+}
+
 /// `GET /api/skills`: every skill Mother Claude can show, by where it
-/// applies, and what was changed lately.
+/// applies, the projects one can be added to, and what was changed lately.
 pub async fn overview(state: &AppState) -> ApiResult<Value> {
     let folders = crate::server::routes::data::project_list(state).await;
     let sessions: BTreeMap<String, crate::claude::model::SessionSummary> = state
@@ -631,24 +694,13 @@ pub async fn overview(state: &AppState) -> ApiResult<Value> {
             .iter()
             .map(|(id, home)| everywhere_view(&st, id, &home.base().join("skills")))
             .collect();
-        // Many folders are one project; the ones Claude Code made for a
-        // worktree are none of their own.
-        let mut seen: Vec<PathBuf> = Vec::new();
-        let mut projects = Vec::new();
-        for p in &folders {
-            let project = project_of(&st, Path::new(&p.path));
-            if seen.contains(&project) || in_claude_worktree(&project) {
-                continue;
-            }
-            seen.push(project.clone());
-            let Ok(folder) = project_folder(&st, &project.to_string_lossy()) else {
-                continue;
-            };
-            let skills = rows(&folder, "");
-            if !skills.is_empty() {
-                projects.push(project_view(&project, skills));
-            }
-        }
+        let all = projects_in(&st, &folders);
+        let with_skills = all.iter().filter_map(|(project, folder)| {
+            let skills = rows(folder, "");
+            (!skills.is_empty()).then(|| project_view(project, skills))
+        });
+        let projects: Vec<Value> = with_skills.collect();
+        let folders: Vec<_> = all.iter().map(|(p, _)| p.to_string_lossy()).collect();
         let sessions: Vec<Value> = live::sessions(&st)
             .into_iter()
             .map(|id| {
@@ -666,6 +718,7 @@ pub async fn overview(state: &AppState) -> ApiResult<Value> {
         json!({
             "everywhere": everywhere,
             "projects": projects,
+            "folders": folders,
             "sessions": sessions,
             "changes": recent_changes(&st),
         })
@@ -725,7 +778,7 @@ pub async fn of_session(state: &AppState, id: &str) -> ApiResult<Value> {
         let home = st.accounts.home(&account);
         let everywhere = home.map(|h| {
             let folder = h.base().join("skills");
-            everywhere_view(&st, &account, &folder)
+            everywhere_view(&st, &home_account(&st, &account), &folder)
         });
         json!({
             "own": {
@@ -754,6 +807,9 @@ pub struct Done {
     pub what: What,
     pub name: String,
     pub place: Place,
+    /// Where it came from (a move or a copy).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Place>,
     /// A session's own: when the running session has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loading: Option<Value>,
@@ -871,6 +927,7 @@ async fn told(state: &AppState, change: Change) -> Done {
         what: change.what,
         name: change.name,
         place: change.place,
+        from: change.from,
         loading,
     }
 }
@@ -901,6 +958,7 @@ pub async fn add(
     let content = named(found.files, name);
     let (at, to) = (place.clone(), name.to_string());
     let done = change(state, move |st| {
+        let at = settled(st, &at);
         let new = New {
             what: What::Added,
             name: &to,
@@ -988,6 +1046,7 @@ pub async fn move_to(
     check_target(state, to).await?;
     let (from, of, to) = (from.clone(), name.to_string(), to.clone());
     let done = change(state, move |st| {
+        let (from, to) = (settled(st, &from), settled(st, &to));
         let folder = folder_of(st, &from)?;
         let dir = existing(&folder, &of)?;
         if paths::same_dir(&folder, &folder_of(st, &to)?) {
@@ -1001,6 +1060,17 @@ pub async fn move_to(
             let first = content.links.first();
             first.map(|l| format!("It has links in it ({l}). Move it by hand."))
         });
+        // A copy leaves these out; a move would take them away.
+        if !keep && !content.skipped.is_empty() {
+            return Err(ApiError::conflict(
+                "skill_holds_more",
+                format!(
+                    "Its folder also holds {}, which does not go along. Keep it where it is too, \
+                     or move it by hand.",
+                    content.skipped.join(", ")
+                ),
+            ));
+        }
         if let Some(why) = problem.or_else(|| files::check(&content.files).err()) {
             return Err(ApiError::unprocessable("invalid_skill", why));
         }
@@ -1037,10 +1107,51 @@ pub async fn remove(state: &AppState, place: &Place, name: &str) -> ApiResult<Do
     Ok(told(state, done).await)
 }
 
-/// Take a change back.
+/// Take a change back — where it was made: a project's folder or a session
+/// that is gone is not made again for it.
 pub async fn undo(state: &AppState, id: &str) -> ApiResult<Done> {
+    let gone = |why: &str| ApiError::conflict("undo_gone", why.to_string());
+    let (st, of) = (state.clone(), id.to_string());
+    let kept = tokio::task::spawn_blocking(move || changes::get(&undo_root(&st).ok()?, &of));
+    let kept = kept.await.map_err(blocked)?;
+    // (What a copy was made of is not touched: it may be gone.)
+    let from = |c: &&Change| c.what == What::Moved;
+    let places: Vec<Place> = kept
+        .iter()
+        .map(|c| &c.place)
+        .chain(kept.iter().filter(from).filter_map(|c| c.from.as_ref()))
+        .cloned()
+        .collect();
+    for place in &places {
+        if let Place::Session { session } = place {
+            let known = state.find_session(session).await.is_some()
+                || state.index.session_files(session).is_some();
+            if !known {
+                return Err(gone(
+                    "The session it was in is gone, so this cannot be undone.",
+                ));
+            }
+        }
+    }
     let id = id.to_string();
     let done = change(state, move |st| {
+        let steps = kept.map(|c| c.steps).unwrap_or_default();
+        let mut folders = Vec::new();
+        for place in &places {
+            folders.push(folder_of(st, place).map_err(|e| {
+                gone(&format!(
+                    "Where it was cannot be used any more: {}",
+                    e.message
+                ))
+            })?);
+        }
+        let there = |s: &changes::Step| {
+            let at = s.folder();
+            at.is_some_and(|d| folders.iter().any(|f| paths::same_here(f, d)))
+        };
+        if !steps.iter().all(there) {
+            return Err(gone("Where it was is another folder now."));
+        }
         changes::undo(&undo_root(st)?, &id).map_err(|e| {
             let code = match e {
                 NoUndo::Gone => "undo_gone",

@@ -32,6 +32,7 @@
 mod danger;
 pub mod rules;
 
+pub(crate) use danger::as_read;
 pub use danger::{sensitive_command, sensitive_folder, sensitive_path, sensitive_reads, DangerEnv};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

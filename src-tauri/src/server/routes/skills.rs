@@ -67,18 +67,39 @@ fn audit(state: &AppState, ctx: &ClientContext, action: &str, done: &Done) {
         detail: Some(json!({
             "skill": done.name,
             "level": done.place.level(),
+            "from": done.from.as_ref().map(Place::level),
             "session": session,
         })),
         ..AuditEntry::from_ctx(ctx, action)
     });
 }
 
-fn answer(state: &AppState, ctx: &ClientContext, action: &str, done: Done) -> Json<Value> {
-    audit(state, ctx, action, &done);
-    Json(json!(done))
+/// Run something to its end, also when whoever asked is gone meanwhile (a
+/// phone that lost its network).
+async fn to_the_end<T: Send + 'static>(
+    work: impl std::future::Future<Output = ApiResult<T>> + Send + 'static,
+) -> ApiResult<T> {
+    let done = crate::orchestration::launcher::to_the_end(work).await;
+    done.ok_or_else(|| ApiError::internal("Mother Claude stopped before the change was finished."))?
 }
 
-/// `GET /api/skills` → `{everywhere, projects, sessions, changes}`.
+/// Run a change to its end: files, the sessions it is for, the audit line.
+async fn finish(
+    state: &AppState,
+    ctx: ClientContext,
+    action: &'static str,
+    work: impl std::future::Future<Output = ApiResult<Done>> + Send + 'static,
+) -> ApiResult<Json<Value>> {
+    let st = state.clone();
+    let done = to_the_end(async move {
+        let done = work.await?;
+        audit(&st, &ctx, action, &done);
+        Ok(done)
+    });
+    Ok(Json(json!(done.await?)))
+}
+
+/// `GET /api/skills` → `{everywhere, projects, folders, sessions, changes}`.
 pub async fn list(Authed(_): Authed, State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(skills::overview(&state).await?))
 }
@@ -183,8 +204,11 @@ pub async fn add(
     Body(b): Body<AddBody>,
 ) -> ApiResult<Json<Value>> {
     require_dangerous(&ctx, CHANGING)?;
-    let done = skills::add(&state, &b.read, b.index, &b.name, &b.place, b.replace).await?;
-    Ok(answer(&state, &ctx, "skill.added", done))
+    let st = state.clone();
+    finish(&state, ctx, "skill.added", async move {
+        skills::add(&st, &b.read, b.index, &b.name, &b.place, b.replace).await
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,8 +229,11 @@ pub async fn edit(
     Body(b): Body<EditBody>,
 ) -> ApiResult<Json<Value>> {
     require_dangerous(&ctx, CHANGING)?;
-    let done = skills::edit(&state, &b.place, &b.name, &b.rev, &b.text).await?;
-    Ok(answer(&state, &ctx, "skill.edited", done))
+    let st = state.clone();
+    finish(&state, ctx, "skill.edited", async move {
+        skills::edit(&st, &b.place, &b.name, &b.rev, &b.text).await
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,8 +256,11 @@ pub async fn move_to(
     Body(b): Body<MoveBody>,
 ) -> ApiResult<Json<Value>> {
     require_dangerous(&ctx, CHANGING)?;
-    let done = skills::move_to(&state, &b.from, &b.name, &b.to, b.keep, b.replace).await?;
-    Ok(answer(&state, &ctx, "skill.moved", done))
+    let st = state.clone();
+    finish(&state, ctx, "skill.moved", async move {
+        skills::move_to(&st, &b.from, &b.name, &b.to, b.keep, b.replace).await
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,8 +276,11 @@ pub async fn remove(
     Body(b): Body<RemoveBody>,
 ) -> ApiResult<Json<Value>> {
     require_dangerous(&ctx, CHANGING)?;
-    let done = skills::remove(&state, &b.place, &b.name).await?;
-    Ok(answer(&state, &ctx, "skill.removed", done))
+    let st = state.clone();
+    finish(&state, ctx, "skill.removed", async move {
+        skills::remove(&st, &b.place, &b.name).await
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -262,8 +295,11 @@ pub async fn undo(
     Body(b): Body<UndoBody>,
 ) -> ApiResult<Json<Value>> {
     require_dangerous(&ctx, CHANGING)?;
-    let done = skills::undo(&state, &b.change).await?;
-    Ok(answer(&state, &ctx, "skill.undone", done))
+    let st = state.clone();
+    finish(&state, ctx, "skill.undone", async move {
+        skills::undo(&st, &b.change).await
+    })
+    .await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -282,10 +318,13 @@ pub async fn load(
     Body(b): Body<LoadBody>,
 ) -> ApiResult<Json<Value>> {
     require_dangerous(&ctx, CHANGING)?;
-    live::may_have(&state, &id).await?;
-    live::load(&state, &id, b.force).await;
-    state.broadcast(crate::state::ServerEvent::Skills);
-    Ok(Json(skills::of_session(&state, &id).await?))
+    let view = to_the_end(async move {
+        live::may_have(&state, &id).await?;
+        live::load(&state, &id, b.force).await;
+        state.broadcast(crate::state::ServerEvent::Skills);
+        skills::of_session(&state, &id).await
+    });
+    Ok(Json(view.await?))
 }
 
 #[cfg(test)]

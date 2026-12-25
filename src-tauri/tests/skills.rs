@@ -274,6 +274,14 @@ async fn the_overview_shows_every_skill_where_it_applies() {
     // Its session runs in a folder of it; it is one project.
     assert_eq!(v["projects"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["projects"][0]["skills"][0]["name"], "deploy");
+    assert_eq!(v["folders"], json!([v["projects"][0]["project"]]));
+    // A folder of it means that project too, and is called so.
+    let within = json!({ "level": "project", "project": w.project.join("packages/web") });
+    let done = w.add("within", &within).await;
+    assert_eq!(done["place"], v["projects"][0]["place"]);
+    assert!(has(&w.in_project(), "within"));
+    w.ok("/skills/undo", json!({ "change": done["change"] }))
+        .await;
     assert_eq!(v["sessions"][0]["name"], "The checkout");
     assert_eq!(v["sessions"][0]["skills"][0]["name"], "draft");
     let changes = v["changes"].as_array().unwrap();
@@ -463,6 +471,7 @@ async fn where_a_skill_cannot_go_says_why() {
     for name in [
         "Notes",
         "a b",
+        "a--b",
         "-a",
         "synced",
         "con",
@@ -574,6 +583,11 @@ async fn only_those_with_the_dangerous_right_change_skills() {
     let (s, _) = w.as_("nobody", Method::GET, "/skills", Value::Null).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert!(has(&w.everywhere(), "draft"));
+    // A move says where from, too.
+    let keep = json!({ "from": here(), "name": "draft", "to": session(ENDED), "keep": true });
+    w.ok("/skills/move", keep).await;
+    let last = json!(w.st.devices.audit.recent(200)).to_string();
+    assert!(last.contains("\"from\":\"everywhere\""), "{last}");
     // The log says what was changed, never where on the disk or its text.
     let log = json!(w.st.devices.audit.recent(50)).to_string();
     assert!(
@@ -593,6 +607,9 @@ async fn github() -> String {
     async fn answer(At((owner, repo, reference)): At<(String, String, String)>) -> Response {
         match (owner.as_str(), repo.as_str(), reference.as_str()) {
             ("acme", "skills", "HEAD" | "feature/new") => tar(&reference).into_response(),
+            // A tag with the branch's first name: it has no such folder.
+            ("acme", "tagged", "feature") => tar("feature").into_response(),
+            ("acme", "tagged", "feature/new") => tar("the branch").into_response(),
             ("acme", "old-name", _) => {
                 Redirect::permanent("/acme/skills/tar.gz/HEAD").into_response()
             }
@@ -637,6 +654,10 @@ async fn a_github_link_offers_the_skills_behind_it() {
         .await;
     assert_eq!(names(&v), ["docx", "pdf"]);
     assert_eq!(v["skills"][1]["at"], "skills/pdf");
+    // (A tag may have the first part of a branch's name.)
+    let one = "https://github.com/acme/tagged/tree/feature/new/skills/docx";
+    let v = w.ok("/skills/read", read(one)).await;
+    assert_eq!(v["skills"][0]["description"], "From the branch");
     // One of them, on a branch with a `/` in its name.
     let one = "https://github.com/acme/skills/tree/feature/new/skills/docx";
     let v = w.ok("/skills/read", read(one)).await;
@@ -663,8 +684,16 @@ async fn a_github_link_offers_the_skills_behind_it() {
             StatusCode::NOT_FOUND,
             "repository_not_found",
         ),
-        ("acme/tired", StatusCode::BAD_GATEWAY, "github_unreachable"),
-        ("acme/away", StatusCode::BAD_GATEWAY, "github_unreachable"),
+        (
+            "acme/tired",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "github_unreachable",
+        ),
+        (
+            "acme/away",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "github_unreachable",
+        ),
         (
             "https://example.com/a/b",
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -679,6 +708,71 @@ async fn a_github_link_offers_the_skills_behind_it() {
         let (s, v) = w.post("/skills/read", read(link)).await;
         assert_eq!((s, code(&v)), (status, why), "{link}: {v}");
     }
+}
+
+#[tokio::test]
+async fn an_undo_makes_no_place_again_that_is_gone() {
+    let w = world().await;
+    let project = json!({ "level": "project", "project": w.project });
+    w.add("notes", &project).await;
+    let up = json!({ "from": project, "name": "notes", "to": here() });
+    let up = w.ok("/skills/move", up).await;
+    let away = w.project.with_file_name("renamed");
+    std::fs::rename(&w.project, &away).unwrap();
+    let change = json!({ "change": up["change"] });
+    let (s, v) = w.post("/skills/undo", change.clone()).await;
+    assert_eq!((s, code(&v)), (StatusCode::CONFLICT, "undo_gone"), "{v}");
+    assert!(has(&w.everywhere(), "notes") && !w.project.exists());
+    std::fs::rename(&away, &w.project).unwrap();
+    w.ok("/skills/undo", change).await;
+    assert!(has(&w.in_project(), "notes") && !has(&w.everywhere(), "notes"));
+
+    // Nor a session's that was deleted — but the copy of one of its skills
+    // goes without it.
+    let own = w.add("draft", &session(ENDED)).await;
+    let copy = json!({ "from": session(ENDED), "name": "draft", "to": here(), "keep": true });
+    let copy = w.ok("/skills/move", copy).await;
+    w.st.snapshot.write().await.sessions.clear();
+    let (_, v) = w
+        .post("/skills/undo", json!({ "change": own["change"] }))
+        .await;
+    assert_eq!(code(&v), "undo_gone", "{v}");
+    w.ok("/skills/undo", json!({ "change": copy["change"] }))
+        .await;
+    assert!(!has(&w.everywhere(), "draft"));
+}
+
+/// Its sessions live in the Default's directory: that is where a skill for
+/// every one of them goes, and whose it is.
+#[tokio::test]
+async fn a_token_accounts_sessions_have_the_defaults_skills() {
+    let w = world().await;
+    let work = w.st.accounts.add_token("Work", None, None).unwrap();
+    w.st.accounts.remember_session(ENDED, &work.id);
+    let default = json!({ "level": "everywhere", "account": "default" });
+    let v = w.get(&format!("/sessions/{ENDED}/skills")).await;
+    assert_eq!(v["everywhere"]["place"], default, "{v}");
+    let its = json!({ "level": "everywhere", "account": work.id });
+    let done = w.add("notes", &its).await;
+    assert_eq!(done["place"], default);
+    assert!(has(&w.everywhere(), "notes"));
+}
+
+#[tokio::test]
+async fn a_skill_with_a_repository_of_its_own_is_copied_not_moved() {
+    let w = world().await;
+    let dir = w.everywhere().join("tool");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git/config"), "x").unwrap();
+    std::fs::write(dir.join("SKILL.md"), PDF).unwrap();
+    let mut to = json!({ "from": here(), "name": "tool", "to": session(ENDED) });
+    let (s, v) = w.post("/skills/move", to.clone()).await;
+    assert_eq!((s, code(&v)), (StatusCode::CONFLICT, "skill_holds_more"));
+    assert!(v["error"]["message"].as_str().unwrap().contains(".git"));
+    assert!(dir.join(".git/config").is_file());
+    to["keep"] = json!(true);
+    w.ok("/skills/move", to).await;
+    assert!(dir.join(".git/config").is_file(), "nothing left it");
 }
 
 #[tokio::test]
