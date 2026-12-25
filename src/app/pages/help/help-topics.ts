@@ -4012,7 +4012,8 @@ const TOPICS: HelpTopicSource[] = [
         intro:
           "A goal's sheet says how it went, or how it goes so far, and what the lead would change in the team once it closed the goal.",
         points: [
-          '**How it went** counts its **Tasks**, the ones accepted at their **First review**, the times they were **Sent back** at each stage, **Failed checks**, **New sessions**, **Rulings**, how often it **Needed you**, its **Time** and its **Est. cost**, then gives each role’s part.',
+          '**How it went** counts its **Tasks**, the ones accepted at their **First review**, the times they were **Sent back** at each stage, **Failed checks**, **New sessions**, **Rulings**, how often it **Needed you**, its **Time** and its **Est. cost**, then gives each role’s part, with how long it **Worked** and how long its tasks **Waited**.',
+          '**Where the time went** shows what its tasks were in, the longest first: **Doing the work**, **Doing it again** after a review, **Being reviewed**, **Waiting for a reviewer**, for the lead, for you, or for its role. Below it is the longest row of tasks that run one after the other: that row decides how soon the goal can be done, with an estimate of what is left.',
           'A role is flagged only when its record is clearly worse than the rest of the team’s: five reviewed tasks or more, sent back more often than chance explains.',
           'Closing a goal, the lead may suggest up to five changes, under **The lead suggests**: a line for a role’s instructions, the rounds of review, a review stage or a check, each with why.',
           '**Apply** changes the team as your own change would, with the same checks: a check’s command is shown first (**Apply and let it run**). Tick **Also in the template “…”** to save it in the template the team was made from too, as a new version. **Dismiss** leaves the team as it is.',

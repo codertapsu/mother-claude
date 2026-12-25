@@ -2581,6 +2581,29 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   `approvals.finish` the lead's) closes its goals as before. A review task
   of a goal is out of the goal's counts (`team_status`, the board).
 
+### Where the time goes
+
+A goal's sheet says what its hours went into, while it runs and after
+(`orchestration::timing`, in *How a goal went*'s answer as `time`, worked out
+from its tasks' histories at each read, never stored):
+
+* **What its tasks were in** (`parts`), the longest first: doing the work;
+  doing it again after a review or a check; being reviewed; waiting for a
+  reviewer who reads something else; being checked; waiting for the lead, for
+  you, or for their role to be free. Tasks run side by side, so it adds up to
+  more than the time that passed. Each role's row says how long it worked and
+  how long its tasks waited.
+* **The longest row of tasks that build on one another** (`row`): none of
+  them starts before the one before it is reviewed and merged, so that row —
+  not the number of tasks or of roles — decides how soon the goal can be
+  done. With how many are left, and once two of them are done how long that
+  takes at the pace so far (from a task's first hand-out to its end): an
+  estimate.
+
+The lead hears of a long row while it can still cut it: the answer to a
+`task_create` that makes five or more in a row says so (`row`), with what
+would shorten it.
+
 ### How a goal went
 
 A goal's sheet says how it went — or goes so far — below its report

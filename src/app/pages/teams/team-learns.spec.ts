@@ -131,6 +131,8 @@ const RETRO: GoalRetrospective = {
       sentBack: 1,
       reviewed: 6,
       reviewedSentBack: 4,
+      workedMs: 3 * 3_600_000,
+      waitedMs: 90 * 60_000,
       flag: 'Sent back on 4 of its 6 reviewed tasks; the rest of the team on 0 of 5.',
     },
     { role: 'scout', title: 'Scout', tasks: 1, sentBack: 0, reviewed: 5, reviewedSentBack: 0 },
@@ -253,8 +255,41 @@ describe('TeamComponent: how a goal went, the lead’s suggestions', () => {
       );
       expect(retro.querySelector('tr[data-flag="scout"]')).toBeNull();
       expect(text(retro)).toContain('Estimates: token usage');
+      // An older server says nothing of where its time went.
+      expect(retro.querySelector('mc-goal-time')).toBeNull();
     });
   }
+
+  it('shows where its time went, and the row of tasks that decides how soon it is done', async () => {
+    const h = 3_600_000;
+    const none = { workMs: 0, fixesMs: 0, checksMs: 0, leadMs: 0, youMs: 0, queueMs: 0 };
+    const parts = { ...none, reviewWaitMs: h, reviewMs: 2.5 * h, workMs: 5 * h, leadMs: 20_000 };
+    const row = { tasks: [1, 3, 6, 9], left: 2, role: 'frontend', leftMs: 4.5 * h };
+    backend.routes.set(`${base}/retrospective`, () => ({
+      status: 200,
+      body: { ...RETRO, time: { parts, row } },
+    }));
+    const sheet = await openGoal(await render());
+    const time = sheet.querySelector('mc-goal-time') as HTMLElement;
+    // The longest first; what took less than a minute is left out.
+    const part = (l: Element) =>
+      `${text(l.querySelector('.name'))}: ${text(l.querySelector('.ms'))}`;
+    expect([...time.querySelectorAll('li')].map(part)).toEqual([
+      'Doing the work: 5h',
+      'Being reviewed: 2h 30m',
+      'Waiting for a reviewer: 1h',
+    ]);
+    const bars = [...time.querySelectorAll<HTMLElement>('.fill')].map((b) => b.style.width);
+    expect(bars).toEqual(['100%', '50%', '20%']);
+    const says = text(time.querySelector('.row'));
+    expect(says).toContain(
+      '4 of its tasks run one after the other, all for Frontend: #1 → #3 → #6 → #9.',
+    );
+    expect(says).toContain('2 of them are left: about 4h 30m at the pace so far.');
+    // Each role's part, beside its tasks.
+    const cells = [...sheet.querySelectorAll('tr[data-role="frontend"] td')].map((c) => text(c));
+    expect(cells).toEqual(['2', '1', '3h', '1h 30m']);
+  });
 
   it('says when how a goal went could not be read', async () => {
     backend.routes.set(`${base}/retrospective`, () => ({

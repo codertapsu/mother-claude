@@ -888,8 +888,41 @@ export interface RoleRetro {
    * them were sent back at least once. */
   reviewed: number;
   reviewedSentBack: number;
+  /** How long it worked on its tasks here, and how long they waited: for a
+   * check, a review, an answer or the role itself. An older server says
+   * neither. */
+  workedMs?: number;
+  waitedMs?: number;
   /** Why it is flagged: a record clearly worse than the rest of the team's. */
   flag?: string;
+}
+
+/** What a goal's tasks were in, in milliseconds (`timing::Parts`). */
+export interface TimeParts {
+  workMs: number;
+  fixesMs: number;
+  checksMs: number;
+  reviewWaitMs: number;
+  reviewMs: number;
+  leadMs: number;
+  youMs: number;
+  queueMs: number;
+}
+
+/** Where a goal's time went (`timing::GoalTime`). */
+export interface GoalTime {
+  parts: TimeParts;
+  /** The longest row of its tasks that build on one another. */
+  row?: {
+    /** Their numbers, in the order they run. */
+    tasks: number[];
+    /** How many have not ended. */
+    left: number;
+    /** The role they are all for, when they are for one. */
+    role?: string;
+    /** How long what is left takes at the pace so far (an estimate). */
+    leftMs?: number;
+  };
 }
 
 /** `GET /api/teams/{id}/goals/{goal}/retrospective`: how a goal went,
@@ -923,6 +956,8 @@ export interface GoalRetrospective {
   };
   cost?: ReportRow;
   roles: RoleRetro[];
+  /** Where its time went; an older server does not say. */
+  time?: GoalTime;
   estimateNote: string;
 }
 

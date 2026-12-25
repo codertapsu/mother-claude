@@ -352,6 +352,13 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         let merges = super::links::merges(state, &m.team);
         out["waits"] = json!(waits_note(&task, w, who.as_deref(), merges));
     }
+    // Its plan's shape: a long row of tasks is what a goal waits for.
+    if m.binding.lead {
+        let row = |b: &super::board::Board| super::timing::row_note(&b.tasks, task.id);
+        if let Some(note) = state.teams.boards.read(&m.team.project, row) {
+            out["row"] = json!(note);
+        }
+    }
     Ok(ToolOutput::json(out))
 }
 

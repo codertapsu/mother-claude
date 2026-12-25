@@ -27,6 +27,7 @@ import {
   Decision,
   GATE_CHECK,
   GoalRetrospective,
+  GoalTime,
   GoalReview,
   GoalStatus,
   MAX_CHECKS,
@@ -51,6 +52,7 @@ import {
   TeamGoal,
   TeamMessage,
   TeamTask,
+  TimeParts,
   TeamTemplate,
   TeamView,
   TeamsFrame,
@@ -669,6 +671,20 @@ export function templateWarnings(t: Partial<TeamTemplate>): TemplateIssue[] {
     });
   }
   return out;
+}
+
+/** What a demo task was in, made up from its number: only once it began. */
+function spentOn(
+  t: TeamTask,
+): Partial<TimeParts> & Record<'workMs' | 'fixesMs' | 'reviewMs' | 'reviewWaitMs', number> {
+  const min = (n: number) => (t.status === 'todo' ? 0 : n * 60_000);
+  const back = (t.history ?? []).some((h) => h.action === 'sent back');
+  return {
+    workMs: min(20 + ((t.id * 17) % 31)),
+    fixesMs: back ? min(14) : 0,
+    reviewMs: t.status === 'done' ? min(6 + (t.id % 5)) : 0,
+    reviewWaitMs: t.status === 'done' ? min(t.id % 4) : 0,
+  };
 }
 
 export class MockTeams {
@@ -3518,6 +3534,25 @@ export class MockTeams {
     };
   }
 
+  /** The longest row of a goal's tasks that build on one another. */
+  private longestRow(tasks: TeamTask[]): GoalTime['row'] {
+    const by = new Map(tasks.map((t) => [t.id, t]));
+    const path = (t: TeamTask): TeamTask[] => {
+      const before = (t.dependsOn ?? []).flatMap((d) => by.get(d) ?? []).map(path);
+      return [...(before.sort((a, b) => b.length - a.length)[0] ?? []), t];
+    };
+    const row = tasks.map(path).sort((a, b) => b.length - a.length)[0];
+    if (!row) return undefined;
+    const left = row.filter((t) => !['done', 'failed', 'cancelled'].includes(t.status)).length;
+    const role = row[0].role;
+    return {
+      tasks: row.map((t) => t.id),
+      left,
+      ...(role && row.every((t) => t.role === role) ? { role } : {}),
+      ...(left ? { leftMs: left * 48 * 60_000 } : {}),
+    };
+  }
+
   /** `GET /teams/{id}/goals/{goal}/retrospective`: how a goal went,
    * computed from the mock's board at each read. */
   private retrospective(team: TeamView, g: TeamGoal): GoalRetrospective {
@@ -3547,9 +3582,24 @@ export class MockTeams {
       };
       r.tasks += 1;
       r.sentBack += sentBacks(t) > 0 ? 1 : 0;
+      r.workedMs = (r.workedMs ?? 0) + spentOn(t).workMs + spentOn(t).fixesMs;
+      r.waitedMs = (r.waitedMs ?? 0) + spentOn(t).reviewMs + spentOn(t).reviewWaitMs;
       roles.set(id, r);
     }
     const back = tasks.reduce((n, t) => n + sentBacks(t), 0);
+    const parts: TimeParts = {
+      workMs: 0,
+      fixesMs: 0,
+      checksMs: 0,
+      reviewWaitMs: 0,
+      reviewMs: 0,
+      leadMs: 0,
+      youMs: 0,
+      queueMs: 0,
+    };
+    for (const t of tasks) {
+      for (const [k, ms] of Object.entries(spentOn(t))) parts[k as keyof TimeParts] += ms;
+    }
     const end = g.endedAt ?? now;
     const costUsd = tasks
       .filter((t) => ['done', 'failed', 'cancelled'].includes(t.status))
@@ -3576,6 +3626,7 @@ export class MockTeams {
       freshSessions: 0,
       rulings: 0,
       neededYou: this.neededYou(team, g),
+      time: { parts, row: this.longestRow(tasks) },
       ...(costUsd
         ? {
             cost: {

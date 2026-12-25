@@ -79,6 +79,10 @@ pub struct RoleRetro {
     /// them were sent back at least once.
     pub reviewed: u64,
     pub reviewed_sent_back: u64,
+    /// How long it worked on its tasks here, and how long they waited: for a
+    /// check, a review, an answer, or for the role itself.
+    pub worked_ms: i64,
+    pub waited_ms: i64,
     /// Why it is flagged, when it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flag: Option<String>,
@@ -116,6 +120,8 @@ pub struct Retrospective {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<Row>,
     pub roles: Vec<RoleRetro>,
+    /// Where its tasks' time went, and the longest row of them.
+    pub time: super::timing::GoalTime,
     pub estimate_note: &'static str,
 }
 
@@ -283,6 +289,14 @@ pub fn of(board: &Board, goal: u64, team: &Team, now: i64) -> Option<Retrospecti
         e.tasks += 1;
         e.sent_back += u64::from(sent_backs(t) > 0);
     }
+    let reviews: Vec<&Task> = board.tasks.iter().filter(|t| !work(t)).collect();
+    let (time, spent) = super::timing::of(&tasks, &reviews, g.ended_at.unwrap_or(now));
+    for (id, r) in &mut roles {
+        if let Some(p) = spent.get(*id) {
+            r.worked_ms = p.worked();
+            r.waited_ms = p.waited();
+        }
+    }
     let end = g.ended_at.unwrap_or(now);
     Some(Retrospective {
         goal,
@@ -306,6 +320,7 @@ pub fn of(board: &Board, goal: u64, team: &Team, now: i64) -> Option<Retrospecti
         needed_you: needed_you(board, goal),
         cost: None,
         roles: roles.into_values().collect(),
+        time,
         estimate_note: reports::ESTIMATE_NOTE,
     })
 }

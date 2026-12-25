@@ -6,6 +6,7 @@ import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { GoalRetrospective, RoleRetro, TeamGoal, goalEnded } from '../../core/teams';
 import { formatCountdown, formatUsd } from '../../shared/util';
+import { GoalTimeComponent } from './goal-time.component';
 
 /** The sentence the server flags a role with, read back into its numbers so
  * it is shown in the person's language (`retro::RoleRetro.flag`). */
@@ -29,13 +30,13 @@ export function flagLine(r: RoleRetro): string {
  * How a goal went (`GET …/goals/{goal}/retrospective`): its tasks, the
  * ones accepted at their first review, the send-backs by stage, failed
  * checks, new sessions, rulings, how often it needed you, its time and
- * cost, and a role whose record is clearly worse than the rest of the
+ * where that went, its cost, and a role whose record is clearly worse than the rest of the
  * team's. Computed by the server at each read: read again whenever the goal
  * changes, never kept.
  */
 @Component({
   selector: 'mc-goal-retro',
-  imports: [TPipe],
+  imports: [GoalTimeComponent, TPipe],
   template: `
     <div class="field-label">{{ ended() ? ('How it went' | t) : ('How it goes so far' | t) }}</div>
     @if (error()) {
@@ -82,6 +83,9 @@ export function flagLine(r: RoleRetro): string {
           </dd>
         }
       </dl>
+      @if (r.time; as spent) {
+        <mc-goal-time [time]="spent" [roles]="titles()" />
+      }
       @if (r.roles.length) {
         <div class="table-wrap">
           <table class="roles small">
@@ -90,6 +94,10 @@ export function flagLine(r: RoleRetro): string {
                 <th scope="col">{{ 'Role' | t }}</th>
                 <th scope="col" class="n">{{ 'Tasks' | t }}</th>
                 <th scope="col" class="n">{{ 'Sent back' | t }}</th>
+                @if (r.time) {
+                  <th scope="col" class="n">{{ 'Worked' | t }}</th>
+                  <th scope="col" class="n">{{ 'Waited' | t }}</th>
+                }
               </tr>
             </thead>
             <tbody>
@@ -98,10 +106,14 @@ export function flagLine(r: RoleRetro): string {
                   <th scope="row">{{ x.title }}</th>
                   <td class="n">{{ x.tasks }}</td>
                   <td class="n">{{ x.sentBack }}</td>
+                  @if (r.time) {
+                    <td class="n">{{ took(x.workedMs ?? 0) }}</td>
+                    <td class="n">{{ took(x.waitedMs ?? 0) }}</td>
+                  }
                 </tr>
                 @if (x.flag) {
                   <tr class="flag" [attr.data-flag]="x.role">
-                    <td colspan="3">{{ flag(x) }}</td>
+                    <td [attr.colspan]="r.time ? 5 : 3">{{ flag(x) }}</td>
                   </tr>
                 }
               }
@@ -173,6 +185,10 @@ export class GoalRetroComponent {
   protected readonly usd = formatUsd;
   protected readonly theirs = onChatGpt;
   protected readonly flag = flagLine;
+  protected readonly took = formatCountdown;
+  protected readonly titles = computed(() =>
+    Object.fromEntries((this.retro()?.roles ?? []).map((r) => [r.role, r.title])),
+  );
 
   /** The read each change of the goal asks for; an older one's answer is
    * dropped. */
