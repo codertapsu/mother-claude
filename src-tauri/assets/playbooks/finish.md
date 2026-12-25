@@ -55,6 +55,15 @@ ruling that says why.
    it has one).
 3. Close the goal with the pull request's address (`pullRequest`).
 
+## Tidy up
+
+Your team's roles left branches named `mother-claude/kept/…`: each keeps
+what a worktree held as it went on with another task.
+`git branch --merged <the team's branch> --list "mother-claude/kept/*"`
+lists the ones whose work is in the goal's by now: delete those with
+`git branch -d <names>`, which refuses any other. Leave the rest, work that
+was not taken, and say in the report that it is there.
+
 ## The report
 
 The first thing your user reads. Say:

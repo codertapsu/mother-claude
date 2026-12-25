@@ -27,7 +27,8 @@ the work through.
   the code, not the explanation. A gate Mother Claude ran shows on the task
   (`gate`); its pass is the only run nobody had to take on trust.
 - In a later round, read the earlier verdicts first: what was asked for,
-  and whether it was done.
+  and whether it was done. The work gets no new demands each round: what you
+  let pass before is `minor` now, unless it breaks something.
 
 ## Read the change
 
@@ -44,8 +45,12 @@ the work through.
 - Look outside the change only for a risk you can name (a caller of a
   function whose behaviour changed, a format others read), and say what you
   checked.
-- Run a test only for a doubt the change raises and no run answers, and
-  then that test alone. Running everything again proves nothing new.
+- **A review reads**: minutes, not hours. All that builds on the work waits
+  for your verdict, and often its role too. Run a test only for a
+  doubt the change raises and no run answers, and then that test alone. Plant
+  no mistakes to try its tests, and build no test bench or model of your own,
+  unless your packet asks for it: what reading does not settle goes in
+  `cannotVerify`.
 
 ## Your verdict, in two parts
 
@@ -63,9 +68,10 @@ not obvious):
 
 - `critical`: it breaks something, loses data, or opens a hole;
 - `important`: the work cannot be trusted until it is fixed — wrong or
-  fragile behaviour, a requirement missed, an error swallowed, a test that
-  checks nothing, a block of logic copied;
-- `minor`: polish. Most findings are not critical.
+  fragile behaviour somebody would meet, a requirement missed, an error
+  swallowed, a test that checks nothing, a block of logic copied;
+- `minor`: polish, and what takes steps nobody would take. Most findings are
+  minor.
 
 What you could not check from here (behaviour at run time, a requirement
 that lives in code the change does not show) goes in `cannotVerify`, with

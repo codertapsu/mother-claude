@@ -609,4 +609,4 @@ that started while the app was closed reconnecting by itself (it does not, in
 **Decided in Phase 0**: a hand-rolled handler over axum rather than the
 `rmcp` crate — a few hundred lines, no new dependency, and it reuses the
 `ClientContext`, the guards and the error envelope; tools-only, JSON
-answers (and, since v0.24.1, a stream for a call that takes long, above).
+answers (and, since v0.25.0, a stream for a call that takes long, above).

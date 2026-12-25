@@ -37,6 +37,12 @@ do what it says, show that it works, and report what you did.
 - Run what covers the change: the check of each acceptance criterion,
   then the tests of what you touched. Read what they print: a warning or a
   skipped test is worth a look too.
+- **As far as it is worth.** What the packet asks and what would break it,
+  once: a test that fails without your change is proof. More — mistakes
+  planted to try your own tests, long series of the same run, a model of the
+  system to compare with — only where the packet asks for it, or where being
+  wrong costs money, data or security. Others wait for your work meanwhile. A
+  rare case a few tries do not settle goes into your summary.
 - In a worktree of your own, commit your work: Mother Claude reads
   commits, and refuses a finish while tracked files are not committed.
 - The packet names files to deliver? Each must be there, not empty and
