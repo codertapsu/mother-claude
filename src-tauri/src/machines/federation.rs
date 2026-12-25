@@ -772,11 +772,9 @@ mod tests {
         assert_eq!(ids, ["s1", "s3"]);
     }
 
-    /// Another computer's runs and tasks changes reach this computer's
-    /// dashboards as its frames (a remote session's page refetches its
-    /// background tasks); nothing else of its Machines does.
-    #[test]
-    fn its_runs_and_tasks_frames_are_passed_on_and_nothing_else_of_machines() {
+    /// What reaches this computer's dashboards of these frames of another
+    /// computer's.
+    fn passed_on(frames: Vec<Value>) -> Vec<Value> {
         const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let tmp = tempfile::tempdir().unwrap();
         let st = crate::state::Inner::new(
@@ -789,8 +787,8 @@ mod tests {
         );
         let mut rx = st.bus.subscribe();
         let tx = mpsc::unbounded_channel().0;
-        for what in ["runs", "peers", "tasks", "setup", "roles"] {
-            handle(&st, B, &tx, json!({ "t": "machines", "what": what }));
+        for frame in frames {
+            handle(&st, B, &tx, frame);
         }
         let mut got = Vec::new();
         while let Ok(e) = rx.try_recv() {
@@ -802,10 +800,29 @@ mod tests {
             {
                 assert_eq!(machine, B);
                 assert_eq!(*session, None, "to every dashboard");
-                got.push(frame["what"].as_str().unwrap_or_default().to_string());
+                got.push(frame.clone());
             }
         }
-        assert_eq!(got, ["runs", "tasks"]);
+        got
+    }
+
+    /// Another computer's runs and tasks changes reach this computer's
+    /// dashboards as its frames (a remote session's page refetches its
+    /// background tasks); nothing else of its Machines does.
+    #[test]
+    fn its_runs_and_tasks_frames_are_passed_on_and_nothing_else_of_machines() {
+        let of = |what: &str| json!({ "t": "machines", "what": what });
+        let got = passed_on(["runs", "peers", "tasks", "setup", "roles"].map(of).into());
+        assert_eq!(got, [of("runs"), of("tasks")]);
+    }
+
+    /// That its skills changed is passed on too (a page showing one of its
+    /// sessions reads them again); its own settings are not.
+    #[test]
+    fn that_its_skills_changed_is_passed_on() {
+        let skills = json!({ "t": "skills" });
+        let got = passed_on(vec![skills.clone(), json!({ "t": "permissions" })]);
+        assert_eq!(got, [skills]);
     }
 
     const S1: &str = "a0ee0000-1111-4222-8333-444455556661";
