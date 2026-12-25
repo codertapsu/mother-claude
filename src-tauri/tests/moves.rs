@@ -1526,7 +1526,8 @@ async fn a_sessions_own_skills_travel_with_it_where_they_may() {
     assert!(!stays(&pre), "{pre:#}");
     let rec = move_session(&w.s, body).await;
     assert_eq!(rec["state"], "resumed", "{rec:#}");
-    assert_eq!(own_skills(&w.t, SID), ["notes"]);
+    // Beside the one that was there.
+    assert_eq!(own_skills(&w.t, SID), ["notes", "old"]);
     let there = w.t.data().join(format!(
         "skills/sessions/{SID}/session/skills/notes/SKILL.md"
     ));

@@ -172,6 +172,11 @@ fn check_manifest(mf: &wire::Manifest) -> ApiResult<()> {
     if carried != listed {
         return Err(bad("The move's files git ignores came without their list."));
     }
+    // So do the skills only the session has.
+    let packed = mf.files.iter().any(|f| f.name == skills::FILE);
+    if packed != mf.skills.is_some() {
+        return Err(bad("The move's skills came without their list."));
+    }
     if let Some(c) = &mf.code {
         check_code_ask(&wire::CodeAsk {
             mode: c.mode.clone(),
@@ -671,7 +676,7 @@ fn ask_of(mf: &wire::Manifest) -> wire::Ask {
         claude: None,
         // The lease the move raises is one above the source's.
         epoch: mf.epoch.saturating_sub(1),
-        skills: mf.skills.as_ref().map_or(0, |s| s.skills.len()),
+        skills: mf.skills.as_ref().map_or(0, |s| s.count),
     }
 }
 
@@ -805,6 +810,7 @@ pub async fn peer_create(
                 resume_error: None,
                 by: format!("{} ({})", m::peer_name(state, from), mf.by),
                 dangerous: ctx.may_dangerous(),
+                skills: None,
                 created_at: now,
                 updated_at: now,
                 finished_at: None,
@@ -1686,7 +1692,7 @@ async fn undo_core(state: &AppState, id: &str) -> ApiResult<(MoveRecord, lease::
         }
     }
     state.machines.leases.take_note(&session);
-    skills::undo(state, &session, &move_dir).await;
+    let left_skills = skills::undo(state, &move_dir).await;
     // The lease back to where it came from.
     let epoch = lease.map(|l| l.epoch).unwrap_or(rec.epoch) + 1;
     let back = Lease {
@@ -1706,6 +1712,7 @@ async fn undo_core(state: &AppState, id: &str) -> ApiResult<(MoveRecord, lease::
     let rec = update(state, id, |r| {
         r.undo_until = None;
         r.held.clear();
+        r.warnings.extend(left_skills);
         if !left.is_empty() {
             r.warnings.push(Check::new(
                 "ignored_left",
@@ -1845,6 +1852,17 @@ pub async fn peer_remove_worktree(state: &AppState, from: &str, id: &str) -> Api
     Ok(json!({ "removed": true, "move": rec.view() }))
 }
 
+/// A move's folder goes — but not while something of this computer's is only
+/// there: the session's own skills that made room and could not go back.
+async fn clear_folder(state: &AppState, dir: &Path) {
+    match skills::undo(state, dir).await {
+        None => {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Some(left) => tracing::warn!(why = %left.message, "a dropped move's folder stays"),
+    }
+}
+
 /// Takes back what a move that did not land left here (the source failed,
 /// was cancelled or restarted). A move that landed but whose lease never
 /// came is undone the same way; one that went on is too late.
@@ -1855,7 +1873,7 @@ async fn drop_core(state: &AppState, id: &str, code: &str, message: &str) -> Api
         // arrived is left to go.
         if matches!(rec.state, MoveState::Failed | MoveState::Cancelled) {
             if let Some(dir) = move_folder(state, id) {
-                let _ = std::fs::remove_dir_all(dir);
+                clear_folder(state, &dir).await;
             }
         }
         return Ok(());
@@ -1897,14 +1915,11 @@ async fn drop_core(state: &AppState, id: &str, code: &str, message: &str) -> Api
             .clone()
             .unwrap_or_else(|| rec.session.clone());
         state.machines.leases.take_note(&target);
-        if let Some(dir) = &dir {
-            skills::undo(state, &target, dir).await;
-        }
     }
     if let Some(dir) = &dir {
         // The received files go; the code's record stays only while it
         // could matter (it is put back above).
-        let _ = std::fs::remove_dir_all(dir);
+        clear_folder(state, dir).await;
     }
     fail_here(state, id, code, message);
     Ok(())

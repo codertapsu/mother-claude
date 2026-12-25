@@ -20,12 +20,12 @@
 //! read its project's and its account's skills again ([`reload_where`]): it
 //! does not watch those folders, as a terminal's does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::files::{self, File};
@@ -38,16 +38,21 @@ use crate::state::{AppState, ServerEvent};
 /// The plugin a session's own skills are in, and so the name before theirs.
 const PACK: &str = "session";
 pub(super) const PREFIX: &str = "session:";
-/// How often, and how long apart, a session that just ended its turn is
-/// asked again while Claude Code still calls it busy.
-const TRIES: u32 = 5;
-const BETWEEN: Duration = Duration::from_millis(1200);
+/// How long apart a session is asked again while Claude Code calls it busy:
+/// soon, for its turn's last moment; then rarely, for what runs behind it.
+const SOON: Duration = Duration::from_millis(1200);
+const SOON_TRIES: u32 = 5;
+const LATER: Duration = Duration::from_secs(20);
 
 /// Why a running session does not have its own skills yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Wait {
-    /// Its turn runs: they are loaded as it ends.
-    Turn,
+    /// It works, in a turn or behind it: they are loaded once Claude Code
+    /// calls itself idle — also when that changes its MCP servers, if the
+    /// person asked for it so (`force`).
+    Work {
+        force: bool,
+    },
     /// Loading them would also change its MCP servers: the person decides.
     Held,
     Failed(String),
@@ -55,22 +60,34 @@ enum Wait {
 
 /// The sessions whose own skills still have to be loaded.
 #[derive(Debug, Default)]
-pub struct Waits(Mutex<HashMap<String, Wait>>);
+pub struct Waits {
+    waits: Mutex<HashMap<String, Wait>>,
+    /// The ones asked again until they have them ([`keep_trying`]).
+    trying: Mutex<HashSet<String>>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 impl Waits {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Wait>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
     fn set(&self, id: &str, wait: Option<Wait>) {
         match wait {
-            Some(w) => self.lock().insert(id.to_string(), w),
-            None => self.lock().remove(id),
+            Some(w) => locked(&self.waits).insert(id.to_string(), w),
+            None => locked(&self.waits).remove(id),
         };
     }
 
     fn get(&self, id: &str) -> Option<Wait> {
-        self.lock().get(id).cloned()
+        locked(&self.waits).get(id).cloned()
+    }
+
+    /// It waits for its work's end: whether with `force`.
+    fn for_work(&self, id: &str) -> Option<bool> {
+        match self.get(id) {
+            Some(Wait::Work { force }) => Some(force),
+            _ => None,
+        }
     }
 }
 
@@ -80,7 +97,7 @@ impl Waits {
 pub enum Loading {
     /// The running session has them.
     Loaded,
-    /// It gets them when its turn ends.
+    /// It gets them once it finished what it is doing.
     AfterTurn,
     /// Loading them would also change its MCP servers.
     Held,
@@ -161,6 +178,13 @@ pub fn launch_dir(state: &AppState, id: &str) -> Option<String> {
     Some(dir.to_string_lossy().into_owned())
 }
 
+/// A new process of the session starts, with the skills it has now: nothing
+/// waits to be loaded any more. Its `--plugin-dir`, if it gets one.
+pub fn starts(state: &AppState, id: &str) -> Option<String> {
+    state.skills.waits.set(id, None);
+    launch_dir(state, id)
+}
+
 /// A fork has the skills its session had: a copy, before it is launched.
 /// Whether one was made; one that has its own already (it moved here with
 /// them) keeps those.
@@ -211,14 +235,50 @@ pub fn packed(state: &AppState, id: &str, max: u64) -> (Vec<Packed>, Vec<String>
     (out, left)
 }
 
-/// In a move's folder: what this computer had, and that something landed.
+/// In a move's folder: what this computer had, and what landed.
 const BEFORE: &str = "before";
-const LANDED: &str = "landed";
+const LANDED: &str = "landed.json";
 
-/// A session that moved here gets the skills it had there. What this computer
-/// had for it goes into `kept`, for [`put_back`].
+/// What [`unpack`] did, for [`put_back`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Landed {
+    session: String,
+    /// The skills that came, by name.
+    came: Vec<String>,
+    /// The ones they replace are out of the way: what is there by those names
+    /// from here on came.
+    cleared: bool,
+    /// Every skill the session had here after it, with its digest; empty
+    /// until it was done.
+    skills: Vec<(String, String)>,
+}
+
+impl Landed {
+    fn save(&self, kept: &Path) -> std::io::Result<()> {
+        crate::persist::write_json_private(&kept.join(LANDED), self)
+    }
+}
+
+/// A session's own skills by name, each with the digest of its files.
+fn digests(state: &AppState, id: &str) -> Vec<(String, String)> {
+    let dir = pack(state, id)
+        .map(|p| p.join("skills"))
+        .unwrap_or_default();
+    let of = |n: String| {
+        let whole = files::read(&dir.join(&n)).unwrap_or_default();
+        let rev = files::rev(&whole.files);
+        (n, rev)
+    };
+    names(state, id).into_iter().map(of).collect()
+}
+
+/// A session that moved here gets the skills it had there. One this computer
+/// has for it with the same name makes room; the others stay — some may never
+/// have left ([`packed`]'s too big ones, or all where they were not allowed
+/// to go along). What made room goes into `kept`, for [`put_back`].
 pub fn unpack(state: &AppState, id: &str, skills: &[Packed], kept: &Path) -> std::io::Result<()> {
-    let Some(home) = home_of(state, id) else {
+    let Some(dir) = pack(state, id).filter(|_| !skills.is_empty()) else {
         return Ok(());
     };
     for (name, content) in skills {
@@ -226,35 +286,64 @@ pub fn unpack(state: &AppState, id: &str, skills: &[Packed], kept: &Path) -> std
         let fine = files::check(content).and(if one { Ok(()) } else { Err("its name".into()) });
         fine.map_err(|why| std::io::Error::other(format!("{name}: {why}")))?;
     }
-    if !home.is_dir() && skills.is_empty() {
-        return Ok(());
-    }
     std::fs::create_dir_all(kept)?;
-    if home.is_dir() {
-        carry_off_whole(&home, &kept.join(BEFORE))?;
-    }
-    std::fs::write(kept.join(LANDED), b"")?;
-    let written = skills.iter().try_for_each(|(name, content)| {
+    let mut landed = Landed {
+        session: id.to_string(),
+        came: skills.iter().map(|(n, _)| n.clone()).collect(),
+        ..Landed::default()
+    };
+    // Written first: whatever stops this can be put back.
+    landed.save(kept)?;
+    let dir = dir.join("skills");
+    let done = (|| {
+        for name in names(state, id) {
+            if skills.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                carry_off_whole(&dir.join(&name), &kept.join(BEFORE).join(&name))?;
+            }
+        }
+        landed.cleared = true;
+        landed.save(kept)?;
         make_pack(state, id)?;
-        files::write_new(&home.join(PACK).join("skills").join(name), content)
-    });
-    if written.is_err() {
-        let _ = put_back(state, id, kept);
+        for (name, content) in skills {
+            files::write_new(&dir.join(name), content)?;
+        }
+        landed.skills = digests(state, id);
+        landed.save(kept)
+    })();
+    if done.is_err() {
+        restore(state, &landed, kept)?;
     }
-    written
+    done
 }
 
-/// What [`unpack`] did, undone: this computer has for the session what it
-/// had before.
-pub fn put_back(state: &AppState, id: &str, kept: &Path) -> std::io::Result<()> {
-    let Some(home) = home_of(state, id).filter(|_| kept.join(LANDED).is_file()) else {
+/// What [`unpack`] did, undone: the skills that came go into `kept`, and the
+/// ones that made room come back. `false`: somebody changed the session's
+/// skills here since, so nothing was touched.
+pub fn put_back(state: &AppState, kept: &Path) -> std::io::Result<bool> {
+    let Some(landed) = crate::persist::read_json::<Landed>(&kept.join(LANDED)) else {
+        return Ok(true);
+    };
+    // (One that was cut off knows no digests: it is put back all the same.)
+    if !landed.skills.is_empty() && digests(state, &landed.session) != landed.skills {
+        return Ok(false);
+    }
+    restore(state, &landed, kept)?;
+    Ok(true)
+}
+
+fn restore(state: &AppState, landed: &Landed, kept: &Path) -> std::io::Result<()> {
+    let Some(dir) = pack(state, &landed.session).map(|p| p.join("skills")) else {
         return Ok(());
     };
-    if home.is_dir() {
-        carry_off_whole(&home, &kept.join("after"))?;
+    for name in landed.came.iter().filter(|_| landed.cleared) {
+        let at = dir.join(name);
+        if at.is_dir() {
+            carry_off_whole(&at, &kept.join("after").join(name))?;
+        }
     }
-    if kept.join(BEFORE).is_dir() {
-        carry_off_whole(&kept.join(BEFORE), &home)?;
+    let before = std::fs::read_dir(kept.join(BEFORE)).into_iter().flatten();
+    for e in before.flatten() {
+        crate::claude::temp::put_back(&e.path(), &dir.join(e.file_name()))?;
     }
     std::fs::remove_file(kept.join(LANDED))
 }
@@ -347,10 +436,18 @@ fn is_busy(e: &ApiError) -> bool {
     e.message.contains("busy")
 }
 
-/// Bring a running session's own skills in line with its folder. One that
-/// does not run gets them at its next launch.
+/// Bring a running session's own skills in line with its folder — now, or
+/// once it finished what it is doing. One that does not run gets them at its
+/// next launch.
 pub async fn load(state: &AppState, id: &str, force: bool) {
+    try_load(state, id, force).await;
+    keep_trying(state, id);
+}
+
+async fn try_load(state: &AppState, id: &str, force: bool) {
     let waits = &state.skills.waits;
+    // (Another change meanwhile takes nothing back of what was asked for.)
+    let force = force || waits.for_work(id) == Some(true);
     let live = state.control.state(id);
     let Some(live) = live.filter(|l| l.driver == Driver::Stream) else {
         return waits.set(id, None);
@@ -362,7 +459,7 @@ pub async fn load(state: &AppState, id: &str, force: bool) {
             return waits.set(id, None);
         };
         if state.control.is_idle(id) != Some(true) {
-            return waits.set(id, Some(Wait::Turn));
+            return waits.set(id, Some(Wait::Work { force }));
         }
         owned::reload_plugins(state, id, force, Some(dir.as_ref()))
             .await
@@ -374,7 +471,7 @@ pub async fn load(state: &AppState, id: &str, force: bool) {
             state.control.update(id, |l| l.skills_pack = true);
             None
         }
-        Err(e) if is_busy(&e) => Some(Wait::Turn),
+        Err(e) if is_busy(&e) => Some(Wait::Work { force }),
         Err(e) => {
             tracing::warn!(session = id, error = %e.message, "a session's own skills were not loaded");
             Some(Wait::Failed(e.message))
@@ -383,25 +480,33 @@ pub async fn load(state: &AppState, id: &str, force: bool) {
     waits.set(id, wait);
 }
 
-/// A session's turn ended: skills that waited for that are loaded now.
-/// Claude Code may still call itself busy for a moment.
-pub fn turn_ended(state: &AppState, id: &str) {
-    let waits = |st: &AppState, id: &str| st.skills.waits.get(id) == Some(Wait::Turn);
-    if !waits(state, id) {
+/// A session between turns whose skills wait is asked again until it has
+/// them: Claude Code calls itself busy for a moment after a turn, and as long
+/// as an agent or a workflow runs behind it. Called as each turn ends.
+pub fn keep_trying(state: &AppState, id: &str) {
+    let waits = &state.skills.waits;
+    let ready = |st: &AppState, id: &str| {
+        let force = st.skills.waits.for_work(id);
+        force.filter(|_| st.control.is_idle(id) == Some(true))
+    };
+    if ready(state, id).is_none() || !locked(&waits.trying).insert(id.to_string()) {
         return;
     }
     let (st, id) = (state.clone(), id.to_string());
     tokio::spawn(async move {
-        for _ in 0..TRIES {
-            if !waits(&st, &id) || st.control.is_idle(&id) != Some(true) {
-                break;
-            }
-            load(&st, &id, false).await;
-            if waits(&st, &id) {
-                tokio::time::sleep(BETWEEN).await;
+        let mut tries = 0;
+        while let Some(force) = ready(&st, &id) {
+            try_load(&st, &id, force).await;
+            tries += 1;
+            if st.skills.waits.for_work(&id).is_some() {
+                let pause = if tries < SOON_TRIES { SOON } else { LATER };
+                tokio::time::sleep(pause).await;
             }
         }
+        locked(&st.skills.waits.trying).remove(&id);
         st.broadcast(ServerEvent::Skills);
+        // Its turn may have ended just now.
+        keep_trying(&st, &id);
     });
 }
 
@@ -415,7 +520,7 @@ pub(super) fn loading(state: &AppState, id: &str) -> Option<Loading> {
         return Some(Loading::WhenContinued);
     };
     Some(match state.skills.waits.get(id) {
-        Some(Wait::Turn) => Loading::AfterTurn,
+        Some(Wait::Work { .. }) => Loading::AfterTurn,
         Some(Wait::Held) => Loading::Held,
         Some(Wait::Failed(error)) => Loading::Failed { error },
         None if live.skills_pack => Loading::Loaded,
@@ -543,30 +648,62 @@ mod tests {
         let (some, left) = packed(&here, ONE, 60);
         assert_eq!((some.len(), left), (1, vec!["pdf".to_string()]));
 
-        // It was there before, with another one.
+        // It was there before, with another one and one of the same name.
         give(&there, ONE, "old");
+        give(&there, ONE, "pdf");
+        let at = |name: &str| folder(&there, ONE).unwrap().join(name).join(SKILL_MD);
+        std::fs::write(at("pdf"), "mine").unwrap();
         let kept = tmp.path().join("move/own-skills");
         unpack(&there, ONE, &all, &kept).unwrap();
-        assert_eq!(names(&there, ONE), ["notes", "pdf"]);
+        assert_eq!(names(&there, ONE), ["notes", "old", "pdf"]);
+        assert_ne!(std::fs::read_to_string(at("pdf")).unwrap(), "mine");
         assert!(launch_dir(&there, ONE).is_some());
-        put_back(&there, ONE, &kept).unwrap();
-        assert_eq!(names(&there, ONE), ["old"]);
+        assert!(put_back(&there, &kept).unwrap());
+        assert_eq!(names(&there, ONE), ["old", "pdf"]);
+        assert_eq!(std::fs::read_to_string(at("pdf")).unwrap(), "mine");
         // Once only.
-        put_back(&there, ONE, &kept).unwrap();
-        assert_eq!(names(&there, ONE), ["old"]);
+        assert!(put_back(&there, &kept).unwrap());
+        assert_eq!(names(&there, ONE), ["old", "pdf"]);
 
-        // It has none any more: then none there either.
+        // One that comes back without any leaves what is here: they may never
+        // have left.
+        unpack(&there, ONE, &[], &tmp.path().join("none")).unwrap();
+        assert_eq!(names(&there, ONE), ["old", "pdf"]);
+
+        // What was added here since is somebody's work: it stays.
         let kept = tmp.path().join("again");
-        unpack(&there, ONE, &[], &kept).unwrap();
-        assert!(names(&there, ONE).is_empty());
-        put_back(&there, ONE, &kept).unwrap();
-        assert_eq!(names(&there, ONE), ["old"]);
+        unpack(&there, ONE, &all, &kept).unwrap();
+        give(&there, ONE, "new");
+        assert!(!put_back(&there, &kept).unwrap());
+        assert_eq!(names(&there, ONE), ["new", "notes", "old", "pdf"]);
+        std::fs::remove_dir_all(at("new").parent().unwrap()).unwrap();
+        assert!(put_back(&there, &kept).unwrap());
+        assert_eq!(names(&there, ONE), ["old", "pdf"]);
 
         // What another computer sent is checked before anything changes.
         let mut bad = all.clone();
         bad[0].0 = "../out".into();
         assert!(unpack(&there, ONE, &bad, &tmp.path().join("bad")).is_err());
-        assert_eq!(names(&there, ONE), ["old"]);
+        assert_eq!(names(&there, ONE), ["old", "pdf"]);
+    }
+
+    /// Mother Claude ended before the ones that make room were out of the
+    /// way: nothing that is there came.
+    #[tokio::test]
+    async fn a_landing_that_was_cut_off_takes_nothing_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = app(tmp.path());
+        give(&st, ONE, "pdf");
+        let kept = tmp.path().join("move");
+        std::fs::create_dir_all(&kept).unwrap();
+        let landed = Landed {
+            session: ONE.into(),
+            came: vec!["pdf".into()],
+            ..Landed::default()
+        };
+        landed.save(&kept).unwrap();
+        assert!(put_back(&st, &kept).unwrap());
+        assert_eq!(names(&st, ONE), ["pdf"]);
     }
 
     #[test]

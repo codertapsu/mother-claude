@@ -221,17 +221,18 @@ pub struct Manifest {
     /// copy against before it lands — `session.tar.gz` does not travel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_copy: Option<FromCopy>,
-    /// The session's own skills (`super::skills`); `None` from a build made
-    /// before they travelled, which says nothing about them.
+    /// The session's own skills (`super::skills`); `None` when it has none or
+    /// they stay, and from a build made before they travelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<OwnSkills>,
 }
 
-/// The skills only the session has, as they travel with it.
+/// The skills only the session has: how many come, in the package's
+/// `own-skills.json` (`super::skills::FILE`, a list of [`OwnSkill`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OwnSkills {
-    pub skills: Vec<OwnSkill>,
+    pub count: usize,
     /// The names of the ones too big to travel.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,

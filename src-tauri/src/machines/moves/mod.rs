@@ -425,6 +425,9 @@ pub struct MoveRecord {
     /// mode without approvals needs it).
     #[serde(default)]
     pub dangerous: bool,
+    /// The skills only the session has that go along ([`skills`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<wire::OwnSkills>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default)]
@@ -772,7 +775,9 @@ pub(crate) fn update(
 pub(crate) fn file_path(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
     let code = dir.join("code");
     match name {
-        crate::claude::backup::session_pack::FILE | ignored::FILE => Some(dir.join(name)),
+        crate::claude::backup::session_pack::FILE | ignored::FILE | skills::FILE => {
+            Some(dir.join(name))
+        }
         super::code::META => Some(code.join(name)),
         super::code::BUNDLE => Some(code.join(name)),
         _ => {
@@ -1310,6 +1315,7 @@ mod tests {
             resume_error: None,
             by: "desktop".into(),
             dangerous: false,
+            skills: None,
             created_at: 1,
             updated_at: 1,
             finished_at: None,

@@ -1182,7 +1182,7 @@ impl ControlRegistry {
         let plugin_dir = crate::mcp::plugin::owned_plugin_dir();
         // Its own skills (docs/SKILLS.md): a fork's are a copy of its
         // session's.
-        let skills_dir = crate::claude::skills::live::launch_dir(state, &id);
+        let skills_dir = crate::claude::skills::live::starts(state, &id);
         let plugin_dirs = [plugin_dir.as_deref(), skills_dir.as_deref()];
         let mut driver = Driver::Stream;
         let mut child = match entry {
@@ -2668,7 +2668,7 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
     crate::claude::usage_guard::poke(state, &h.id);
     // So do skills added to this session meanwhile.
     if !still_busy {
-        crate::claude::skills::live::turn_ended(state, &h.id);
+        crate::claude::skills::live::keep_trying(state, &h.id);
     }
 }
 

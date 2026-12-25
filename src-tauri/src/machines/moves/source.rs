@@ -570,7 +570,7 @@ async fn check(
                 .map(|r| super::note::recipe_for(r, &to.os))
         })
         .unwrap_or_default();
-    let ask = wire::Ask {
+    let mut ask = wire::Ask {
         session: session.to_string(),
         as_copy: plan.as_copy,
         account: AccountAsk {
@@ -640,8 +640,9 @@ async fn check(
         }
     }
 
-    // Skills only it has go along to a computer that takes them.
-    if ask.skills > 0 && answer.is_some() {
+    // Skills only it has go along to a computer that takes them (and said
+    // nothing against it).
+    if let Some(a) = answer.as_ref().filter(|_| ask.skills > 0) {
         let takes = state.machines.store_read(|f| {
             f.peer(&plan.to)
                 .is_some_and(|p| p.capabilities.iter().any(|c| c == protocol::SKILLS))
@@ -649,7 +650,7 @@ async fn check(
         if !takes {
             warnings.push(
                 Check::new(
-                    "skills_stay",
+                    skills::STAY,
                     format!(
                         "The skills only this session has stay here: {}'s Mother Claude can't \
                          take them yet.",
@@ -658,6 +659,9 @@ async fn check(
                 )
                 .fix(format!("Update Mother Claude on {}.", to.name)),
             );
+        }
+        if !takes || a.warnings.iter().any(|w| w.code == skills::STAY) {
+            ask.skills = 0;
         }
     }
 
@@ -1095,6 +1099,7 @@ pub async fn start(
         resume_error: None,
         by: super::who(state, ctx),
         dangerous: ctx.may_dangerous(),
+        skills: None,
         created_at: now,
         updated_at: now,
         finished_at: None,
@@ -1585,11 +1590,24 @@ async fn package(state: &AppState, id: &str, prep: &Prepared, acting: &str) -> R
             }
         }
     }
+    // The skills only it has, as they are now.
+    let mut own_skills = None;
+    if prep.ask.skills > 0 {
+        let (file, said) = skills::pack(state, &rec.session, &dir).await.map_err(|e| {
+            Fail::new(
+                "package_failed",
+                format!("Its own skills could not be packed: {e}"),
+            )
+        })?;
+        files.push(file);
+        own_skills = Some(said);
+    }
     let total: u64 = files.iter().map(|f| f.size).sum();
     update(state, id, |r| {
         r.files = files;
         r.bytes_total = total;
         r.code = code;
+        r.skills = own_skills;
     });
     Ok(())
 }
@@ -1657,7 +1675,7 @@ async fn send(state: &AppState, id: &str, active: &Active, prep: &Prepared) -> R
         } else {
             None
         },
-        skills: Some(skills::pack(state, &rec.session).await),
+        skills: rec.skills.clone(),
     };
     let body = serde_json::to_value(&manifest).unwrap_or(Value::Null);
     let to = rec.to.id.clone();
