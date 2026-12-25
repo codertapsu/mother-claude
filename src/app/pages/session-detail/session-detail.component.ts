@@ -1,4 +1,14 @@
-import { Component, DestroyRef, computed, inject } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  viewChild,
+} from '@angular/core';
 import { ActivatedRoute, ParamMap, Router, RouterLink } from '@angular/router';
 
 import { tr } from '../../core/i18n/i18n';
@@ -84,6 +94,7 @@ export class SessionDetailComponent {
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private viewport = inject(ViewportService);
+  private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
   protected readonly tabs = TABS;
   /** Keyboard up on a phone: tabs fold away to leave room for the chat. */
@@ -125,6 +136,15 @@ export class SessionDetailComponent {
     inject(DestroyRef).onDestroy(() => {
       subs.forEach((s) => s.unsubscribe());
       this.ctx.destroy();
+    });
+    // The tabs share one scroll area, which Chat leaves at its end: the
+    // others begin at their top. (Chat goes to its last message by itself.)
+    const injector = inject(Injector);
+    effect(() => {
+      const el = this.scroller()?.nativeElement;
+      if (el && this.ctx.tab() !== 'chat') {
+        afterNextRender(() => (el.scrollTop = 0), { injector });
+      }
     });
   }
 

@@ -563,8 +563,9 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Agents',
         points: [
-          'Subagents as a tree, workflow runs with their phases, and background shells and monitors with their latest output.',
-          'Tap an agent to read its transcript. Stop one where the session allows it.',
+          '**Running now**, on top, is what works at this moment: background shells and monitors first, then subagents as a tree, then workflow runs with their phases.',
+          '**Finished**, below, is what is over, the newest first. It shows the last few; **Show all** shows the rest.',
+          'Tap an agent to read its transcript, or press **Output** for what a background task printed. Stop one where the session allows it.',
         ],
       },
       {
@@ -2755,7 +2756,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Follow and stop runs',
         points: [
-          "On the session's page, a run is a background task: open **Agents**, then **Background tasks**. **Output** shows what it printed; **Cancel** stops it.",
+          "On the session's page, a run is a background task: open **Agents**, where it is on top while it runs. **Output** shows what it printed; **Cancel** stops it.",
           '**Computers › Activity** lists the recent runs both ways under **Runs**: the computer, the project, the command, how it stands, its exit code and time. **Output** shows the end of what it printed; **Cancel** stops a run, from either computer.',
           'Each computer keeps its runs a day after they end.',
           'Turning Computers off, revoking a computer or taking back its **Run** permission stops what it runs here at once.',
@@ -2893,7 +2894,7 @@ const TOPICS: HelpTopicSource[] = [
           '**Computers › Activity** lists the tasks both ways under **Tasks**: where, the project, the task, how it stands and the branch. **Open its session** opens it on the computer it runs on; **Summary** shows its last message; **Cancel** stops a task that still works.',
           '**Remove** takes away a task that ended, with its worktree and session on the other computer. Its branch stays.',
           'Each computer keeps a task 7 days after it last ended, then removes it with its worktree.',
-          "On the asking session's page, a task is a background task too: open **Agents**, then **Background tasks**.",
+          "On the asking session's page, a task is a background task too: open **Agents**, where it is on top while it runs.",
           'Turning Computers off, revoking a computer or taking back its **Run** permission cancels the tasks it still works on here.',
         ],
         links: [{ label: 'Open Activity', path: '/computers/activity' }],

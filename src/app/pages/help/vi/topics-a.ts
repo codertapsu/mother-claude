@@ -564,8 +564,9 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Tác tử',
         points: [
-          'Tác tử con dạng cây, các lượt chạy quy trình cùng các giai đoạn của chúng, và shell nền, trình giám sát cùng đầu ra mới nhất.',
-          'Chạm vào một tác tử để đọc bản ghi của nó. Bạn có thể dừng một tác tử khi phiên cho phép.',
+          '**Đang chạy**, ở trên cùng, là những gì đang làm việc lúc này: shell nền và trình giám sát trước, rồi tác tử con dạng cây, rồi các lượt chạy quy trình cùng các giai đoạn của chúng.',
+          '**Hoàn tất**, ở bên dưới, là những gì đã xong, mới nhất ở trước. Chỉ vài mục gần nhất hiện ra; **Hiện tất cả** cho thấy phần còn lại.',
+          'Chạm vào một tác tử để đọc bản ghi của nó, hoặc bấm **Đầu ra** để xem một tác vụ nền đã in ra những gì. Bạn có thể dừng một mục khi phiên cho phép.',
         ],
       },
       {

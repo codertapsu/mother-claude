@@ -3,16 +3,19 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import { RouterLink } from '@angular/router';
 
 import { TPipe } from '../../core/i18n/t.pipe';
-import { AgentInfo, BackgroundTask, WorkflowRun } from '../../core/models';
+import { BackgroundTask, WorkflowRun } from '../../core/models';
 import { SESSION_MACHINE, agentLink } from '../../core/session-links';
 import { ActivityLineComponent } from '../../shared/activity-line.component';
 import {
+  LevelledAgent,
   agentKindIcon,
   agentKindLabel,
   agentStatusTone,
   isTaskAgent,
+  lastAt,
   mergeBackgroundTasks,
-  orderAgentTree,
+  split,
+  splitAgents,
 } from '../../shared/agents';
 import { ChipComponent } from '../../shared/chip.component';
 import { IconComponent, IconName } from '../../shared/icon.component';
@@ -21,11 +24,27 @@ import { formatDuration, formatTokens } from '../../shared/util';
 import { SessionContext } from './session-context';
 import { TaskOutputComponent } from './task-output.component';
 
+/** How many finished ones show until all of them are asked for. */
+const SHORT = 8;
+
+/** A workflow run with its agents, as its card shows it. */
+interface RunView {
+  run: WorkflowRun;
+  /** Its own background task: where it is stopped, and its output. */
+  task?: BackgroundTask;
+  running: LevelledAgent[];
+  finished: LevelledAgent[];
+  /** The phases it is in, and the ones behind it. */
+  current: Set<string>;
+  past: Set<string>;
+}
+
 /**
- * Everything the session has running on the side: its subagents as a tree
- * (nesting by parent), workflow runs with their phases and per-agent state,
- * and background tasks (shells, monitors, commands it runs on another
- * computer) with their output tail. Stop buttons where the session allows
+ * Everything the session does on the side. What runs now comes first —
+ * background tasks (shells, monitors, commands it runs on another computer),
+ * then subagents, then workflow runs with their phases — and what is over
+ * comes below it, the newest first and only the last few until all are asked
+ * for. Agents nest under their parent. Stop buttons where the session allows
  * it (a command on another computer: Cancel, whatever the session is); tap
  * an agent for its transcript.
  */
@@ -43,7 +62,7 @@ import { TaskOutputComponent } from './task-output.component';
     TPipe,
   ],
   template: `
-    @if (!tree().length && !runs().length && !tasks().length) {
+    @if (!running() && !finished()) {
       <div class="card empty-state">
         <strong>{{ 'No agents' | t }}</strong>
         {{
@@ -51,123 +70,216 @@ import { TaskOutputComponent } from './task-output.component';
             | t
         }}
       </div>
-    }
-
-    @for (w of runs(); track w.run.runId) {
-      <section class="card run" [attr.aria-label]="'Workflow {name}' | t: { name: w.run.name }">
-        <header class="rhead">
-          <mc-icon name="workflow" [size]="18" />
-          <strong class="rname">{{ w.run.name }}</strong>
-          <mc-chip
-            [tone]="
-              w.run.status === 'running' ? 'green' : w.run.status === 'completed' ? 'muted' : 'red'
-            "
-            >{{ w.run.status | t }}</mc-chip
-          >
-        </header>
-        <p class="rstats">
-          <span>{{ '{n} running' | t: { n: w.run.agents.running } }}</span>
-          <span>{{ '{n} done' | t: { n: w.run.agents.done } }}</span>
-          @if (w.run.agents.failed) {
-            <span class="bad">{{ '{n} failed' | t: { n: w.run.agents.failed } }}</span>
+    } @else {
+      <section class="part" data-part="running" [attr.aria-label]="'Running now' | t">
+        <h2>
+          {{ 'Running now' | t }}
+          @if (running()) {
+            <mc-chip tone="green">{{ running() }}</mc-chip>
           }
-          <span>{{ 'of {n}' | t: { n: w.run.agents.total } }}</span>
-          @if (w.run.startedAt && w.run.status === 'running') {
-            <span><mc-time [ms]="w.run.startedAt" mode="elapsed" /></span>
-          } @else if (w.run.durationMs) {
-            <span>{{ duration(w.run.durationMs) }}</span>
-          }
-          @if (w.run.totalTokens) {
-            <span>{{ '{n} tokens' | t: { n: tokens(w.run.totalTokens) } }}</span>
-          }
-        </p>
-        @if (w.run.phases.length) {
-          <ol class="phases">
-            @for (p of w.run.phases; track $index) {
-              <li [class.now]="w.current.has(p.title)" [class.past]="w.past.has(p.title)">
-                <span class="pdot" aria-hidden="true"></span>
-                <span>{{ p.title }}</span>
-                @if (p.detail) {
-                  <span class="muted small">{{ p.detail }}</span>
-                }
-                @if (w.current.has(p.title)) {
-                  <span class="visually-hidden">{{ '(current phase)' | t }}</span>
-                }
-              </li>
+        </h2>
+        @if (tasks().running.length || agents().running.length) {
+          <div class="card list">
+            @for (t of tasks().running; track t.id) {
+              <ng-container *ngTemplateOutlet="taskRow; context: { $implicit: t }" />
             }
-          </ol>
+            @for (a of agents().running; track a.id) {
+              <ng-container *ngTemplateOutlet="agentRow; context: { $implicit: a }" />
+            }
+          </div>
         }
-        <div class="list">
-          @for (a of w.agents; track a.id) {
-            <ng-container *ngTemplateOutlet="agentRow; context: { $implicit: a }" />
-          }
-        </div>
+        @for (w of runs().running; track w.run.runId) {
+          <section class="card" [attr.aria-label]="'Workflow {name}' | t: { name: w.run.name }">
+            <ng-container *ngTemplateOutlet="runHead; context: { $implicit: w }" />
+            <ng-container *ngTemplateOutlet="runBody; context: { $implicit: w }" />
+          </section>
+        }
+        @if (!running()) {
+          <p class="muted small none">{{ 'Nothing is running right now.' | t }}</p>
+        }
       </section>
     }
 
-    @if (tree().length) {
-      <section class="card" [attr.aria-label]="'Subagents' | t">
-        <h2 class="first">{{ 'Agents' | t }}</h2>
-        <div class="list">
-          @for (a of tree(); track a.id) {
-            <ng-container *ngTemplateOutlet="agentRow; context: { $implicit: a }" />
-          }
-        </div>
-      </section>
-    }
-
-    @if (tasks().length) {
-      <section class="card" [attr.aria-label]="'Background tasks' | t">
-        <h2 class="first">{{ 'Background tasks' | t }}</h2>
-        <div class="list">
-          @for (t of tasks(); track t.id) {
-            <div class="task">
-              <mc-icon [name]="taskIcon(t)" [size]="16" />
-              <div class="tbody">
-                <span class="tlabel mono">{{ t.label }}</span>
-                <span class="tmeta">
-                  <mc-chip [tone]="tone(t.status)">{{ t.status | t }}</mc-chip>
-                  @if (t.startedAt) {
-                    <mc-time [ms]="t.startedAt" [until]="t.endedAt" mode="elapsed" />
-                  }
-                </span>
-              </div>
-              @if (t.outputAvailable) {
-                <button class="btn small" type="button" (click)="output.set(t)">
-                  {{ 'Output' | t }}
-                </button>
-              }
-              @if (t.status === 'running' && t.kind === 'machine' && ctx.canAct()) {
-                <!-- A command on another computer: cancelled there, its
-                     whole process tree with it. -->
-                <button
-                  class="btn small danger"
-                  type="button"
-                  [attr.aria-label]="'Cancel {name}' | t: { name: t.label }"
-                  (click)="ctx.stopTask(t.id, t.label)"
-                >
-                  <mc-icon name="stop" [size]="13" /> {{ 'Cancel' | t }}
-                </button>
-              } @else if (t.status === 'running' && ctx.caps()?.stopTask) {
-                <button
-                  class="btn small danger"
-                  type="button"
-                  [attr.aria-label]="'Stop {name}' | t: { name: t.label }"
-                  (click)="ctx.stopTask(t.id, t.label)"
-                >
-                  <mc-icon name="stop" [size]="13" /> {{ 'Stop' | t }}
-                </button>
+    @if (finished()) {
+      <section class="part" data-part="finished" [attr.aria-label]="'Finished' | t">
+        <h2>{{ 'Finished' | t }}</h2>
+        @if (agents().finished.length) {
+          <section class="card" [attr.aria-label]="'Agents' | t">
+            <h3>{{ 'Agents' | t }}</h3>
+            <div class="list">
+              @for (a of short('agents', agents().finished); track a.id) {
+                <ng-container *ngTemplateOutlet="agentRow; context: { $implicit: a }" />
               }
             </div>
-          }
-        </div>
+            <ng-container
+              *ngTemplateOutlet="
+                more;
+                context: { $implicit: 'agents', count: agents().finished.length }
+              "
+            />
+          </section>
+        }
+        @if (tasks().finished.length) {
+          <section class="card" [attr.aria-label]="'Background tasks' | t">
+            <h3>{{ 'Background tasks' | t }}</h3>
+            <div class="list">
+              @for (t of short('tasks', tasks().finished); track t.id) {
+                <ng-container *ngTemplateOutlet="taskRow; context: { $implicit: t }" />
+              }
+            </div>
+            <ng-container
+              *ngTemplateOutlet="
+                more;
+                context: { $implicit: 'tasks', count: tasks().finished.length }
+              "
+            />
+          </section>
+        }
+        @for (w of short('runs', runs().finished); track w.run.runId) {
+          <details
+            class="card"
+            [open]="shown().has(w.run.runId)"
+            (toggle)="show(w.run.runId, $any($event.target).open)"
+          >
+            <summary [attr.aria-label]="'Workflow {name}' | t: { name: w.run.name }">
+              <ng-container *ngTemplateOutlet="runHead; context: { $implicit: w }" />
+            </summary>
+            @if (shown().has(w.run.runId)) {
+              <ng-container *ngTemplateOutlet="runBody; context: { $implicit: w }" />
+            }
+          </details>
+        }
+        <ng-container
+          *ngTemplateOutlet="more; context: { $implicit: 'runs', count: runs().finished.length }"
+        />
       </section>
     }
 
     <mc-task-output [task]="output()" (closed)="output.set(null)" />
 
+    <!-- The rest of a list that shows its first few. -->
+    <ng-template #more let-what let-count="count">
+      @if (count > SHORT && !shown().has(what)) {
+        <button class="btn small more" type="button" (click)="show(what, true)">
+          {{ 'Show all {n}' | t: { n: count } }}
+        </button>
+      }
+    </ng-template>
+
+    <ng-template #runHead let-w>
+      <div class="rhead">
+        <mc-icon name="workflow" [size]="18" />
+        <strong class="rname">{{ w.run.name }}</strong>
+        <mc-chip
+          [tone]="
+            w.run.status === 'running' ? 'green' : w.run.status === 'completed' ? 'muted' : 'red'
+          "
+          >{{ w.run.status | t }}</mc-chip
+        >
+        @if (w.task) {
+          <ng-container *ngTemplateOutlet="taskButtons; context: { $implicit: w.task }" />
+        }
+      </div>
+      <div class="rstats">
+        <span>{{ '{n} running' | t: { n: w.run.agents.running } }}</span>
+        <span>{{ '{n} done' | t: { n: w.run.agents.done } }}</span>
+        @if (w.run.agents.failed) {
+          <span class="bad">{{ '{n} failed' | t: { n: w.run.agents.failed } }}</span>
+        }
+        <span>{{ 'of {n}' | t: { n: w.run.agents.total } }}</span>
+        @if (w.run.startedAt && w.run.status === 'running') {
+          <span><mc-time [ms]="w.run.startedAt" mode="elapsed" /></span>
+        } @else if (w.run.durationMs) {
+          <span>{{ duration(w.run.durationMs) }}</span>
+        }
+        @if (w.run.totalTokens) {
+          <span>{{ '{n} tokens' | t: { n: tokens(w.run.totalTokens) } }}</span>
+        }
+      </div>
+    </ng-template>
+
+    <ng-template #runBody let-w>
+      @if (w.run.phases.length) {
+        <ol class="phases">
+          @for (p of w.run.phases; track $index) {
+            <li [class.now]="w.current.has(p.title)" [class.past]="w.past.has(p.title)">
+              <span class="pdot" aria-hidden="true"></span>
+              <span>{{ p.title }}</span>
+              @if (p.detail) {
+                <span class="muted small">{{ p.detail }}</span>
+              }
+              @if (w.current.has(p.title)) {
+                <span class="visually-hidden">{{ '(current phase)' | t }}</span>
+              }
+            </li>
+          }
+        </ol>
+      }
+      <div class="list">
+        @for (a of w.running; track a.id) {
+          <ng-container *ngTemplateOutlet="agentRow; context: { $implicit: a }" />
+        }
+        @for (a of over(w); track a.id) {
+          <ng-container *ngTemplateOutlet="agentRow; context: { $implicit: a }" />
+        }
+      </div>
+      <ng-container
+        *ngTemplateOutlet="
+          more;
+          context: { $implicit: 'of:' + w.run.runId, count: w.finished.length }
+        "
+      />
+    </ng-template>
+
+    <ng-template #taskRow let-t>
+      <div class="task" [attr.data-task]="t.id">
+        <mc-icon [name]="taskIcon(t)" [size]="16" />
+        <div class="tbody">
+          <span class="tlabel mono" [title]="t.label">{{ t.label }}</span>
+          <span class="tmeta">
+            @if (t.status !== 'running') {
+              <mc-chip [tone]="tone(t.status)">{{ t.status | t }}</mc-chip>
+            }
+            @if (t.startedAt) {
+              <mc-time [ms]="t.startedAt" [until]="t.endedAt" mode="elapsed" />
+            }
+          </span>
+        </div>
+        <ng-container *ngTemplateOutlet="taskButtons; context: { $implicit: t }" />
+      </div>
+    </ng-template>
+
+    <ng-template #taskButtons let-t>
+      @if (t.outputAvailable) {
+        <button class="btn small" type="button" (click)="openOutput($event, t)">
+          {{ 'Output' | t }}
+        </button>
+      }
+      @if (t.status === 'running' && t.kind === 'machine' && ctx.canAct()) {
+        <!-- A command on another computer: cancelled there, its whole
+             process tree with it. -->
+        <button
+          class="btn small danger"
+          type="button"
+          [attr.aria-label]="'Cancel {name}' | t: { name: t.label }"
+          (click)="ctx.stopTask(t.id, t.label)"
+        >
+          <mc-icon name="stop" [size]="13" /> {{ 'Cancel' | t }}
+        </button>
+      } @else if (t.status === 'running' && ctx.caps()?.stopTask) {
+        <button
+          class="btn small danger"
+          type="button"
+          [attr.aria-label]="'Stop {name}' | t: { name: t.label }"
+          (click)="ctx.stopTask(t.id, t.label)"
+        >
+          <mc-icon name="stop" [size]="13" /> {{ 'Stop' | t }}
+        </button>
+      }
+    </ng-template>
+
     <ng-template #agentRow let-a>
-      <div class="agent" [style.--level]="a.level ?? 0">
+      <div class="agent" [attr.data-agent]="a.id" [style.--level]="a.level ?? 0">
         <a class="main" [routerLink]="agentLink(ctx.id(), a.id, machine)">
           <span class="kind" [title]="kindLabel(a) | t" [attr.data-tone]="tone(a.status)"
             ><mc-icon [name]="kindIcon(a)" [size]="16"
@@ -232,8 +344,36 @@ import { TaskOutputComponent } from './task-output.component';
         gap: 0.75rem;
         padding: 0.5rem 0 1rem;
       }
-      h2.first {
-        margin-top: 0;
+      .part {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+      }
+      h2 {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 0.25rem 0 0;
+        font-size: 1rem;
+      }
+      h3 {
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--muted);
+      }
+      .none {
+        margin: 0;
+      }
+      .more {
+        align-self: flex-start;
+        margin-top: 0.5rem;
+      }
+      summary {
+        cursor: pointer;
+        list-style: none;
+      }
+      summary::-webkit-details-marker {
+        display: none;
       }
       .rhead {
         display: flex;
@@ -394,10 +534,20 @@ export class AgentsPanelComponent {
   protected readonly agentLink = agentLink;
   protected readonly output = signal<BackgroundTask | null>(null);
 
-  /** Agents that belong to no workflow run, as a tree. Shells and monitors
-   * are listed once, under "Background tasks" (they have no transcript). */
-  protected readonly tree = computed(() =>
-    orderAgentTree(
+  protected readonly SHORT = SHORT;
+  /** The lists that show all of it, and the finished runs that are open. */
+  protected readonly shown = signal<ReadonlySet<string>>(new Set());
+
+  private readonly runIds = computed(() => new Set(this.ctx.workflows().map((w) => w.runId)));
+  /** Every background task once: shells and monitors are listed here only
+   * (they have no transcript). */
+  private readonly allTasks = computed(() =>
+    mergeBackgroundTasks(this.ctx.tasks(), this.ctx.agents()),
+  );
+
+  /** Agents that belong to no workflow run. */
+  protected readonly agents = computed(() =>
+    splitAgents(
       this.ctx
         .agents()
         .filter(
@@ -405,35 +555,69 @@ export class AgentsPanelComponent {
         ),
     ),
   );
-  private readonly runIds = computed(() => new Set(this.ctx.workflows().map((w) => w.runId)));
-  protected readonly runs = computed(() =>
-    this.ctx.workflows().map((run) => {
-      const agents = orderAgentTree(
-        this.ctx.agents().filter((a) => !isTaskAgent(a) && a.workflowRunId === run.runId),
-      );
-      const current = new Set(
-        agents.filter((a) => a.status === 'running' && a.phase).map((a) => a.phase as string),
-      );
-      const titles = run.phases.map((p) => p.title);
-      const firstNow = titles.findIndex((t) => current.has(t));
-      const past = new Set(
-        run.status === 'completed' ? titles : firstNow > 0 ? titles.slice(0, firstNow) : [],
-      );
-      return { run, agents, current, past } satisfies {
-        run: WorkflowRun;
-        agents: (AgentInfo & { level: number })[];
-        current: Set<string>;
-        past: Set<string>;
-      };
-    }),
+  protected readonly runs = computed(() => {
+    const all = this.ctx.workflows().map((run) => this.viewOf(run));
+    all.sort((a, b) => (b.run.startedAt ?? 0) - (a.run.startedAt ?? 0));
+    return split(all, (w) => w.run.status === 'running');
+  });
+  /** The background tasks that are no workflow's own (its card has those). */
+  protected readonly tasks = computed(() => {
+    const ofRuns = new Set(this.ctx.workflows().map((w) => w.taskId));
+    const own = this.allTasks().filter((t) => !ofRuns.has(t.id));
+    own.sort((a, b) => lastAt(b) - lastAt(a));
+    return split(own, (t) => t.status === 'running');
+  });
+
+  /** How many run, and whether anything is over. */
+  protected readonly running = computed(
+    () => this.tasks().running.length + this.agents().running.length + this.runs().running.length,
   );
-  protected readonly tasks = computed(() =>
-    mergeBackgroundTasks(this.ctx.tasks(), this.ctx.agents()).sort(
-      (a, b) =>
-        Number(b.status === 'running') - Number(a.status === 'running') ||
-        (b.startedAt ?? 0) - (a.startedAt ?? 0),
-    ),
+  protected readonly finished = computed(
+    () =>
+      this.tasks().finished.length > 0 ||
+      this.agents().finished.length > 0 ||
+      this.runs().finished.length > 0,
   );
+
+  private viewOf(run: WorkflowRun): RunView {
+    const { running, finished } = splitAgents(
+      this.ctx.agents().filter((a) => !isTaskAgent(a) && a.workflowRunId === run.runId),
+    );
+    const current = new Set(running.flatMap((a) => (a.phase ? [a.phase] : [])));
+    const titles = run.phases.map((p) => p.title);
+    const firstNow = titles.findIndex((t) => current.has(t));
+    const past = new Set(
+      run.status === 'completed' ? titles : firstNow > 0 ? titles.slice(0, firstNow) : [],
+    );
+    const task = run.taskId ? this.allTasks().find((t) => t.id === run.taskId) : undefined;
+    return { run, task, running, finished, current, past };
+  }
+
+  /** The first few of a list, or all of it once asked for. */
+  protected short<T>(what: string, list: readonly T[]): readonly T[] {
+    return this.shown().has(what) ? list : list.slice(0, SHORT);
+  }
+
+  /** A run's agents that are over: the last few, or all of them. */
+  protected over(w: RunView): readonly LevelledAgent[] {
+    return this.short(`of:${w.run.runId}`, w.finished);
+  }
+
+  protected show(what: string, on: boolean): void {
+    if (this.shown().has(what) === on) return;
+    this.shown.update((s) => {
+      const next = new Set(s);
+      if (on) next.add(what);
+      else next.delete(what);
+      return next;
+    });
+  }
+
+  /** (On a finished run's line, which opens and closes at a click.) */
+  protected openOutput(e: Event, t: BackgroundTask): void {
+    e.preventDefault();
+    this.output.set(t);
+  }
 
   /** A shell, a monitor, or a command on another computer. */
   protected taskIcon(t: BackgroundTask): IconName {

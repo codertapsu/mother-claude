@@ -1,5 +1,11 @@
 import { AgentInfo, BackgroundTask } from '../core/models';
-import { isTaskAgent, mergeBackgroundTasks, orderAgentTree, taskFromAgent } from './agents';
+import {
+  isTaskAgent,
+  mergeBackgroundTasks,
+  orderAgentTree,
+  splitAgents,
+  taskFromAgent,
+} from './agents';
 
 const agent = (id: string, over: Partial<AgentInfo> = {}): AgentInfo => ({
   id,
@@ -73,6 +79,29 @@ describe('shared/agents', () => {
     expect(list.map((a) => [a.id, a.level])).toEqual([
       ['p', 0],
       ['c', 1],
+    ]);
+  });
+
+  it('keeps what runs apart from what is over, the newest first', () => {
+    const { running, finished } = splitAgents([
+      agent('old', { status: 'done', startedAt: 1, endedAt: 2 }),
+      agent('long', { startedAt: 1 }),
+      agent('boss', { status: 'done', startedAt: 3, endedAt: 9 }),
+      agent('helper', { parentId: 'long', startedAt: 5 }),
+      agent('late', { parentId: 'boss', startedAt: 6 }),
+      agent('quick', { status: 'failed', parentId: 'boss', startedAt: 4, endedAt: 5 }),
+    ]);
+    const shown = (list: { id: string; level: number }[]) => list.map((a) => [a.id, a.level]);
+    // `late` goes on although its parent is done: it stands by itself.
+    expect(shown(running)).toEqual([
+      ['late', 0],
+      ['long', 0],
+      ['helper', 1],
+    ]);
+    expect(shown(finished)).toEqual([
+      ['boss', 0],
+      ['quick', 1],
+      ['old', 0],
     ]);
   });
 });

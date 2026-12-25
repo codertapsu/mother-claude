@@ -78,9 +78,17 @@ export function mergeBackgroundTasks(
   return out;
 }
 
-/** Parents before their children (depth-first), roots by start time. The
- * returned `level` is the nesting depth within this list. */
-export function orderAgentTree(agents: readonly AgentInfo[]): (AgentInfo & { level: number })[] {
+/** An agent in a tree: `level` is how deep it is nested in it. */
+export type LevelledAgent = AgentInfo & { level: number };
+
+/** When something was last at work: its end, or its start while it runs. */
+export function lastAt(x: { startedAt?: number; endedAt?: number }): number {
+  return x.endedAt ?? x.startedAt ?? 0;
+}
+
+/** Parents before their children (depth-first), roots by start time — or the
+ * newest first. The returned `level` is the nesting depth within this list. */
+export function orderAgentTree(agents: readonly AgentInfo[], newestFirst = false): LevelledAgent[] {
   const ids = new Set(agents.map((a) => a.id));
   const children = new Map<string, AgentInfo[]>();
   const roots: AgentInfo[] = [];
@@ -94,7 +102,8 @@ export function orderAgentTree(agents: readonly AgentInfo[]): (AgentInfo & { lev
     }
   }
   const byStart = (x: AgentInfo, y: AgentInfo) => (x.startedAt ?? 0) - (y.startedAt ?? 0);
-  const out: (AgentInfo & { level: number })[] = [];
+  const newest = (x: AgentInfo, y: AgentInfo) => lastAt(y) - lastAt(x);
+  const out: LevelledAgent[] = [];
   const seen = new Set<string>();
   const visit = (a: AgentInfo, level: number) => {
     if (seen.has(a.id)) return;
@@ -102,8 +111,26 @@ export function orderAgentTree(agents: readonly AgentInfo[]): (AgentInfo & { lev
     out.push({ ...a, level });
     for (const c of (children.get(a.id) ?? []).sort(byStart)) visit(c, level + 1);
   };
-  [...roots].sort(byStart).forEach((a) => visit(a, 0));
+  [...roots].sort(newestFirst ? newest : byStart).forEach((a) => visit(a, 0));
   return out;
+}
+
+/** What runs, and what is over: each in the order it had. */
+export function split<T>(
+  list: readonly T[],
+  runs: (x: T) => boolean,
+): { running: T[]; finished: T[] } {
+  return { running: list.filter(runs), finished: list.filter((x) => !runs(x)) };
+}
+
+/** The agents that run, and the ones that are over, each a tree with the
+ * newest first: one whose parent is in the other part stands by itself. */
+export function splitAgents(agents: readonly AgentInfo[]): {
+  running: LevelledAgent[];
+  finished: LevelledAgent[];
+} {
+  const { running, finished } = split(agents, (a) => a.status === 'running');
+  return { running: orderAgentTree(running, true), finished: orderAgentTree(finished, true) };
 }
 
 /** Tone for an agent/task status chip. */

@@ -113,6 +113,41 @@ describe('SessionDetailComponent routing', () => {
     ).not.toBeNull();
   });
 
+  it('begins the other tabs at their top, though Chat was at its end', async () => {
+    backend.routes.set('/sessions/s1', () => ({
+      status: 200,
+      body: {
+        id: 's1',
+        name: 'auth',
+        cwd: '/Users/me/dev/api',
+        status: 'idle',
+        activity: { kind: 'idle', label: 'Idle' },
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        agents: { running: 0, total: 0, workflowsRunning: 0, backgroundRunning: 0 },
+        pending: [],
+        control: ownedCaps(),
+      },
+    }));
+    await harness.navigateByUrl('/session/s1');
+    await flush();
+    harness.detectChanges();
+    const area = harness.routeNativeElement?.querySelector('#sd-panel') as HTMLElement;
+    area.style.cssText = 'height: 100px; overflow: auto; display: block';
+    const inner = area.firstElementChild as HTMLElement;
+    inner.style.minHeight = '2000px';
+    area.scrollTop = 900;
+    expect(area.scrollTop).toBe(900);
+    ctx().tab.set('agents');
+    harness.detectChanges();
+    await harness.fixture.whenStable();
+    expect(area.scrollTop).toBe(0);
+    // Reading on in a tab is left alone.
+    area.scrollTop = 300;
+    harness.detectChanges();
+    await harness.fixture.whenStable();
+    expect(area.scrollTop).toBe(300);
+  });
+
   it('says "not found" for a 404', async () => {
     backend.routes.set('/sessions/missing', () => ({
       status: 404,

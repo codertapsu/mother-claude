@@ -1033,7 +1033,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Theo dõi và dừng các lần chạy',
         points: [
-          'Trên trang của phiên, một lần chạy là một tác vụ nền: mở **Tác tử**, rồi **Tác vụ nền**. **Đầu ra** hiện những gì nó đã in ra; **Hủy** để dừng nó.',
+          'Trên trang của phiên, một lần chạy là một tác vụ nền: mở **Tác tử**, nó nằm trên cùng trong lúc chạy. **Đầu ra** hiện những gì nó đã in ra; **Hủy** để dừng nó.',
           '**Máy tính › Hoạt động** liệt kê các lần chạy gần đây theo cả hai chiều trong **Các lần chạy**: máy tính, dự án, lệnh, tình trạng, mã thoát và thời gian. **Đầu ra** hiện phần cuối những gì đã in ra; **Hủy** dừng một lần chạy, từ bất kỳ máy nào trong hai máy.',
           'Mỗi máy giữ các lần chạy của mình một ngày sau khi chúng kết thúc.',
           'Tắt tính năng Máy tính, thu hồi một máy hoặc rút lại quyền **Chạy** của máy đó sẽ dừng ngay những gì máy đó đang chạy ở đây.',
@@ -1162,7 +1162,7 @@ const TOPICS: HelpTopicSource[] = [
           '**Máy tính › Hoạt động** liệt kê các tác vụ theo cả hai chiều trong **Tác vụ**: nơi đến, dự án, tác vụ, tình trạng và nhánh. **Mở phiên của tác vụ** mở nó trên máy đang chạy nó; **Tóm tắt** hiện tin nhắn cuối của nó; **Hủy** dừng một tác vụ vẫn đang làm việc.',
           '**Gỡ bỏ** xóa một tác vụ đã kết thúc, cùng worktree và phiên của nó trên máy kia. Nhánh của nó vẫn được giữ.',
           'Mỗi máy giữ một tác vụ 7 ngày sau lần kết thúc gần nhất, rồi gỡ nó cùng worktree.',
-          'Trên trang của phiên đã giao tác vụ, tác vụ cũng là một tác vụ nền: mở **Tác tử**, rồi **Tác vụ nền**.',
+          'Trên trang của phiên đã giao tác vụ, tác vụ cũng là một tác vụ nền: mở **Tác tử**, nó nằm trên cùng trong lúc chạy.',
           'Tắt tính năng Máy tính, thu hồi một máy hoặc rút lại quyền **Chạy** của máy đó sẽ hủy các tác vụ máy đó vẫn đang làm ở đây.',
         ],
         links: [{ label: 'Mở trang Hoạt động', path: '/computers/activity' }],

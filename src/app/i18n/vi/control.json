@@ -303,7 +303,7 @@
   "{n} failed": "{n} thất bại",
   "of {n}": "trong số {n}",
   "(current phase)": "(giai đoạn hiện tại)",
-  "Subagents": "Tác tử con",
+  "Nothing is running right now.": "Hiện không có gì đang chạy.",
   "Background tasks": "Tác vụ nền",
   "Stop {name}": "Dừng {name}",
   "background": "nền",

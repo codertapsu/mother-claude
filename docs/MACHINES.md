@@ -950,7 +950,7 @@ or add the shared folder it is under.
   folder.
 
 On the session's page, a run is a background task of the session that
-asked (**Agents** › **Background tasks**), labelled with its command and
+asked (**Agents**, on top while it runs), labelled with its command and
 computer: **Output** shows the end of what it printed (read again every few
 seconds while it runs), **Cancel** stops it there.
 
@@ -1148,8 +1148,8 @@ holds, and:
   go, and its records on both computers; **its branch stays**.
 
 A task is kept 7 days after it last ended, with its worktree, then removed
-by itself. On the asking session's page it is a background task (**Agents**
-› **Background tasks**): **Output** shows how it stands, its branch and
+by itself. On the asking session's page it is a background task (**Agents**,
+on top while it runs): **Output** shows how it stands, its branch and
 summary; **Cancel** stops it.
 
 Both computers write each task in the audit log with its id, the computer,
