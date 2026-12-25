@@ -17,6 +17,7 @@ import { ApiError, ApiService, errorMessage } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
+import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineScopes } from '../../core/machine-scope';
@@ -304,7 +305,11 @@ function wordsBrought(): string {
         @if (chatGptSeen()) {
           <mc-chatgpt-options [service]="chatGptService()" [hidden]="!chatGpt()" />
         }
-        <mc-launch-options [hidden]="chatGpt()" />
+        <mc-launch-options
+          [hidden]="chatGpt()"
+          [service]="defaultsService()"
+          [account]="target() ? '' : account()"
+        />
       </section>
 
       <section class="card">
@@ -645,6 +650,11 @@ export class NewSessionComponent {
   protected readonly target = computed(
     () => this.wheres().find((w) => w.id === this.where() && w.ready) ?? null,
   );
+  /** The settings and models of the computer it starts on. */
+  protected readonly defaultsService = computed(() => {
+    const at = this.target();
+    return at ? this.scopes.get(at.id, DefaultsService) : null;
+  });
   /** ChatGPT where the session starts (docs/CHATGPT.md). */
   protected readonly chatGptService = computed(() => {
     const at = this.target();
@@ -921,10 +931,6 @@ export class NewSessionComponent {
     if (!this.placed() || this.starting()) return;
     const chatGpt = this.chatGpt();
     const opts = this.options();
-    if (!chatGpt && opts?.invalid()) {
-      this.error.set(tr('Enter a custom model id, or pick a model from the list.'));
-      return;
-    }
     this.starting.set(true);
     this.error.set('');
     // Another computer: through its scope, under its own account.

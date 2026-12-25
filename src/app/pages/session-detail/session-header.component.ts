@@ -488,7 +488,7 @@ import { SessionContext } from './session-context';
             </p>
             <details class="copts">
               <summary>{{ 'Launch options (model · effort · mode)' | t }}</summary>
-              <mc-launch-options (changed)="overrides = $event" />
+              <mc-launch-options [account]="s.account?.id ?? ''" (changed)="overrides = $event" />
             </details>
             <div class="row">
               <button class="btn primary" type="button" (click)="continueHere()">

@@ -263,6 +263,20 @@ Opus·xhigh → (Fable·high, only with `fableOnEscalation`). Fallbacks
 to itself, and a role session's fallbacks leave out the model it runs on:
 Claude Code refuses to start when a fallback is its main model.
 
+**The models are Claude Code's own list** (`claude/model_list.rs`), never one
+of ours: it names the ones the account can choose in its answer to
+`initialize`, before any message, so asking costs no tokens. Every session
+Mother Claude starts brings the list along; when none did in the last 6
+hours, a form that opens asks the plan-usage helper for it. `GET
+/api/defaults?account=<id>` serves it (`models`, each with its `efforts` and
+whether it is `older`; `modelsRead: false` when Claude Code could not say:
+then only the names every version takes). Wherever a model is chosen the
+page offers a dropdown (`mc-model-select`): each model by its id
+(`claude-opus-5-6`), then the names that always mean the newest of their kind
+(`opus`, with the id each means now), then the older ones. One a policy or a
+template names that is not listed stays, marked *(not offered)*: Claude Code
+takes some it does not list, so nothing is refused for that.
+
 **Escalation state** is learned from recorded outcomes (rebuilt from the log
 at startup):
 

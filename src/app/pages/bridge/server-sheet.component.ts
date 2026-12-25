@@ -24,12 +24,14 @@ import {
   serverNameProblem,
 } from '../../core/api-servers';
 import { ApiError, ApiService } from '../../core/api.service';
+import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { LaunchDefaults } from '../../core/models';
+import { claudeEfforts, modelNow, usualModel } from '../../core/model-options';
 import { IconComponent } from '../../shared/icon.component';
+import { ModelSelectComponent } from '../../shared/model-select.component';
 import { SheetComponent } from '../../shared/sheet.component';
-import { EFFORT_LABELS, effortLabel } from '../../shared/util';
+import { effortLabel } from '../../shared/util';
 import { API_PERMISSION_MODES } from './permission-modes';
 
 /**
@@ -43,7 +45,7 @@ import { API_PERMISSION_MODES } from './permission-modes';
 @Component({
   selector: 'mc-api-server-sheet',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, IconComponent, SheetComponent, TPipe],
+  imports: [FormsModule, IconComponent, ModelSelectComponent, SheetComponent, TPipe],
   template: `
     <mc-sheet [open]="open()" [title]="title()" (closed)="closed.emit()">
       @if (open()) {
@@ -145,22 +147,24 @@ import { API_PERMISSION_MODES } from './permission-modes';
                 <div class="trio">
                   <label class="field">
                     <span class="field-label">{{ 'Model' | t }}</span>
-                    <select name="model" [ngModel]="model()" (ngModelChange)="model.set($event)">
-                      <option value="">
-                        {{
-                          launch()?.model
-                            ? ('Default — {value}' | t: { value: launch()!.model })
-                            : ('Default' | t)
-                        }}
-                      </option>
-                      @for (m of launch()?.models ?? []; track m.value) {
-                        <option [value]="m.value">{{ m.label }}</option>
-                      }
-                    </select>
+                    <mc-model-select
+                      name="model"
+                      [value]="model()"
+                      [none]="
+                        usual() ? ('Default — {value}' | t: { value: usual() }) : ('Default' | t)
+                      "
+                      [account]="modelAccount()"
+                      (picked)="pickModel($event)"
+                    />
                   </label>
                   <label class="field">
                     <span class="field-label">{{ 'Effort' | t }}</span>
-                    <select name="effort" [ngModel]="effort()" (ngModelChange)="effort.set($event)">
+                    <select
+                      name="effort"
+                      [disabled]="!efforts().length"
+                      [ngModel]="effort()"
+                      (ngModelChange)="effort.set($event)"
+                    >
                       <option value="">
                         {{
                           launch()?.effort
@@ -341,6 +345,7 @@ import { API_PERMISSION_MODES } from './permission-modes';
 })
 export class ApiServerSheetComponent {
   private api = inject(ApiService);
+  private launchDefaults = inject(DefaultsService);
   protected readonly accounts = inject(AccountsService);
 
   readonly open = input(false);
@@ -351,7 +356,6 @@ export class ApiServerSheetComponent {
   readonly mainPort = input<number | undefined>(undefined);
   /** The main server's defaults now: a new server's, to start with. */
   readonly mainDefaults = input<ServerDefaults>({});
-  readonly launch = input<LaunchDefaults | null>(null);
   readonly closed = output<void>();
   /** The server's status, as the server answered it. */
   readonly saved = output<unknown>();
@@ -404,7 +408,17 @@ export class ApiServerSheetComponent {
       !serverNameProblem(this.name(), this.servers(), this.server()?.id) &&
       !this.portProblem(),
   );
-  protected readonly efforts = computed(() => this.launch()?.efforts ?? Object.keys(EFFORT_LABELS));
+  /** Whose models: the account chosen, else the one the API runs as. */
+  protected readonly modelAccount = computed(
+    () => this.account() || (this.accounts.view()?.defaults.bridge ?? ''),
+  );
+  /** Its Claude settings, and the models Claude Code lists for it. */
+  protected readonly launch = computed(() => this.launchDefaults.of(this.modelAccount())());
+  /** The model that runs when none is chosen here. */
+  protected readonly usual = computed(() => modelNow(this.launch(), usualModel(this.launch())));
+  protected readonly efforts = computed(() =>
+    claudeEfforts(this.launch(), this.model() || usualModel(this.launch())),
+  );
   protected readonly bridgeDefaultName = computed(() => {
     const id = this.accounts.view()?.defaults.bridge;
     return this.accounts.byId(id)?.name ?? tr('Default');
@@ -417,6 +431,10 @@ export class ApiServerSheetComponent {
     // Every opening starts over, from the server (or the main one's defaults).
     effect(() => {
       if (this.open()) untracked(() => this.reset());
+    });
+    effect(() => {
+      const account = this.modelAccount();
+      if (this.open()) untracked(() => void this.launchDefaults.load(account));
     });
   }
 
@@ -443,6 +461,12 @@ export class ApiServerSheetComponent {
     this.error.set('');
     this.removeError.set('');
     this.confirmRemove.set(false);
+  }
+
+  /** Another model may not take the effort chosen. */
+  protected pickModel(model: string): void {
+    this.model.set(model);
+    if (!this.efforts().includes(this.effort())) this.effort.set('');
   }
 
   protected effortName(e: string): string {

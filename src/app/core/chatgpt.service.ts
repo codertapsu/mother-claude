@@ -7,6 +7,8 @@ import { RealtimeService } from './realtime.service';
 /** While the account is being read, it is asked again this soon, this often. */
 const LOOK_AGAIN_MS = 1500;
 const LOOKS = 20;
+/** Its models are good this long: a form that opens later asks again. */
+const MODELS_FRESH_MS = 5 * 60_000;
 
 /**
  * ChatGPT on the computer this dashboard shows (`GET /api/chatgpt`): loaded
@@ -30,10 +32,13 @@ export class ChatGptService {
 
   /** What a conversation can run with (`ensureModels`); none until read. */
   readonly models = signal<ChatGptModel[]>([]);
+  /** They are being read for the first time. */
+  readonly asking = signal(false);
 
   private started = false;
   private loading: Promise<void> | null = null;
-  private asking: Promise<void> | null = null;
+  private askedAt = 0;
+  private askingFor: Promise<void> | null = null;
   private again = false;
   /** Looked again while the account was still being read. */
   private looks = 0;
@@ -61,15 +66,24 @@ export class ChatGptService {
     void this.load();
   }
 
-  /** Read the models once; a failure is asked again the next time. */
+  /** Read the models unless they are fresh; a failure is asked again the
+   * next time, and what is known stays offered meanwhile. */
   ensureModels(): Promise<void> {
-    if (this.models().length) return Promise.resolve();
-    this.asking ??= this.api
+    const known = this.models().length > 0;
+    if (known && Date.now() - this.askedAt < MODELS_FRESH_MS) return Promise.resolve();
+    this.asking.set(!known);
+    this.askingFor ??= this.api
       .getChatGptModels()
-      .then((models) => this.models.set(models))
+      .then((models) => {
+        this.askedAt = Date.now();
+        this.models.set(models);
+      })
       .catch(() => undefined)
-      .finally(() => (this.asking = null));
-    return this.asking;
+      .finally(() => {
+        this.askingFor = null;
+        this.asking.set(false);
+      });
+    return known ? Promise.resolve() : this.askingFor;
   }
 
   /** Desktop: *Use ChatGPT in Mother Claude*. */

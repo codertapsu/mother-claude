@@ -198,7 +198,7 @@ conversations alone; Claude's plan is not theirs.
 | Route | Who | Does |
 |---|---|---|
 | `POST /api/sessions {assistant: "chatgpt", cwd, prompt?, images?, model?, effort?, access?}` | as for Claude's | start one, in a folder the same rules allow |
-| `GET /api/chatgpt/models` | anyone signed in | the models of this plan, with their efforts |
+| `GET /api/chatgpt/models` | anyone signed in | the models of this plan, with their efforts: what every form that chooses one offers, by id |
 | `POST /api/sessions/{id}/access {access}` | anyone signed in (`full`: the dangerous right) | what it may do |
 | `POST /api/sessions/{id}/continue {fork: true}` | as for Claude's | go on in a copy |
 | `POST /api/sessions/{id}/rm` | anyone signed in | out of the list here; ChatGPT keeps it |

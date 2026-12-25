@@ -585,7 +585,11 @@ export class TemplateSheetComponent {
       this.ed.load(t, {
         readOnly: false,
         isNew: false,
-        running: { roles: new Set(t.roles.map((r) => r.id)), spread: team.spread },
+        running: {
+          roles: new Set(t.roles.map((r) => r.id)),
+          spread: team.spread,
+          account: team.account,
+        },
         accounts,
       });
       const role = this.role();
@@ -784,6 +788,7 @@ export class TemplateSheetComponent {
       running: {
         roles: new Set((this.baseline?.roles ?? []).map((r) => r.id)),
         spread: this.ed.running()?.spread,
+        account: this.ed.running()?.account,
       },
       accounts: v.accounts ?? {},
     });

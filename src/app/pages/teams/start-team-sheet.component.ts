@@ -19,11 +19,18 @@ import { effortsFor } from '../../core/chatgpt';
 import { ChatGptPlace, ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
 import { needsOf, openChoices } from '../../core/computers';
+import { DefaultsService } from '../../core/defaults.service';
 import { FolderPickerService } from '../../core/folder-picker.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineScopes } from '../../core/machine-scope';
 import { PeerMachine } from '../../core/machines';
+import {
+  chatGptModelProblem,
+  claudeEfforts,
+  claudeModelProblem,
+  modelNow,
+} from '../../core/model-options';
 import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import { storageGet, storageSet } from '../../core/platform';
@@ -33,7 +40,6 @@ import {
   FolderBinding,
   FolderSlot,
   PROJECT_NAME_MAX,
-  ROLE_EFFORTS,
   ROLE_MODES,
   RoleDef,
   RoleOverride,
@@ -65,6 +71,7 @@ import {
 } from '../../core/team-checks';
 import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
+import { ModelSelectComponent } from '../../shared/model-select.component';
 import { SheetComponent } from '../../shared/sheet.component';
 import { ChecksAskComponent } from './checks-ask.component';
 import { SessionChoiceComponent } from './session-choice.component';
@@ -109,6 +116,7 @@ function spreadBefore(): Record<string, boolean> {
   imports: [
     ChecksAskComponent,
     FormsModule,
+    ModelSelectComponent,
     SessionChoiceComponent,
     SheetComponent,
     StartLinkComponent,
@@ -581,19 +589,20 @@ function spreadBefore(): Record<string, boolean> {
                       </select>
                     </label>
                   }
-                  <label class="field">
+                  <label class="field model">
                     <span class="field-hint">{{ 'Model' | t }}</span>
-                    <input
+                    <mc-model-select
                       [name]="'model-' + r.id"
-                      [attr.name]="'model-' + r.id"
-                      [placeholder]="
-                        chatGpts(r)
-                          ? offered(r).model || ('ChatGPT’s own' | t)
-                          : offered(r).model || ('default' | t)
-                      "
-                      [ngModel]="overrides()[r.id]?.model ?? ''"
-                      (ngModelChange)="set(r.id, 'model', $event)"
+                      [assistant]="chatGpts(r) ? 'chatgpt' : 'claude'"
+                      [value]="overrides()[r.id]?.model ?? ''"
+                      [none]="templateModel(r)"
+                      [account]="accountOf(r)"
+                      [chatGpt]="chatGptOf(r)"
+                      (picked)="setModel(r, $event)"
                     />
+                    @if (modelProblem(r); as why) {
+                      <span class="error-text small">{{ why }}</span>
+                    }
                   </label>
                   <label class="field">
                     <span class="field-hint">{{ 'Effort' | t }}</span>
@@ -905,8 +914,12 @@ function spreadBefore(): Record<string, boolean> {
       }
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(9rem, calc(50% - 0.25rem)), 1fr));
         gap: 0.5rem;
+      }
+      /* A model's id is read to its end: the version is there. */
+      .grid .model {
+        grid-column: span 2;
       }
       .check {
         display: inline-flex;
@@ -967,7 +980,7 @@ export class StartTeamSheetComponent {
   protected readonly accounts = inject(AccountsService);
   protected readonly picker = inject(FolderPickerService);
   protected readonly places = inject(ChatGptPlacesService);
-  private readonly own = inject(ChatGptService);
+  private readonly launchDefaults = inject(DefaultsService);
   private readonly resources = inject(ResourcesService);
   protected readonly samePath = samePath;
   protected readonly nameMax = PROJECT_NAME_MAX;
@@ -1506,14 +1519,52 @@ export class StartTeamSheetComponent {
       : tr('They use the ChatGPT plan of {computer}.', { computer: p.name });
   }
 
+  /** The Claude account a role runs under: its own, else the team's, else
+   * the project's. */
+  protected accountOf(r: RoleDef): string {
+    const own = this.overrides()[r.id]?.account || this.account();
+    return own || this.accounts.accountFor(this.project().trim()).id;
+  }
+
+  /** The ChatGPT that would run it, where it works. */
+  protected chatGptOf(r: RoleDef): ChatGptService {
+    return this.places.at(this.places.forRole(this.computerOf(r)));
+  }
+
+  /** The model the template names for a role, as the "no change" choice. */
+  protected templateModel(r: RoleDef): string {
+    const model = this.offered(r).model;
+    const list = this.launchDefaults.of(this.accountOf(r))();
+    if (model) return tr('{model} (template)', { model: modelNow(list, model) });
+    return byChatGpt(r) ? tr('ChatGPT’s own') : tr('default');
+  }
+
+  /** Why its model may not run: a template from a file may name any. */
+  protected modelProblem(r: RoleDef): string {
+    const model = r.model ?? '';
+    return byChatGpt(r)
+      ? chatGptModelProblem(this.chatGptOf(r).models(), model)
+      : claudeModelProblem(this.launchDefaults.of(this.accountOf(r))(), model);
+  }
+
+  /** The efforts its model takes: all of them while the task decides. */
   protected effortsOf(r: RoleDef): readonly string[] {
-    return byChatGpt(r) ? effortsFor(this.own.models(), r.model) : ROLE_EFFORTS;
+    return byChatGpt(r)
+      ? effortsFor(this.chatGptOf(r).models(), r.model)
+      : claudeEfforts(this.launchDefaults.of(this.accountOf(r))(), r.model ?? '');
+  }
+
+  /** Another model may not take the effort chosen. */
+  protected setModel(r: RoleDef, model: string): void {
+    this.set(r.id, 'model', model);
+    const now = this.effective().find((x) => x.id === r.id);
+    const effort = this.overrides()[r.id]?.effort;
+    if (now && effort && !this.effortsOf(now).includes(effort)) this.set(r.id, 'effort', '');
   }
 
   /** Claude or ChatGPT runs `role`: what was chosen for the one before goes. */
   protected setRunner(role: string, to: RoleRunner): void {
     const template = this.template()?.roles.find((r) => r.id === role);
-    if (to === 'chatgpt' && this.own.ready()) void this.own.ensureModels();
     this.overrides.update((o) => {
       const { machine, autostart } = o[role] ?? {};
       const next: RoleOverride = {};

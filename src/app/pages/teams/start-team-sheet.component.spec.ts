@@ -10,7 +10,7 @@ import {
   serveAccounts,
   useFakeServer,
 } from '../../core/mock/fake-server.testing';
-import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
+import { MOCK_ACCOUNT_WORK, MOCK_MODELS, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { MachinesService } from '../../core/machines.service';
 import { TeamView, TemplateEntry } from '../../core/teams';
@@ -96,6 +96,10 @@ describe('StartTeamSheetComponent', () => {
       body: { id: 'tm_aaaaaaaaaaaa' } as TeamView,
     }));
     backend.routes.set('/capacity', () => ({ status: 200, body: { settings: { spreadTeams } } }));
+    backend.routes.set('/defaults', () => ({
+      status: 200,
+      body: { models: MOCK_MODELS, modelsRead: true },
+    }));
     spreadTeams = false;
     localStorage.removeItem('mc.teams.spread');
   });
@@ -896,6 +900,8 @@ describe('StartTeamSheetComponent', () => {
     };
     const says = () => text(el().querySelector('[data-role="chatgpt-says"]'));
     const field = (name: string) => el().querySelector(`[name="${name}"]`) as HTMLInputElement;
+    /** What a select says while nothing is chosen in it. */
+    const first = (name: string) => text((field(name) as unknown as HTMLSelectElement).options[0]);
 
     it('can run any role but the lead, wherever it is', async () => {
       asDesktop();
@@ -905,11 +911,11 @@ describe('StartTeamSheetComponent', () => {
       expect(field('runner-lead')).toBeNull();
       expect(field('runner-writer').value).toBe('claude');
       expect(says()).toBe('');
-      await type('input[name="model-writer"]', 'opus');
+      await choose('model-writer', 'Newest Opus');
       await choose('runner-writer', 'ChatGPT');
       // What was Claude's goes; what is not ChatGPT's is not asked.
       expect(field('model-writer').value).toBe('');
-      expect(field('model-writer').placeholder).toBe('ChatGPT’s own');
+      expect(first('model-writer')).toBe('ChatGPT’s own');
       expect(field('mode-writer')).toBeNull();
       expect(says()).toContain('ChatGPT runs Writer. What it reads there goes to OpenAI');
       expect(says()).toContain('They use the ChatGPT plan of DESKTOP-PC (Plus).');
@@ -923,7 +929,7 @@ describe('StartTeamSheetComponent', () => {
       // Claude's again, as the template has it.
       await choose('runner-writer', 'Claude');
       expect(says()).toBe('');
-      expect(field('model-writer').placeholder).toBe('sonnet');
+      expect(first('model-writer')).toBe('claude-sonnet-5-6 (template)');
       submit().click();
       await settle();
       const sent = backend.bodyOf('POST /teams') as { overrides?: Record<string, object> };
@@ -966,12 +972,12 @@ describe('StartTeamSheetComponent', () => {
       await choose('project', 'shop');
       expect(field('runner-writer').value).toBe('chatgpt');
       expect(says()).toContain('ChatGPT runs Writer. What it reads there goes to OpenAI');
-      expect(field('model-writer').placeholder).toBe('ChatGPT’s own');
+      expect(first('model-writer')).toBe('ChatGPT’s own');
       expect(await sent()).toEqual({ writer: { assistant: 'chatgpt' } });
       // Claude's instead: as the template sets it.
       await choose('runner-writer', 'Claude');
       expect(says()).toBe('');
-      expect(field('model-writer').placeholder).toBe('sonnet');
+      expect(first('model-writer')).toBe('claude-sonnet-5-6 (template)');
       expect(await sent()).toEqual({ writer: { assistant: 'claude' } });
     });
 
@@ -1047,7 +1053,7 @@ describe('StartTeamSheetComponent', () => {
       await choose('project', 'shop');
       expect(field('runner-writer')).toBeNull();
       expect(says()).toBe('');
-      await type('input[name="model-writer"]', 'opus');
+      await choose('model-writer', 'Newest Opus');
       submit().click();
       await settle();
       expect(backend.bodyOf('POST /teams')).toMatchObject({

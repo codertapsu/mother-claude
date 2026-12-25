@@ -831,6 +831,7 @@ const TOPICS: HelpTopicSource[] = [
           },
         ],
         points: [
+          'Các mô hình là những gì Claude Code, hoặc ChatGPT, cung cấp cho tài khoản của bạn: một mô hình mới có trong danh sách ngay khi chúng biết đến nó.',
           'Mức nỗ lực đi từ **Thấp** qua **Trung bình**, **Cao** và **Rất cao** đến **Tối đa**. Ultracode và suy nghĩ có công tắc riêng trong phiên do Mother Claude chạy.',
           'Phiên bắt đầu ở nơi khác không đổi được mô hình hay mức nỗ lực qua plugin. Phiên tmux nhận `/model` và `/effort`, và các lệnh này cũng đổi giá trị mặc định của bạn cho phiên mới.',
         ],
@@ -1143,7 +1144,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         tips: [
           'Ảnh có thể là PNG, JPEG, GIF hoặc WebP: tối đa 10 ảnh, mỗi ảnh 5 MB.',
-          '**Tùy chỉnh…** trong **Mô hình** nhận bất kỳ id mô hình nào.',
+          '**Mô hình** liệt kê những gì Claude Code cung cấp cho tài khoản của bạn, mỗi mô hình theo id của nó (chẳng hạn `claude-opus-5-6`). Trong **Luôn là bản mới nhất**, một lựa chọn như **Opus mới nhất** về sau sẽ là bản Opus kế tiếp.',
           'Nếu máy tính này có ứng dụng ChatGPT, mục **Trợ lý** cho bạn chọn Claude hoặc ChatGPT.',
         ],
         links: [

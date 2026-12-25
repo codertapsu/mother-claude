@@ -542,8 +542,10 @@ export class ApiService {
   }
 
   /** Launch defaults + available models/efforts (from the user's own settings). */
-  getDefaults(): Promise<LaunchDefaults> {
-    return this.req<LaunchDefaults>('/defaults');
+  /** Settings and models of an account (none: the Default's). */
+  getDefaults(account?: string): Promise<LaunchDefaults> {
+    const q = account ? `?account=${encodeURIComponent(account)}` : '';
+    return this.req<LaunchDefaults>(`/defaults${q}`);
   }
 
   /** Every pending item across sessions. */

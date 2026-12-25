@@ -4,6 +4,7 @@ import { provideRouter } from '@angular/router';
 import { CapacityView, PolicyView, RoutingReport } from '../../core/capacity';
 import { FileSaverService, SavedFile } from '../../core/file-saver.service';
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
+import { MOCK_MODELS } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { MockCapacity, defaultPolicy } from '../../core/mock/mock-capacity';
 import { CapacityBudgetsComponent } from './capacity-budgets.component';
@@ -420,6 +421,61 @@ describe('RoutingPolicyComponent', () => {
     await fixture.componentInstance.save();
     const sent = backend.bodyOf('PUT /routing/policy') as { classes: Record<string, unknown> };
     expect(sent.classes['plan']).toEqual({ model: 'sonnet', effort: 'high' });
+  });
+
+  it('takes its models from what Claude Code lists, also the ones to fall back to', async () => {
+    asDesktop();
+    const policy = { ...defaultPolicy(), fallbacks: { opus: 'sonnet' } };
+    backend.routes.set('/routing/policy', (method, body) =>
+      method === 'PUT'
+        ? { status: 200, body: { ...policyView(true), policy: body } }
+        : { status: 200, body: { ...policyView(true), policy } },
+    );
+    backend.routes.set('/defaults', () => ({
+      status: 200,
+      body: { models: MOCK_MODELS, modelsRead: true },
+    }));
+    const fixture = TestBed.createComponent(RoutingPolicyComponent);
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await flush();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    (fixture.componentInstance as unknown as { edit(): void }).edit();
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    /** A select by its name, or by what it is called. */
+    const field = (name: string) =>
+      el.querySelector(
+        `select[name="${name}"], select[aria-label="${name}"]`,
+      ) as HTMLSelectElement | null;
+    const values = (name: string) => [...(field(name)?.options ?? [])].map((o) => o.value);
+    const choose = async (name: string, value: string) => {
+      const s = field(name) as HTMLSelectElement;
+      s.value = value;
+      s.dispatchEvent(new Event('change'));
+      await settle();
+    };
+    // Nothing is typed; a model that has no effort levels takes none.
+    expect(el.querySelector('input:not([type="number"], [type="checkbox"])')).toBeNull();
+    expect(values('model-plan')).toContain('claude-opus-5-6');
+    await choose('model-plan', 'claude-haiku-4-5-20251001');
+    const effort = 'Effort for planning tasks';
+    expect(values(effort)).toEqual(['']);
+    // A family falls back to others, in order, three at most.
+    expect(field('fallback-opus-1')?.value).toBe('sonnet');
+    expect(values('fallback-opus-2').some((v) => v.includes('opus'))).toBe(false);
+    await choose('fallback-opus-2', 'claude-sonnet-5-6');
+    await choose('fallback-opus-3', 'haiku');
+    expect(field('fallback-opus-4')).toBeNull();
+    await choose('fallback-opus-1', '');
+    await fixture.componentInstance.save();
+    expect(backend.bodyOf('PUT /routing/policy')).toMatchObject({
+      classes: { plan: { model: 'claude-haiku-4-5-20251001' } },
+      fallbacks: { opus: 'claude-sonnet-5-6,haiku' },
+    });
   });
 });
 

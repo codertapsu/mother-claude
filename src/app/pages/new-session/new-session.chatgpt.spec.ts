@@ -161,7 +161,7 @@ describe('NewSessionComponent with ChatGPT', () => {
       HTMLSelectElement,
       HTMLSelectElement,
     ];
-    expect(text(model.options[0])).toBe('Default — GPT-6.3-Astra');
+    expect(text(model.options[0])).toBe('Default — gpt-6.3-astra');
     // A device without the dangerous right.
     expect([...access.options].map((o) => o.disabled)).toEqual([false, false, true]);
     effort.value = 'low';

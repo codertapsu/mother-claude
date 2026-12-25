@@ -3,6 +3,7 @@ import { Injectable, computed, effect, inject, signal, untracked } from '@angula
 import { chatGptPlan } from './chatgpt';
 import { ChatGptService } from './chatgpt.service';
 import { computerNoun, tr } from './i18n/i18n';
+import { MachineScopes } from './machine-scope';
 import { grantedByPeer } from './machines';
 import { MachinesService } from './machines.service';
 import { PlanWindow } from './models';
@@ -37,6 +38,7 @@ export class ChatGptPlacesService {
   private readonly own = inject(ChatGptService);
   private readonly resources = inject(ResourcesService);
   private readonly machines = inject(MachinesService);
+  private readonly scopes = inject(MachineScopes);
 
   /** The paired computers that have it, the one with the most of its plan
    * left first. */
@@ -76,6 +78,12 @@ export class ChatGptPlacesService {
     const there = this.elsewhere().filter((p) => p.runsRoles);
     if (machine) return there.find((p) => p.machine === machine) ?? null;
     return pick(this.here(), there);
+  }
+
+  /** The ChatGPT of `place` (none: this computer's), which says what it
+   * offers. */
+  at(place: ChatGptPlace | null): ChatGptService {
+    return place?.machine ? this.scopes.get(place.machine, ChatGptService) : this.own;
   }
 
   /** There is a ChatGPT to use or to finish setting up: turned on here, or

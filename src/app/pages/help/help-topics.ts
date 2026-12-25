@@ -832,6 +832,7 @@ const TOPICS: HelpTopicSource[] = [
           },
         ],
         points: [
+          'The models are the ones Claude Code, or ChatGPT, offers your account: a new one is listed once it knows it.',
           'Effort goes from **Low** through **Medium**, **High** and **Extra high** to **Max**. Ultracode and thinking have their own switches in sessions Mother Claude runs.',
           "Sessions started elsewhere can't switch model or effort through the plugin. tmux sessions take `/model` and `/effort`, which also change your default for new sessions.",
         ],
@@ -1144,7 +1145,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         tips: [
           'Images can be PNG, JPEG, GIF or WebP: up to 10, 5 MB each.',
-          '**Custom…** under **Model** takes any model id.',
+          '**Model** lists what Claude Code offers your account, each model by its id (such as `claude-opus-5-6`). Under **Always the newest**, a choice such as **Newest Opus** goes on to mean the next Opus.',
           'If the ChatGPT app is on this computer, **Assistant** chooses between Claude and ChatGPT.',
         ],
         links: [
@@ -3755,7 +3756,7 @@ const TOPICS: HelpTopicSource[] = [
           'Under **How careful**, choose **Its usual care**, or **A first version soon** for something you want to try first (below).',
           "Under **Each goal's plan**, choose **Ask me** to approve each goal's plan before its tasks start, or **Go ahead** to let the lead start them. The template decides which is chosen first; the built-in ones ask you.",
           "Under **Each goal's final review**, choose **Ask me** to give each goal's final verdict yourself once its tasks are done, before the lead finishes it, or **Go ahead** to leave it to the team. The built-in ones ask you.",
-          "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
+          "Under **Roles**, change a role's **Model** (picked from what Claude Code or ChatGPT offers you), **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
           'If the template comes with **Routines**, tick the ones the team should file on its board at their times; none is ticked at first.',
           'Press **Start the team**.',
         ],
@@ -4546,6 +4547,7 @@ const TOPICS: HelpTopicSource[] = [
           'Press **Save the policy**.',
         ],
         points: [
+          'Each model is picked from the ones Claude Code lists. **Always the newest** follows new releases; a model chosen by its id stays that one.',
           '**Reset to defaults** puts the policy back.',
           'A phone shows the policy; it is edited in the desktop app.',
         ],

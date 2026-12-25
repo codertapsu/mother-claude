@@ -60,6 +60,8 @@ export interface RunningTeam {
   roles: ReadonlySet<string>;
   /** Its workers go where there is room. */
   spread?: boolean;
+  /** The Claude account it runs under. */
+  account?: string;
 }
 
 /**

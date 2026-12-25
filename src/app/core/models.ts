@@ -2152,18 +2152,36 @@ export type ClientFrame =
 
 // ─────────────────────────────────── Launch defaults (`GET /api/defaults`)
 
+/** A model a session may run on, as Claude Code lists it for the account.
+ * (An older server says less: the names it knows, and nothing of them.) */
 export interface ModelOption {
+  /** What is sent: a full id, or a name that always means the newest of its
+   * kind (`opus`). */
   value: string;
+  /** Its name ("Opus 5.6", "Opus"). */
   label: string;
   description?: string;
+  /** Such a name: the model it means now. */
+  newest?: string;
+  /** The efforts it takes (empty: it has no levels). */
+  efforts?: string[];
+  /** An older generation. */
+  older?: boolean;
 }
 
 /** What the spawn/continue forms offer and pre-select (read by the server
- * from the user's own Claude settings). */
+ * from the account's own Claude settings, and from Claude Code). */
 export interface LaunchDefaults {
+  /** Whose. */
+  account?: string;
+  /** The settings' own choices. */
   model?: string;
   effort?: string;
   models: ModelOption[];
+  /** Claude Code named the models itself; `false`: it could not be asked. */
+  modelsRead?: boolean;
+  /** The model Claude Code runs when nobody names one. */
+  usual?: string | null;
   efforts?: string[];
   /** The user's `alwaysThinkingEnabled` setting (`false` turns thinking off
    * by default); null or absent when it isn't set. */

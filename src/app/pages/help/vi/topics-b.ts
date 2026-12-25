@@ -841,7 +841,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Ở **Mức cẩn thận**, chọn **Cẩn thận như thường lệ**, hoặc **Sớm có bản đầu tiên** cho thứ bạn muốn dùng thử trước (bên dưới).',
           'Ở **Kế hoạch của mỗi mục tiêu**, chọn **Hỏi tôi** để tự duyệt kế hoạch của từng mục tiêu trước khi các tác vụ của nó bắt đầu, hoặc **Cứ tiến hành** để trưởng nhóm tự cho chúng bắt đầu. Mẫu quyết định lựa chọn ban đầu; các mẫu có sẵn đều hỏi bạn.',
           'Ở **Lần xem xét cuối của mỗi mục tiêu**, chọn **Hỏi tôi** để tự đưa ra kết luận cuối cho từng mục tiêu khi các tác vụ của nó đã xong, trước khi trưởng nhóm hoàn tất nó, hoặc **Cứ tiến hành** để nhóm tự quyết. Các mẫu có sẵn đều hỏi bạn.',
-          'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
+          'Ở **Vai trò**, đổi **Mô hình** (chọn trong những gì Claude Code hoặc ChatGPT cung cấp cho bạn), **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
           'Nếu mẫu có sẵn **Tác vụ định kỳ**, hãy đánh dấu những cái nhóm sẽ tạo trên bảng vào đúng giờ của chúng; ban đầu không cái nào được đánh dấu.',
           'Nhấn **Bắt đầu nhóm**.',
         ],
@@ -1631,6 +1631,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Lưu chính sách**.',
         ],
         points: [
+          'Mỗi mô hình được chọn trong những mô hình Claude Code liệt kê. **Luôn là bản mới nhất** đi theo các bản phát hành mới; một mô hình chọn theo id thì giữ nguyên là mô hình đó.',
           '**Đặt lại mặc định** đưa chính sách về như ban đầu.',
           'Điện thoại chỉ xem được chính sách; việc sửa làm trong ứng dụng máy tính.',
         ],

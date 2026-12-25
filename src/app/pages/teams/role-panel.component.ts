@@ -1,26 +1,19 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  effect,
-  inject,
-  linkedSignal,
-  untracked,
-} from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } from '@angular/core';
 
 import { AccountsService } from '../../core/accounts.service';
-import { MODELS, taskClassLabel, validModel } from '../../core/capacity';
+import { taskClassLabel, validModel } from '../../core/capacity';
 import { effortsFor } from '../../core/chatgpt';
-import { ChatGptService } from '../../core/chatgpt.service';
+import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { needsOf, openChoices } from '../../core/computers';
+import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { chatGptModelProblem, claudeEfforts, claudeModelProblem } from '../../core/model-options';
 import { ResourcesService } from '../../core/resources.service';
 import {
   DANGEROUS_MODES,
   HANDOFF_NOTE_MAX,
   HOME_FOLDER,
-  ROLE_EFFORTS,
   ROLE_ID_MAX,
   ROLE_MODES,
   RoleDef,
@@ -31,6 +24,7 @@ import {
   machineWords,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
+import { ModelSelectComponent } from '../../shared/model-select.component';
 import { PERMISSION_MODES, effortLabel, modeLabel } from '../../shared/util';
 import { TemplateEditor } from './template-editor';
 import {
@@ -58,7 +52,6 @@ const same = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((x, i) => x === b[i]);
 const value = (e: Event) => (e.target as HTMLInputElement).value;
 const checked = (e: Event) => (e.target as HTMLInputElement).checked;
-let nextId = 0;
 
 /**
  * The selected role in the template sheet's panel: everything a role has —
@@ -73,7 +66,7 @@ let nextId = 0;
 @Component({
   selector: 'mc-role-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, TPipe],
+  imports: [IconComponent, ModelSelectComponent, TPipe],
   template: `
     @if (role(); as r) {
       <div class="head">
@@ -263,45 +256,38 @@ let nextId = 0;
             <span class="field-hint">{{ runnerHint() }}</span>
           </label>
         }
-        <div class="two">
-          <label class="field">
-            <span class="lbl">{{ 'Model' | t }}</span>
-            <input
-              name="role-model"
-              spellcheck="false"
-              autocapitalize="off"
-              [attr.list]="listId"
-              [placeholder]="chatgpt() ? ('ChatGPT’s own' | t) : ('default' | t)"
-              [value]="str(r.model)"
-              [readOnly]="!ed.editable()"
-              (input)="update({ model: value($event).trim() || undefined })"
-            />
-          </label>
-          <label class="field">
-            <span class="lbl">{{ 'Effort' | t }}</span>
-            <select
-              name="role-effort"
-              [disabled]="!ed.editable()"
-              (change)="update({ effort: value($event) || undefined })"
-            >
-              <option value="" [selected]="!str(r.effort)">{{ 'default' | t }}</option>
-              @for (e of efforts(); track e) {
-                <option [value]="e" [selected]="r.effort === e">{{ effortName(e) }}</option>
-              }
-              @if (str(r.effort) && !known(efforts(), r.effort)) {
-                <option [value]="r.effort" selected>{{ r.effort }}</option>
-              }
-            </select>
-          </label>
-        </div>
-        <datalist [id]="listId">
-          @for (m of models(); track m) {
-            <option [value]="m"></option>
-          }
-        </datalist>
+        <label class="field">
+          <span class="lbl">{{ 'Model' | t }}</span>
+          <mc-model-select
+            name="role-model"
+            [assistant]="chatgpt() ? 'chatgpt' : 'claude'"
+            [value]="str(r.model)"
+            [none]="chatgpt() ? ('ChatGPT’s own' | t) : ('default' | t)"
+            [account]="modelAccount()"
+            [chatGpt]="codex()"
+            [disabled]="!ed.editable()"
+            (picked)="pickModel($event)"
+          />
+        </label>
         @if (modelProblem()) {
           <span class="problem">{{ modelProblem() }}</span>
         }
+        <label class="field">
+          <span class="lbl">{{ 'Effort' | t }}</span>
+          <select
+            name="role-effort"
+            [disabled]="!ed.editable()"
+            (change)="update({ effort: value($event) || undefined })"
+          >
+            <option value="" [selected]="!str(r.effort)">{{ 'default' | t }}</option>
+            @for (e of efforts(); track e) {
+              <option [value]="e" [selected]="r.effort === e">{{ effortName(e) }}</option>
+            }
+            @if (str(r.effort) && !known(efforts(), r.effort)) {
+              <option [value]="r.effort" selected>{{ r.effort }}</option>
+            }
+          </select>
+        </label>
         @if (!chatgpt()) {
           <label class="field">
             <span class="lbl">{{ 'Permission mode' | t }}</span>
@@ -613,11 +599,6 @@ let nextId = 0;
       .more > summary {
         cursor: pointer;
       }
-      .two {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 0.5rem;
-      }
       .check,
       .chip {
         display: inline-flex;
@@ -666,10 +647,10 @@ let nextId = 0;
 export class RolePanelComponent {
   protected readonly ed = inject(TemplateEditor);
   protected readonly accounts = inject(AccountsService);
-  private readonly own = inject(ChatGptService);
+  private readonly places = inject(ChatGptPlacesService);
+  private readonly launchDefaults = inject(DefaultsService);
   private readonly resources = inject(ResourcesService);
 
-  protected readonly listId = `mc-role-models-${nextId++}`;
   protected readonly idMax = ROLE_ID_MAX;
   protected readonly noteMax = HANDOFF_NOTE_MAX;
   protected readonly modes: readonly string[] = ROLE_MODES;
@@ -710,14 +691,20 @@ export class RolePanelComponent {
         );
     }
   });
-  protected readonly efforts = computed<readonly string[]>(() =>
-    this.chatgpt()
-      ? effortsFor(this.own.models(), str(this.role()?.model) || undefined)
-      : ROLE_EFFORTS,
+  /** The ChatGPT that would run it: this computer's, else a paired one's. */
+  protected readonly codex = computed(() => this.places.at(this.places.forRole()));
+  /** Whose Claude models: the role's account, else its running team's, else
+   * the Default's. */
+  protected readonly modelAccount = computed(
+    () => this.account() || (this.ed.running()?.account ?? ''),
   );
-  protected readonly models = computed<readonly string[]>(() =>
-    this.chatgpt() ? this.own.models().map((m) => m.id) : MODELS,
-  );
+  /** The efforts its model takes: all of them while the task decides. */
+  protected readonly efforts = computed<readonly string[]>(() => {
+    const model = str(this.role()?.model);
+    return this.chatgpt()
+      ? effortsFor(this.codex().models(), model || undefined)
+      : claudeEfforts(this.launchDefaults.of(this.modelAccount())(), model);
+  });
   protected readonly title = computed(() => titleOf(this.ed.template(), this.id()));
   protected readonly removable = computed(() => canRemove(this.ed.template(), this.id()));
   /** A running team's role keeps its id. */
@@ -777,9 +764,12 @@ export class RolePanelComponent {
     if (m) return tr(m.hint);
     return this.mode() === 'dontAsk' ? tr('Never ask (dangerous)') : '';
   });
+  /** A template from before, or from a file, may name one nobody offers. */
   protected readonly modelProblem = computed(() => {
     const m = str(this.role()?.model);
-    return m && !validModel(m) ? tr('{model} is not a model.', { model: m }) : '';
+    if (this.chatgpt()) return chatGptModelProblem(this.codex().models(), m);
+    if (m && !validModel(m)) return tr('{model} is not a model.', { model: m });
+    return claudeModelProblem(this.launchDefaults.of(this.modelAccount())(), m);
   });
   /** The template's folders, and the one this role works in ('' for the
    * home folder). */
@@ -810,12 +800,14 @@ export class RolePanelComponent {
 
   constructor() {
     this.resources.follow();
-    // This computer's ChatGPT, when it has one, names its models.
-    effect(() => {
-      if (!this.chatgpt()) return;
-      untracked(() => this.own.ensureLoaded());
-      if (this.own.view()?.enabled) untracked(() => void this.own.ensureModels());
-    });
+    this.places.follow();
+  }
+
+  /** Another model may not take the effort chosen. */
+  protected pickModel(model: string): void {
+    this.update({ model: model || undefined });
+    const effort = str(this.role()?.effort);
+    if (effort && !this.efforts().includes(effort)) this.update({ effort: undefined });
   }
 
   protected setMachine(to: string): void {

@@ -33,20 +33,17 @@ import {
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { plural } from '../../core/data-jobs';
+import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import {
-  BridgeStatus,
-  BridgeThread,
-  LaunchDefaults,
-  RemoteInfo,
-  SessionSummary,
-} from '../../core/models';
+import { claudeEfforts, modelNow, usualModel } from '../../core/model-options';
+import { BridgeStatus, BridgeThread, RemoteInfo, SessionSummary } from '../../core/models';
 import { signInLine } from '../../shared/accounts';
 import { CopyButtonComponent } from '../../shared/copy-button.component';
 import { IconComponent } from '../../shared/icon.component';
+import { ModelSelectComponent } from '../../shared/model-select.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
-import { EFFORT_LABELS, effortLabel, relativeTime, sessionName } from '../../shared/util';
+import { effortLabel, relativeTime, sessionName } from '../../shared/util';
 import { API_PERMISSION_MODES } from './permission-modes';
 import { GROUP_CHOICES, REACH_CHOICES, Reach, newKey } from '../../core/claude-api';
 import { ApiClientsComponent } from './api-clients.component';
@@ -96,6 +93,7 @@ interface ClaudeLine {
     ConversationFilesComponent,
     CopyButtonComponent,
     IconComponent,
+    ModelSelectComponent,
     PageHeadComponent,
     TPipe,
   ],
@@ -306,23 +304,22 @@ interface ClaudeLine {
           <div class="row">
             <label>
               <span class="lbl">{{ 'Model' | t }}</span>
-              <select [ngModel]="model()" (ngModelChange)="model.set($event)">
-                <option value="">
-                  {{
-                    launch()?.model
-                      ? ('Default — {value}' | t: { value: launch()!.model })
-                      : ('Default' | t)
-                  }}
-                </option>
-                @for (m of launch()?.models ?? []; track m.value) {
-                  <option [value]="m.value" [title]="m.description || ''">{{ m.label }}</option>
-                }
-              </select>
+              <mc-model-select
+                name="model"
+                [value]="model()"
+                [none]="usual() ? ('Default — {value}' | t: { value: usual() }) : ('Default' | t)"
+                [account]="modelAccount()"
+                (picked)="pickModel($event)"
+              />
             </label>
 
             <label>
               <span class="lbl">{{ 'Effort' | t }}</span>
-              <select [ngModel]="effort()" (ngModelChange)="effort.set($event)">
+              <select
+                [disabled]="!efforts().length"
+                [ngModel]="effort()"
+                (ngModelChange)="effort.set($event)"
+              >
                 <option value="">
                   {{
                     launch()?.effort
@@ -832,7 +829,6 @@ interface ClaudeLine {
       [servers]="servers()"
       [mainPort]="status()?.port"
       [mainDefaults]="status()?.defaults ?? {}"
-      [launch]="launch()"
       (closed)="closeSheet()"
       (saved)="onSaved($event)"
       (removed)="onRemoved($event)"
@@ -993,13 +989,8 @@ interface ClaudeLine {
         opacity: 0.6;
       }
       input,
-      select {
-        font: inherit;
-        padding: 7px 9px;
-        border-radius: 7px;
-        border: 1px solid rgba(127, 127, 127, 0.35);
-        background: transparent;
-        color: inherit;
+      select,
+      mc-model-select {
         min-width: 0;
       }
       .actions {
@@ -1039,6 +1030,7 @@ interface ClaudeLine {
 })
 export class BridgeComponent {
   private api = inject(ApiService);
+  private launchDefaults = inject(DefaultsService);
   /** Only the desktop app may open the port to tunnels (the server enforces it). */
   readonly isDesktop = inject(AuthService).isDesktop;
   readonly accounts = inject(AccountsService);
@@ -1049,7 +1041,14 @@ export class BridgeComponent {
   /** `GET /api/bridge`: the main server's status, with `servers` while
    * another exists. */
   readonly status = signal<BridgeStatus | null>(null);
-  readonly launch = signal<LaunchDefaults | null>(null);
+  /** Whose models: the account chosen, else the one the API runs as. */
+  readonly modelAccount = computed(
+    () => this.account() || (this.accounts.view()?.defaults.bridge ?? ''),
+  );
+  /** Its Claude settings, and the models Claude Code lists for it. */
+  readonly launch = computed(() => this.launchDefaults.of(this.modelAccount())());
+  /** The model that runs when none is chosen here. */
+  readonly usual = computed(() => modelNow(this.launch(), usualModel(this.launch())));
   readonly sessions = signal<SessionSummary[]>([]);
   readonly error = signal('');
   /** What was just done, said where the eye is: at the top for a server
@@ -1135,7 +1134,9 @@ export class BridgeComponent {
   private seededFor = '';
   private readonly panelTop = viewChild<ElementRef<HTMLElement>>('panelTop');
 
-  readonly efforts = computed(() => this.launch()?.efforts ?? Object.keys(EFFORT_LABELS));
+  readonly efforts = computed(() =>
+    claudeEfforts(this.launch(), this.model() || usualModel(this.launch())),
+  );
   /** The desktop's computer in words ("Mac", "PC", "computer"). */
   readonly computer = computed(() => computerNoun());
   readonly bridgeDefaultName = computed(() => {
@@ -1195,6 +1196,10 @@ export class BridgeComponent {
     void this.load();
     // The picker needs the accounts: with only the Default nothing sent them.
     void this.accounts.ensureLoaded();
+    effect(() => {
+      const account = this.modelAccount();
+      untracked(() => void this.launchDefaults.load(account));
+    });
     // The desktop knows its LAN address (a phone on the LAN uses its own
     // origin): asked once servers besides the main one exist.
     let remoteAsked = false;
@@ -1212,15 +1217,13 @@ export class BridgeComponent {
 
   private async load(): Promise<void> {
     try {
-      const [status, launch, sessions] = await Promise.all([
+      const [status, sessions] = await Promise.all([
         this.api.getBridge(),
-        this.api.getDefaults().catch(() => null),
         this.api
           .listSessions({ scope: 'all', limit: 60 })
           .then((page) => page.sessions ?? [])
           .catch(() => [] as SessionSummary[]),
       ]);
-      this.launch.set(launch);
       this.sessions.set(sessions);
       this.apply(status, true);
       this.error.set('');
@@ -1363,7 +1366,7 @@ export class BridgeComponent {
   claudeSnippet(s: BridgeStatus): string {
     const url = s.url ?? '';
     const key = s.keyHint ? `  -H 'x-api-key: <your key>' \\\n` : '';
-    const model = s.defaults?.model || this.launch()?.model || 'sonnet';
+    const model = s.defaults?.model || usualModel(this.launch()) || 'sonnet';
     const body = JSON.stringify({
       model,
       max_tokens: 1024,
@@ -1660,6 +1663,12 @@ export class BridgeComponent {
       `  -H 'Content-Type: application/json' \\\n` +
       `  -d '{"message":"What changed in this repo today?"}'`
     );
+  }
+
+  /** Another model may not take the effort chosen. */
+  pickModel(model: string): void {
+    this.model.set(model);
+    if (!this.efforts().includes(this.effort())) this.effort.set('');
   }
 
   effortLabel(value: string): string {

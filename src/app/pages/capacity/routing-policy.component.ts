@@ -4,7 +4,6 @@ import { FormsModule } from '@angular/forms';
 import { ApiError, ApiService, errorMessage } from '../../core/api.service';
 import {
   ClassView,
-  EFFORTS,
   MODELS,
   ModelChoice,
   PolicyView,
@@ -17,15 +16,21 @@ import {
   taskClassLabel,
   tier,
 } from '../../core/capacity';
+import { DefaultsService } from '../../core/defaults.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { claudeEfforts } from '../../core/model-options';
 import { IconComponent } from '../../shared/icon.component';
+import { ModelSelectComponent } from '../../shared/model-select.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+
+/** Claude Code tries this many models after the one that is overloaded. */
+const MAX_FALLBACKS = 3;
 
 /** The routing policy: read by everyone, edited and reset on the desktop. */
 @Component({
   selector: 'mc-routing-policy',
-  imports: [FormsModule, IconComponent, TimeAgoComponent, TPipe],
+  imports: [FormsModule, IconComponent, ModelSelectComponent, TimeAgoComponent, TPipe],
   template: `
     <p class="lede">
       {{
@@ -44,17 +49,13 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
             @for (c of d.classes; track c.class) {
               <div class="class-row">
                 <span class="name">{{ classLabel(c.label) }}</span>
-                <select
+                <mc-model-select
                   [name]="'model-' + c.class"
-                  [attr.aria-label]="'Model for {class} tasks' | t: { class: classLabel(c.label) }"
-                  [ngModel]="classChoice(p, c.class)?.model ?? ''"
-                  (ngModelChange)="setClass(c.class, 'model', $event)"
-                >
-                  <option value="">{{ "The role's default" | t }}</option>
-                  @for (m of modelOptions(classChoice(p, c.class)?.model); track m) {
-                    <option [value]="m">{{ m }}</option>
-                  }
-                </select>
+                  [label]="'Model for {class} tasks' | t: { class: classLabel(c.label) }"
+                  [none]="roleDefault()"
+                  [value]="classChoice(p, c.class)?.model ?? ''"
+                  (picked)="setClass(c.class, 'model', $event)"
+                />
                 <select
                   [name]="'effort-' + c.class"
                   [attr.aria-label]="'Effort for {class} tasks' | t: { class: classLabel(c.label) }"
@@ -63,7 +64,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
                   (ngModelChange)="setClass(c.class, 'effort', $event)"
                 >
                   <option value="">{{ "Model's default" | t }}</option>
-                  @for (e of efforts; track e) {
+                  @for (e of effortsOf(classChoice(p, c.class)); track e) {
                     <option [value]="e">{{ effortId(e) }}</option>
                   }
                 </select>
@@ -84,16 +85,12 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
           @for (r of p.ladder; track $index; let i = $index) {
             <div class="row rung">
               <span class="faint small">{{ i + 1 }}</span>
-              <select
+              <mc-model-select
                 [name]="'rung-model-' + i"
-                [attr.aria-label]="'Rung {n} model' | t: { n: i + 1 }"
-                [ngModel]="r.model"
-                (ngModelChange)="setRung(i, 'model', $event)"
-              >
-                @for (m of modelOptions(r.model); track m) {
-                  <option [value]="m">{{ m }}</option>
-                }
-              </select>
+                [label]="'Rung {n} model' | t: { n: i + 1 }"
+                [value]="r.model"
+                (picked)="setRung(i, 'model', $event)"
+              />
               <select
                 [name]="'rung-effort-' + i"
                 [attr.aria-label]="'Rung {n} effort' | t: { n: i + 1 }"
@@ -101,7 +98,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
                 (ngModelChange)="setRung(i, 'effort', $event)"
               >
                 <option value="">{{ "Model's default" | t }}</option>
-                @for (e of efforts; track e) {
+                @for (e of effortsOf(r); track e) {
                   <option [value]="e">{{ effortId(e) }}</option>
                 }
               </select>
@@ -169,20 +166,14 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
           </div>
 
           <h2>{{ 'Budget gate' | t }}</h2>
-          <div class="row">
+          <div class="row gate">
             <span class="small">{{ 'Opus work runs on' | t }}</span>
-            <select
+            <mc-model-select
               name="gateModel"
-              [attr.aria-label]="'Budget gate model' | t"
-              [ngModel]="p.gateChoice.model"
-              (ngModelChange)="
-                patch({ gateChoice: { model: $event, effort: p.gateChoice.effort } })
-              "
-            >
-              @for (m of modelOptions(p.gateChoice.model); track m) {
-                <option [value]="m">{{ m }}</option>
-              }
-            </select>
+              [label]="'Budget gate model' | t"
+              [value]="p.gateChoice.model"
+              (picked)="patch({ gateChoice: withModel(p.gateChoice, $event) })"
+            />
             <select
               name="gateEffort"
               [attr.aria-label]="'Budget gate effort' | t"
@@ -190,7 +181,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               (ngModelChange)="patch({ gateChoice: choiceOf(p.gateChoice.model, $event) })"
             >
               <option value="">{{ "Model's default" | t }}</option>
-              @for (e of efforts; track e) {
+              @for (e of effortsOf(p.gateChoice); track e) {
                 <option [value]="e">{{ effortId(e) }}</option>
               }
             </select>
@@ -202,20 +193,26 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
           <h2>{{ 'Fallback models' | t }}</h2>
           <p class="muted small">
             {{
-              '--fallback-model for each family when its model is overloaded (up to three, comma-separated).'
+              'What runs instead when a model is overloaded or not available: up to three for each family, tried in order.'
                 | t
             }}
           </p>
           @for (f of families; track f) {
-            <label class="field">
+            <div class="field">
               <span class="field-label">{{ f }}</span>
-              <input
-                [name]="'fallback-' + f"
-                [placeholder]="'None' | t"
-                [ngModel]="p.fallbacks[f] ?? ''"
-                (ngModelChange)="setFallback(f, $event)"
-              />
-            </label>
+              <div class="fallbacks">
+                @for (m of fallbackSlots(p, f); track $index; let i = $index) {
+                  <mc-model-select
+                    [name]="'fallback-' + f + '-' + (i + 1)"
+                    [label]="'Fallback {n} for {model}' | t: { n: i + 1, model: f }"
+                    [none]="'None' | t"
+                    [value]="m"
+                    [without]="f"
+                    (picked)="setFallback(f, i, $event)"
+                  />
+                }
+              </div>
+            </div>
           }
 
           @if (saveError()) {
@@ -390,7 +387,24 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
         flex-wrap: nowrap;
       }
       .rung select {
+        flex: 1 1 0;
+        width: auto;
         min-width: 0;
+      }
+      .rung mc-model-select {
+        flex: 2 1 0;
+      }
+      .gate mc-model-select {
+        flex: 1 1 11rem;
+      }
+      .gate select {
+        flex: 1 1 8rem;
+        width: auto;
+      }
+      .fallbacks {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+        gap: 0.5rem;
       }
       .pair {
         display: grid;
@@ -438,6 +452,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
 })
 export class RoutingPolicyComponent {
   private api = inject(ApiService);
+  private launchDefaults = inject(DefaultsService);
   readonly routes = input<RouteNote[]>([]);
 
   protected readonly data = signal<PolicyView | null>(null);
@@ -452,8 +467,8 @@ export class RoutingPolicyComponent {
   });
   protected readonly invalid = computed(() => Object.keys(this.problems()).length > 0);
 
-  protected readonly efforts = EFFORTS;
   protected readonly families = MODELS;
+  protected readonly roleDefault = () => tr("The role's default");
   protected readonly choice = choiceLabel;
   protected readonly classLabel = taskClassLabel;
   protected readonly effortId = effortIdLabel;
@@ -474,11 +489,20 @@ export class RoutingPolicyComponent {
     }
   }
 
-  /** The aliases, plus a full id already in use (kept, not replaced). */
-  protected modelOptions(current: string | undefined): string[] {
-    return current && !(MODELS as readonly string[]).includes(current)
-      ? [...MODELS, current]
-      : [...MODELS];
+  /** The efforts a choice's model takes, with the one it has now. */
+  protected effortsOf(c: ModelChoice | undefined): readonly string[] {
+    const takes = claudeEfforts(this.launchDefaults.defaults(), c?.model ?? '');
+    return c?.effort && !takes.includes(c.effort) ? [...takes, c.effort] : takes;
+  }
+
+  private fallbacksOf(p: RoutingPolicy, family: string): string[] {
+    return (p.fallbacks[family] ?? '').split(',').filter(Boolean);
+  }
+
+  /** A family's fallbacks in their order, and an empty place for one more. */
+  protected fallbackSlots(p: RoutingPolicy, family: string): string[] {
+    const list = this.fallbacksOf(p, family);
+    return list.length < MAX_FALLBACKS ? [...list, ''] : list;
   }
 
   /** A class's entry (absent: the role's default). */
@@ -501,6 +525,13 @@ export class RoutingPolicyComponent {
 
   protected choiceOf(model: string, effort: string): ModelChoice {
     return effort ? { model, effort } : { model };
+  }
+
+  /** Another model for a choice: with its effort, where the model takes it. */
+  protected withModel(c: ModelChoice | undefined, model: string): ModelChoice {
+    const effort = c?.effort ?? '';
+    const takes = claudeEfforts(this.launchDefaults.defaults(), model);
+    return this.choiceOf(model, takes.includes(effort) ? effort : '');
   }
 
   protected fallbackText(p: RoutingPolicy): string {
@@ -552,7 +583,7 @@ export class RoutingPolicyComponent {
       const classes = { ...p.classes };
       if (field === 'model') {
         if (!value) delete classes[cls];
-        else classes[cls] = this.choiceOf(value, classes[cls]?.effort ?? '');
+        else classes[cls] = this.withModel(classes[cls], value);
       } else if (classes[cls]) {
         classes[cls] = this.choiceOf(classes[cls].model, value);
       }
@@ -564,11 +595,7 @@ export class RoutingPolicyComponent {
     this.draft.update((p) => {
       if (!p) return p;
       const ladder = p.ladder.map((r, j) =>
-        j !== i
-          ? r
-          : field === 'model'
-            ? this.choiceOf(value, r.effort ?? '')
-            : this.choiceOf(r.model, value),
+        j !== i ? r : field === 'model' ? this.withModel(r, value) : this.choiceOf(r.model, value),
       );
       return { ...p, ladder };
     });
@@ -584,12 +611,15 @@ export class RoutingPolicyComponent {
     this.draft.update((p) => (p ? { ...p, ladder: p.ladder.filter((_, j) => j !== i) } : p));
   }
 
-  protected setFallback(family: string, value: string): void {
+  /** A family's `i`-th fallback; none closes the gap. */
+  protected setFallback(family: string, i: number, model: string): void {
     this.draft.update((p) => {
       if (!p) return p;
+      const list = this.fallbacksOf(p, family);
+      list[i] = model;
       const fallbacks = { ...p.fallbacks };
-      const v = value.replace(/\s+/g, '');
-      if (v) fallbacks[family] = v;
+      const kept = [...new Set(list.filter(Boolean))].join(',');
+      if (kept) fallbacks[family] = kept;
       else delete fallbacks[family];
       return { ...p, fallbacks };
     });

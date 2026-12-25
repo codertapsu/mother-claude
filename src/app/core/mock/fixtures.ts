@@ -12,6 +12,7 @@ import {
   ForeignControlStatus,
   GitOverview,
   LaunchDefaults,
+  ModelOption,
   PendingItem,
   PendingPair,
   PendingPreview,
@@ -52,6 +53,49 @@ export interface Fixtures {
   /** Every other account's plan usage, by account id. */
   accountUsage: Record<string, PlanUsage>;
 }
+
+// ─────────────────────────────────────────────────────────────── Models
+
+const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/** What Claude Code lists for the demo's accounts (`GET /defaults`). */
+export const MOCK_MODELS: ModelOption[] = [
+  { value: 'opus', label: 'Opus', newest: 'claude-opus-5-6', efforts: LEVELS },
+  { value: 'fable', label: 'Fable', newest: 'claude-fable-5-2', efforts: LEVELS },
+  { value: 'sonnet', label: 'Sonnet', newest: 'claude-sonnet-5-6', efforts: LEVELS },
+  { value: 'haiku', label: 'Haiku', newest: 'claude-haiku-5-5', efforts: LEVELS },
+  {
+    value: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    description: 'For complex work',
+    efforts: LEVELS,
+  },
+  {
+    value: 'claude-fable-5-2',
+    label: 'Fable 5.2',
+    description: 'For your toughest challenges',
+    efforts: LEVELS,
+  },
+  {
+    value: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    description: 'For everyday work',
+    efforts: LEVELS,
+  },
+  {
+    value: 'claude-haiku-5-5',
+    label: 'Haiku 5.5',
+    description: 'For quick answers',
+    efforts: LEVELS,
+  },
+  {
+    value: 'claude-opus-4-6',
+    label: 'Opus 4.6',
+    older: true,
+    efforts: ['low', 'medium', 'high', 'max'],
+  },
+  { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', older: true, efforts: [] },
+];
 
 // ───────────────────────────────────────────────────────────── Accounts
 
@@ -1731,11 +1775,9 @@ export function buildFixtures(now: number): Fixtures {
     defaults: {
       model: 'opus',
       effort: 'high',
-      models: [
-        { value: 'opus', label: 'Opus 5.5', description: 'Most capable' },
-        { value: 'sonnet', label: 'Sonnet 5', description: 'Fast and capable' },
-        { value: 'haiku', label: 'Haiku 4.5', description: 'Fastest' },
-      ],
+      models: MOCK_MODELS,
+      modelsRead: true,
+      usual: 'claude-opus-5-6',
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
       alwaysThinkingEnabled: null,
     },

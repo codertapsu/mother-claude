@@ -28,6 +28,12 @@ module.exports = defineConfig([
   {
     files: ['**/*.html'],
     extends: [angular.configs.templateRecommended, angular.configs.templateAccessibility],
-    rules: {},
+    rules: {
+      // It is a select: the label around it names the one inside.
+      '@angular-eslint/template/label-has-associated-control': [
+        'error',
+        { controlComponents: ['mc-model-select'] },
+      ],
+    },
   },
 ]);

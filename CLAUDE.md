@@ -666,6 +666,7 @@ undocumented research-preview internals.
 | Wakeups and cron jobs | main-chain `ScheduleWakeup` results (`scheduledFor`, `stopped`), `CronCreate`/`CronDelete`/`CronList` results (`id`, `humanSchedule`, `recurring`, `nextFireAt`, `jobs`), `system`/`scheduled_task_fire` records and a fire prompt's `wakeupSource` | what will wake a session between turns (`claude/index/agg.rs` scheduler notes, `Aggregates::schedule`) |
 | Accounts | `<app data dir>/accounts.json` (ours, 0600), secrets in the Keychain (`dev.motherclaude.desktop`), `<app data dir>/account-sessions.json` (0600, token accounts' sessions only) | the Default, directory and token accounts, defaults per project, copy consent, backup settings and the storages besides the backup folder, which token account a session ran under (`claude/accounts.rs`, `claude/secrets.rs`, `claude/backup/storage.rs`) |
 | Plan usage | owned streams' `rate_limit_event` (`unifiedWindows`: 0–1 fraction, epoch seconds); `get_usage {skip_behaviors:true}` through an owned session or a short-lived helper `claude -p` in `<app data dir>/usage-helper`; fallback `~/.claude.json` `cachedUsageUtilization` (≤ 1 h, same account, the account id compared in-process only) | 5-hour and weekly windows, reset times, extra usage (`claude/usage.rs`, `/api/usage*`, `planUsage` frame) |
+| Models an account can choose | `initialize`'s `models` (`value`, `resolvedModel`, `displayName`, `supportedEffortLevels`, `overflow` for older ones; verified on CLI 2.1.358): every owned session's start brings them, else the plan-usage helper is asked (`initialize` only) when a form needs them and the last list is over 6 h old or somebody else's | the model dropdowns, `/v1/models` (`claude/model_list.rs`, `GET /api/defaults?account=`, `mc-model-select`): never a list of ours, never a text field. ChatGPT's are Codex's `model/list` (`chatgpt/models.rs`) |
 | Folder pairs | a backup set's encrypted index (`folderPairs`, `machines`), cached in `<app data dir>/backup-pairs.json` (0600) | the folder a session another machine started maps to here: where pull and restore place it, and the cwd the session list shows and continues it in (`claude/backup/pairs.rs`, `claude/paths.rs` `view_cwd`, docs/BACKUP.md "Folder pairs") |
 
 Key facts: `<encoded-cwd>` = absolute path with every non-alphanumeric char → `-`
@@ -1137,7 +1138,9 @@ their proxy, `view`), each changed on the computer that keeps it.
   delete (the desktop's standing choice, above). One exception runs without a user action:
   the plan-usage helper (`claude/usage.rs`), a short-lived `claude -p` that gets
   `initialize` and `get_usage` and never a message. It runs while a dashboard is
-  connected (or for a Refresh) when no owned session can answer, and while it
+  connected (or for a Refresh) when no owned session can answer, and, asked
+  `initialize` alone, when a form or an API server's `/v1/models` needs an
+  account's models that nobody named lately (`claude::model_list`); while it
   runs Claude Code writes its pidfile under `~/.claude/sessions` (removed on
   exit) and refreshes its own caches in `~/.claude.json`. Our code still writes
   nothing there. On a headless server one more: at the time its operator

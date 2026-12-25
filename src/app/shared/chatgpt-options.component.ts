@@ -15,6 +15,7 @@ import { CHATGPT_ACCESS, chatGptEfforts, defaultChatGptModel } from '../core/cha
 import { ChatGptService } from '../core/chatgpt.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { ChatGptAccess } from '../core/models';
+import { ModelSelectComponent } from './model-select.component';
 import { effortLabel } from './util';
 
 /** What a new ChatGPT conversation runs with; what is not chosen is
@@ -35,23 +36,21 @@ export interface ChatGptOverrides {
 @Component({
   selector: 'mc-chatgpt-options',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, TPipe],
+  imports: [FormsModule, ModelSelectComponent, TPipe],
   template: `
     <div class="opts">
       <label class="field">
         <span class="field-label">{{ 'Model' | t }}</span>
-        <select [ngModel]="model()" (ngModelChange)="pickModel($event)">
-          <option value="">
-            {{
-              usual()
-                ? ('Default — {value}' | t: { value: usual()?.name })
-                : ('Default||setting' | t)
-            }}
-          </option>
-          @for (m of models(); track m.id) {
-            <option [value]="m.id" [title]="m.description">{{ m.name }}</option>
-          }
-        </select>
+        <mc-model-select
+          name="chatgpt-model"
+          assistant="chatgpt"
+          [value]="model()"
+          [none]="
+            usual() ? ('Default — {value}' | t: { value: usual()?.id }) : ('Default||setting' | t)
+          "
+          [chatGpt]="service()"
+          (picked)="pickModel($event)"
+        />
       </label>
       <label class="field">
         <span class="field-label">{{ 'Effort' | t }}</span>
@@ -133,12 +132,6 @@ export class ChatGptOptionsComponent {
         this.model.set('');
         this.effort.set('');
       });
-    });
-    // They are there once ChatGPT is turned on and signed in.
-    effect(() => {
-      const service = this.service();
-      service.ready();
-      untracked(() => void service.ensureModels());
     });
   }
 

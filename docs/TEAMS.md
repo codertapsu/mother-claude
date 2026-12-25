@@ -422,7 +422,10 @@ sessions of yours it may ask (*Sessions a team may ask*) and per-role
 overrides (who runs it: *Who runs a role*; model, effort, permission mode,
 autostart, with a computer paired the **computer** a role runs on — the
 template's, this one, a paired computer, or any of an OS — and, under
-*Advanced*, the **account** it runs under: *An account per role*).
+*Advanced*, the **account** it runs under: *An account per role*). A model is
+picked, never typed: from what Claude Code lists for the role's account, or
+ChatGPT on the computer it would run on
+([ROUTING.md](ROUTING.md)).
 
 * **The project** is one of the known projects (a folder with sessions or
   one an account trusts), on every device. On the desktop it may be any

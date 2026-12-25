@@ -16,10 +16,11 @@ import { RouterLink } from '@angular/router';
 import { CHATGPT_ACCESS, chatGptEfforts } from '../../core/chatgpt';
 import { ChatGptService } from '../../core/chatgpt.service';
 import { plural } from '../../core/data-jobs';
-import { DefaultsService, FALLBACK_EFFORTS } from '../../core/defaults.service';
+import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineContext } from '../../core/machine-context';
+import { chatGptModels, claudeEfforts, claudeModels } from '../../core/model-options';
 import { MovesService } from '../../core/moves.service';
 import { NoticeService } from '../../core/notice.service';
 import { NowService } from '../../core/now.service';
@@ -143,8 +144,12 @@ interface Why {
                 <option value="" disabled [selected]="true">
                   {{ s.model?.label || ('Choose…' | t) }}
                 </option>
-                @for (m of models(); track m.value) {
-                  <option [value]="m.value">{{ m.label }}</option>
+                @for (g of models(); track g.label) {
+                  <optgroup [label]="g.label || ('Models' | t)">
+                    @for (m of g.models; track m.value) {
+                      <option [value]="m.value" [title]="m.title">{{ m.label }}</option>
+                    }
+                  </optgroup>
                 }
               </select>
             </label>
@@ -638,17 +643,20 @@ export class SessionChipsComponent {
     const s = this.ctx.session();
     return s ? tr('Fast mode: {how}', { how: fastText(s) }) : '';
   });
-  protected readonly models = computed<{ value: string; label: string }[]>(() =>
+  /** The Claude account it runs under. */
+  private readonly account = computed(() => this.ctx.session()?.account?.id ?? '');
+  /** What its account can choose, as Claude Code or ChatGPT lists it. */
+  protected readonly models = computed(() =>
     this.ctx.chatGpt()
-      ? this.chatGpt.models().map((m) => ({ value: m.id, label: m.name }))
-      : (this.defaults.defaults()?.models ?? []),
+      ? chatGptModels(this.chatGpt.models())
+      : claudeModels(this.defaults.of(this.account())()),
   );
   protected readonly efforts = computed(() => {
     if (this.ctx.chatGpt()) {
       return chatGptEfforts(this.chatGpt.models(), this.ctx.session()?.model?.id);
     }
-    const list = this.defaults.defaults()?.efforts;
-    return list?.length ? list : FALLBACK_EFFORTS;
+    const list = this.defaults.of(this.account())();
+    return claudeEfforts(list, this.ctx.session()?.model?.id ?? '');
   });
   /** Its settings change here: while it runs — a ChatGPT conversation's
    * always, for its next turn. */
@@ -670,7 +678,10 @@ export class SessionChipsComponent {
   });
 
   constructor() {
-    void this.defaults.load();
+    effect(() => {
+      const account = this.account();
+      untracked(() => void this.defaults.load(account));
+    });
     effect(() => {
       if (this.ctx.chatGpt()) untracked(() => void this.chatGpt.ensureModels());
     });

@@ -8,7 +8,7 @@ import {
   serveAccounts,
   useFakeServer,
 } from '../../core/mock/fake-server.testing';
-import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
+import { MOCK_ACCOUNT_WORK, MOCK_MODELS, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { MERGE_NODE, REVIEW_NODE, TeamTemplate, TeamView, TemplateEntry } from '../../core/teams';
 import { TemplateEditor } from './template-editor';
@@ -50,6 +50,10 @@ describe('TemplateSheetComponent', () => {
     backend = new FakeBackend();
     useFakeServer(backend, [provideRouter([])]);
     backend.routes.set('/machines', () => ({ status: 200, body: { peers: [] } }));
+    backend.routes.set('/defaults', () => ({
+      status: 200,
+      body: { models: MOCK_MODELS, modelsRead: true },
+    }));
     localStorage.removeItem('mc_template_hint');
   });
 
@@ -107,6 +111,11 @@ describe('TemplateSheetComponent', () => {
   const type = async (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
     input.value = value;
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+  };
+  const choose = async (select: HTMLSelectElement, value: string) => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
   };
 
@@ -1089,7 +1098,7 @@ describe('TemplateSheetComponent', () => {
       await settle();
     };
     const sent = () => backend.calls.filter((c) => !c.startsWith('GET') && !c.includes('validate'));
-    const model = () => el().querySelector('input[name="role-model"]') as HTMLInputElement;
+    const model = () => el().querySelector('select[name="role-model"]') as HTMLSelectElement;
 
     beforeEach(() => {
       const t: Partial<TemplateEntry> = structuredClone(entry());
@@ -1110,7 +1119,7 @@ describe('TemplateSheetComponent', () => {
       expect(id.readOnly).toBe(true);
       expect(text(el())).toContain('A running team’s role keeps its id');
       expect(button('Make lead')).toBeUndefined();
-      await type(model(), 'opus');
+      await choose(model(), 'opus');
       // A role added, and one removed: its handoff goes with it.
       ed().addRole({ x: 600, y: 400 });
       await settle();
@@ -1140,6 +1149,22 @@ describe('TemplateSheetComponent', () => {
       expect(backend.bodyOf('PATCH /teams/tm_1/settings')).toEqual({ flow: [] });
       expect(changed.length).toBe(1);
       expect(closed).toBe(1);
+    });
+
+    it('picks a model from the ones offered, and says when a role names another', async () => {
+      serve(() => null);
+      running.roles[1] = { ...running.roles[1], model: 'claude-opus-4-9' };
+      await open('writer');
+      await settle();
+      const problem = () => text(el().querySelector('mc-role-panel .problem'));
+      expect(text(model().selectedOptions[0])).toBe('claude-opus-4-9 (not offered)');
+      expect(problem()).toContain('Claude Code does not list claude-opus-4-9');
+      await choose(model(), 'claude-haiku-4-5-20251001');
+      expect(problem()).toBe('');
+      // It has no effort levels: none is offered.
+      const effort = el().querySelector('select[name="role-effort"]') as HTMLSelectElement;
+      expect([...effort.options].map((o) => o.value)).toEqual(['']);
+      expect(ed().template().roles[1].model).toBe('claude-haiku-4-5-20251001');
     });
 
     it('goes back to earlier settings by the edits any change makes', async () => {
@@ -1247,7 +1272,7 @@ describe('TemplateSheetComponent', () => {
       });
       running.integration = { branch: 'main', gate: 'npm test', review: true };
       await open('writer');
-      await type(model(), 'opus');
+      await choose(model(), 'opus');
       ed().select({ kind: 'merge' });
       await settle();
       const runner = el().querySelector('select[name="gate-runner"]') as HTMLSelectElement;
