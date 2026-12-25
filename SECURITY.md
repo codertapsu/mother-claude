@@ -129,6 +129,9 @@ These are **dangerous**:
   a tmux session, and experimental PTY injection;
 - `rm`, transcript purge, deleting conversations or projects (a dry run too)
   and starting a sign-in flow;
+- reading a new skill in, adding, changing, moving or removing one, and undoing
+  that ([Skills](#skills)): it tells Claude what to do, and may bring commands
+  and programs;
 - carrying a folder's trust (its `.claude.json` entry: `hasTrustDialogAccepted`,
   allowed tools, MCP choices) with a move, copy, restore or pull, and copying
   the `settings` or `mcpServers` customizations to another account (they
@@ -405,12 +408,13 @@ you sign in* is audited too (`app.autostart`).
   token; deleting conversations too, with the dangerous right. Every such action of a device is audited with the device and named to
   the desktop in a notice. Picking an account for a session is allowed to
   anyone who may start one.
-- Our code writes into a Claude config directory in five explicit user
+- Our code writes into a Claude config directory in seven explicit user
   actions only — a new account's empty directory (desktop only), move/copy,
-  restore, pull, deleting conversations — and, with Machines, when a session
-  moved here from another computer lands (as a pull does) — each refusing
-  while a live process uses a shared file it would write, keeping an undo for
-  seven days, writing atomically and leaving an audit line, whoever asked. A
+  restore, pull, deleting conversations, changing a skill for every session
+  ([Skills](#skills)) and, with Machines, when a session moved here from
+  another computer lands (as a pull does) — each refusing while a live process
+  uses a shared file it would write, keeping an undo for seven days, writing
+  atomically and leaving an audit line, whoever asked. A
   folder's trust (`hasTrustDialogAccepted`, its allowed tools and MCP
   choices) is never copied or restored without the explicit opt-in, which is
   a dangerous action.
@@ -456,6 +460,38 @@ you sign in* is audited too (`app.autostart`).
   refuses while one is not there. A conversation moved into a set is removed
   from the account only after the set's copy was checked against it byte for
   byte.
+
+## Skills
+
+A skill ([SKILLS.md](docs/SKILLS.md)) tells Claude what to do. It may bring
+programs, commands that run by themselves as it is used, hooks, and tools Claude
+then uses without asking. Whoever adds one gives all of that to a session, to a
+project or to every session on this computer.
+
+- **Every change needs the dangerous right**: the desktop, a device allowed
+  dangerous actions, or another of your computers with **Control** and
+  **Dangerous** here; never the local-script token. Each one is in the audit log
+  with the skill's name and where it applies, never its text or a path, and can
+  be undone for seven days.
+- **You see it before it is added**, and what you saw is what is written: the
+  whole `SKILL.md`, every file, the commands and hooks it runs, the tools it lets
+  Claude use. Its settings are read the way Claude Code reads them, and a line
+  that can't be read for sure is named. That says what a skill can do, not
+  whether its author means well: read one from the internet before you add it.
+- **Reading a source runs nothing.** It is held in memory for half an hour: no
+  git runs, no link is followed, nothing is unpacked to disk, and its size, its
+  file names and their number are checked first. The only address asked is
+  GitHub's (`codeload.github.com`, HTTPS, redirects within GitHub only), for the
+  public repository you name. A plugin in a skill's place is refused.
+- **Where it is written**: in the skill's own folder, under an account's
+  `skills/` or a project's `.claude/skills/`, never through a link, never a file
+  Claude Code shares. One session's own skills are in Mother Claude's data
+  folder (`skills/sessions/`): that session may read them and run their scripts
+  without its card being marked dangerous, but not change them, nor read another
+  session's.
+- **Between your computers** a session's own skills go along only when whoever
+  moves it holds the dangerous right and the other computer gave this one
+  **Dangerous**, and they are checked there like new ones.
 
 ## Teams of sessions
 
