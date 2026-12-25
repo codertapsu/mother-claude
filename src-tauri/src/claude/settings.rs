@@ -120,6 +120,11 @@ fn parse_model_cache(text: &str) -> Vec<ModelOption> {
             let Some(value) = entry.get("value").and_then(|s| s.as_str()) else {
                 continue;
             };
+            // "Opus 5.6 (disabled): update to 2.1.354+ to use it" is a line of
+            // its own picker, not a model.
+            if super::model_list::is_disabled(entry) {
+                continue;
+            }
             out.push(ModelOption {
                 value: value.to_string(),
                 label: entry
@@ -352,7 +357,8 @@ mod tests {
     #[test]
     fn parses_account_model_cache() {
         let cached = parse_model_cache(
-            r#"{"additionalModelOptionsCache":[{"value":"claude-fable-5[1m]","label":"Fable","description":"1M context"}],"modelAccessCache":[]}"#,
+            r#"{"additionalModelOptionsCache":[{"value":"claude-fable-5[1m]","label":"Fable","description":"1M context"},
+                {"value":"cc-update-required-1","label":"Opus 5.6 (disabled)","description":"Update to 2.1.354+ to use Opus 5.6","disabled":true}],"modelAccessCache":[]}"#,
         );
         assert_eq!(cached.len(), 1);
         assert_eq!(cached[0].value, "claude-fable-5[1m]");
@@ -419,8 +425,10 @@ mod tests {
         assert_eq!(d.models[5].efforts, None, "nobody said");
         assert!(d.models_read);
         assert_eq!(d.usual.as_deref(), Some("claude-opus-5-6"));
-        // Without a list only the names every version takes, never an id.
-        let d = read_launch_defaults(&ClaudeHome::with_base(dir.path().join("none")), None);
+        // Without a list only the names every version takes, never an id. (A
+        // home with its own `.claude.json`: never this computer's.)
+        let none = ClaudeHome::for_account_dir(dir.path().join("none"));
+        let d = read_launch_defaults(&none, None);
         let names: Vec<&str> = d.models.iter().map(|m| m.value.as_str()).collect();
         assert_eq!(names, ["fable", "opus", "sonnet", "haiku"]);
         assert!(!d.models_read && d.usual.is_none());

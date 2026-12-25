@@ -101,7 +101,7 @@ impl Catalog {
             at: now,
             ..Default::default()
         };
-        for m in &raw {
+        for m in raw.iter().filter(|m| !is_disabled(m)) {
             let Some(value) = text(m, "value").filter(|v| is_name(v)) else {
                 continue;
             };
@@ -174,6 +174,12 @@ impl Catalog {
 /// lets through.
 fn is_name(v: &str) -> bool {
     super::owned::validate_model(v).is_ok_and(|same| same == v)
+}
+
+/// A line of Claude Code's own picker that is no model to choose ("Opus 5.6
+/// (disabled)": this version of it is too old).
+pub(super) fn is_disabled(m: &Value) -> bool {
+    m.get("disabled").and_then(Value::as_bool) == Some(true)
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -458,6 +464,21 @@ mod tests {
         assert_eq!(c.models[0].name, "claude-opus-5-6");
         assert_eq!(c.models[1].id, "haiku", "an older Claude Code names no id");
         assert_eq!(c.newest[0].0, "opus");
+    }
+
+    #[test]
+    fn a_model_that_needs_a_newer_claude_code_is_none_to_choose() {
+        let c = Catalog::parse(
+            &json!({ "models": [
+                { "value": "cc-update-required-1", "displayName": "Opus 5.6 (disabled)",
+                  "description": "Update to 2.1.354+ to use Opus 5.6", "disabled": true },
+                { "value": "claude-haiku-5-5" }
+            ] }),
+            1,
+        );
+        let models = c.unwrap().models;
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-haiku-5-5"]);
     }
 
     #[test]
