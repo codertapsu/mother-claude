@@ -1315,14 +1315,16 @@ pub(crate) fn claim_for(
             let went = state.teams.boards.mutate(&team.project, |b| {
                 b.rehold(tid, &from, id, now)?;
                 b.set_model(tid, choice, &decision.reason, now);
-                Ok::<_, super::board::BoardError>(())
+                Ok::<_, super::board::BoardError>(b.get(tid).cloned())
             });
-            if let Err(e) = went {
-                tracing::info!(
+            match went {
+                Ok(Some(t)) => super::delegation::publish_task(state, &team.id, &t),
+                Ok(None) => {}
+                Err(e) => tracing::info!(
                     task = tid,
                     error = %e,
                     "a role's session does not hold its task any more"
-                );
+                ),
             }
             None
         }
