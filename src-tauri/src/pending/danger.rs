@@ -126,7 +126,13 @@ pub fn classify(item: &PendingItem, env: &DangerEnv) -> Option<String> {
             _ => &["file_path", "notebook_path", "path"],
         };
         for key in keys {
-            if let Some(why) = text(key).and_then(|p| reads_app_data(glob_base(p), env)) {
+            // Only a pattern is cut at its first wildcard: in a path a `[`
+            // or a `?` is a letter like any other.
+            let path = text(key).map(|p| match *key {
+                "pattern" => glob_base(p),
+                _ => p,
+            });
+            if let Some(why) = path.and_then(|p| reads_app_data(p, env)) {
                 return Some(format!("{tool} reads {why}."));
             }
         }
@@ -153,7 +159,13 @@ fn glob_base(pattern: &str) -> &str {
 /// [`glob_base`], on Windows (`windows`) a `\` separating components too.
 fn glob_base_on(pattern: &str, windows: bool) -> &str {
     let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
-    match pattern.find(['*', '?', '[', '{']) {
+    // The `?` of a whole Windows path (`\\?\C:\…`) is none either.
+    let prefix = match windows && pattern.starts_with(r"\\?\") {
+        true => 4,
+        false => 0,
+    };
+    let wildcard = pattern[prefix..].find(['*', '?', '[', '{']);
+    match wildcard.map(|i| i + prefix) {
         Some(i) => pattern[..i]
             .rsplit_once(separators)
             .map_or("", |(dir, _)| dir),
@@ -1023,6 +1035,25 @@ mod tests {
         assert!(sensitive_path(&picture, &e).is_some());
         let out = at(&data.join("pictures/../devices.json"));
         assert!(reads_app_data(&out, &e).is_some());
+    }
+
+    #[test]
+    fn a_path_is_judged_whole_whatever_letters_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = crate::claude::paths::canonicalize(dir.path()).unwrap();
+        let e = env(&tmp);
+        let read = |path: &str| classify(&item("Read", json!({ "file_path": path })), &e);
+        // Through folders with a wildcard's letters in their names.
+        let odd = tmp.join("repo/[a]/x?/../..").to_string_lossy().into_owned();
+        let data = "home/Library/Application Support/dev.motherclaude.Mother-Claude";
+        assert!(read(&format!("{odd}/../{data}/devices.json")).is_some());
+        assert_eq!(read(&format!("{odd}/src/main.rs")), None);
+        #[cfg(windows)]
+        {
+            let whole = e.app_dirs[0].join("devices.json");
+            let whole = format!(r"\\?\{}", whole.display());
+            assert!(read(&whole).is_some(), "{whole}");
+        }
     }
 
     #[test]
