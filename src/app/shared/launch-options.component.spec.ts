@@ -17,8 +17,10 @@ describe('LaunchOptionsComponent', () => {
       body: {
         model: 'opus',
         effort: 'high',
-        // Another account has fewer.
-        models: url?.searchParams.get('account') ? MOCK_MODELS.slice(0, 5) : MOCK_MODELS,
+        // Another account has fewer, and its Opus takes less effort.
+        models: url?.searchParams.get('account')
+          ? MOCK_MODELS.slice(0, 5).map((m) => ({ ...m, efforts: ['low', 'medium', 'high'] }))
+          : MOCK_MODELS,
         modelsRead: true,
       },
     }));
@@ -77,5 +79,12 @@ describe('LaunchOptionsComponent', () => {
     fixture.componentRef.setInput('account', '');
     await settle();
     expect(fixture.componentInstance.value()).toEqual({ model: 'claude-opus-5-6' });
+    // An effort chosen for the default model goes too, never sent unseen.
+    await choose('model', '');
+    await choose('effort', 'max');
+    fixture.componentRef.setInput('account', 'acc_1');
+    await settle();
+    expect(field('effort').value).toBe('');
+    expect(fixture.componentInstance.value()).toEqual({});
   });
 });

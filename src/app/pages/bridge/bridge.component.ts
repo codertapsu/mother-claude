@@ -36,7 +36,7 @@ import { plural } from '../../core/data-jobs';
 import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { claudeEfforts, modelNow, usualModel } from '../../core/model-options';
+import { claudeEfforts, modelNow, usualModel, withEffort } from '../../core/model-options';
 import { BridgeStatus, BridgeThread, RemoteInfo, SessionSummary } from '../../core/models';
 import { signInLine } from '../../shared/accounts';
 import { CopyButtonComponent } from '../../shared/copy-button.component';
@@ -316,7 +316,7 @@ interface ClaudeLine {
             <label>
               <span class="lbl">{{ 'Effort' | t }}</span>
               <select
-                [disabled]="!efforts().length"
+                [disabled]="!offeredEfforts().length"
                 [ngModel]="effort()"
                 (ngModelChange)="effort.set($event)"
               >
@@ -327,7 +327,7 @@ interface ClaudeLine {
                       : ('Default' | t)
                   }}
                 </option>
-                @for (e of efforts(); track e) {
+                @for (e of offeredEfforts(); track e) {
                   <option [value]="e">{{ effortLabel(e) }}</option>
                 }
               </select>
@@ -1137,6 +1137,7 @@ export class BridgeComponent {
   readonly efforts = computed(() =>
     claudeEfforts(this.launch(), this.model() || usualModel(this.launch())),
   );
+  readonly offeredEfforts = computed(() => withEffort(this.efforts(), this.effort()));
   /** The desktop's computer in words ("Mac", "PC", "computer"). */
   readonly computer = computed(() => computerNoun());
   readonly bridgeDefaultName = computed(() => {

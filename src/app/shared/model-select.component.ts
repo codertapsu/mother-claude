@@ -83,7 +83,7 @@ export class ModelSelectComponent {
   readonly account = input('');
   readonly defaults = input<DefaultsService | null>(null);
   readonly chatGpt = input<ChatGptService | null>(null);
-  /** A family left out (`opus`). */
+  /** A name (`opus`) left out, with the model it means now. */
   readonly without = input('');
   readonly name = input('');
   /** For screen readers, where no label is around it. */

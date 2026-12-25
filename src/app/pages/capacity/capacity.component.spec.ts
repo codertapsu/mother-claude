@@ -466,7 +466,8 @@ describe('RoutingPolicyComponent', () => {
     expect(values(effort)).toEqual(['']);
     // A family falls back to others, in order, three at most.
     expect(field('fallback-opus-1')?.value).toBe('sonnet');
-    expect(values('fallback-opus-2').some((v) => v.includes('opus'))).toBe(false);
+    const itself = ['opus', 'claude-opus-5-6'];
+    expect(values('fallback-opus-2').some((v) => itself.includes(v))).toBe(false);
     await choose('fallback-opus-2', 'claude-sonnet-5-6');
     await choose('fallback-opus-3', 'haiku');
     expect(field('fallback-opus-4')).toBeNull();

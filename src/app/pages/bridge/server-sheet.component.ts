@@ -27,7 +27,7 @@ import { ApiError, ApiService } from '../../core/api.service';
 import { DefaultsService } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { claudeEfforts, modelNow, usualModel } from '../../core/model-options';
+import { claudeEfforts, modelNow, usualModel, withEffort } from '../../core/model-options';
 import { IconComponent } from '../../shared/icon.component';
 import { ModelSelectComponent } from '../../shared/model-select.component';
 import { SheetComponent } from '../../shared/sheet.component';
@@ -161,7 +161,7 @@ import { API_PERMISSION_MODES } from './permission-modes';
                     <span class="field-label">{{ 'Effort' | t }}</span>
                     <select
                       name="effort"
-                      [disabled]="!efforts().length"
+                      [disabled]="!offeredEfforts().length"
                       [ngModel]="effort()"
                       (ngModelChange)="effort.set($event)"
                     >
@@ -172,7 +172,7 @@ import { API_PERMISSION_MODES } from './permission-modes';
                             : ('Default' | t)
                         }}
                       </option>
-                      @for (e of efforts(); track e) {
+                      @for (e of offeredEfforts(); track e) {
                         <option [value]="e">{{ effortName(e) }}</option>
                       }
                     </select>
@@ -419,6 +419,7 @@ export class ApiServerSheetComponent {
   protected readonly efforts = computed(() =>
     claudeEfforts(this.launch(), this.model() || usualModel(this.launch())),
   );
+  protected readonly offeredEfforts = computed(() => withEffort(this.efforts(), this.effort()));
   protected readonly bridgeDefaultName = computed(() => {
     const id = this.accounts.view()?.defaults.bridge;
     return this.accounts.byId(id)?.name ?? tr('Default');

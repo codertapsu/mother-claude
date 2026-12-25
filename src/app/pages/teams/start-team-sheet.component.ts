@@ -30,6 +30,7 @@ import {
   claudeEfforts,
   claudeModelProblem,
   modelNow,
+  withEffort,
 } from '../../core/model-options';
 import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
@@ -613,7 +614,7 @@ function spreadBefore(): Record<string, boolean> {
                       (ngModelChange)="set(r.id, 'effort', $event)"
                     >
                       <option value="">{{ offered(r).effort || ('default' | t) }}</option>
-                      @for (e of effortsOf(r); track e) {
+                      @for (e of offeredEfforts(r); track e) {
                         <option [value]="e">{{ e }}</option>
                       }
                     </select>
@@ -1552,6 +1553,10 @@ export class StartTeamSheetComponent {
     return byChatGpt(r)
       ? effortsFor(this.chatGptOf(r).models(), r.model)
       : claudeEfforts(this.launchDefaults.of(this.accountOf(r))(), r.model ?? '');
+  }
+
+  protected offeredEfforts(r: RoleDef): readonly string[] {
+    return withEffort(this.effortsOf(r), this.overrides()[r.id]?.effort);
   }
 
   /** Another model may not take the effort chosen. */

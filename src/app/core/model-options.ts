@@ -1,4 +1,4 @@
-import { MODELS, family } from './capacity';
+import { MODELS } from './capacity';
 import type { ChatGptModel } from './chatgpt';
 import { tr } from './i18n/i18n';
 import type { LaunchDefaults, ModelOption } from './models';
@@ -54,14 +54,16 @@ function withChosen(groups: ModelGroup[], chosen: string, known: boolean): Model
 /**
  * Claude's models for a select: each by its id, the names that always mean
  * the newest of their kind, then the older ones; `chosen` always among them.
- * `without`: a family left out (`opus`).
+ * `without`: a name (`opus`) left out, with the model it means now: what a
+ * model falls back to is another one.
  */
 export function claudeModels(
   d: LaunchDefaults | null | undefined,
   chosen = '',
   without = '',
 ): ModelGroup[] {
-  const list = (d?.models ?? []).filter((m) => !without || family(m.value) !== without);
+  const not = without ? [without, modelNow(d, without)] : [];
+  const list = (d?.models ?? []).filter((m) => !not.includes(m.value));
   const exact = (older: boolean): ModelEntry[] =>
     list
       .filter((m) => !isNewest(m) && !!m.older === older)
@@ -78,9 +80,7 @@ export function claudeModels(
     { label: tr('Always the newest'), models: newest },
     { label: tr('Older models'), models: exact(true) },
   ].filter((g) => g.models.length > 0);
-  // (One of the family left out is offered, only not here.)
-  const known = !!d?.modelsRead && !(without && family(chosen) === without);
-  return withChosen(groups, chosen, known);
+  return withChosen(groups, chosen, !!d?.modelsRead);
 }
 
 /** ChatGPT's models for a select, `chosen` always among them. */
@@ -92,6 +92,12 @@ export function chatGptModels(models: readonly ChatGptModel[], chosen = ''): Mod
   }));
   const groups = entries.length ? [{ label: '', models: entries }] : [];
   return withChosen(groups, chosen, entries.length > 0);
+}
+
+/** The efforts to offer: what the model takes, and the one set now, which
+ * would be sent unseen otherwise. */
+export function withEffort(takes: readonly string[], now: string | undefined): readonly string[] {
+  return now && !takes.includes(now) ? [...takes, now] : takes;
 }
 
 /** Whether Claude Code listed its models and `model` is none of them: it may

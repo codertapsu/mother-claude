@@ -10,6 +10,7 @@ import {
   modelNow,
   notOffered,
   usualModel,
+  withEffort,
 } from './model-options';
 import type { LaunchDefaults } from './models';
 
@@ -64,15 +65,13 @@ describe('the models a form offers', () => {
     expect(modelNow(old, 'opus')).toBe('opus');
   });
 
-  it('leaves a family out where a model cannot stand in for itself', () => {
+  it('leaves out what a model cannot stand in for: itself, by either name', () => {
     const values = claudeModels(defaults(), '', 'opus').flatMap((g) =>
       g.models.map((m) => m.value),
     );
-    expect(values.filter((v) => v.includes('opus'))).toEqual([]);
+    // An older one of its kind can.
+    expect(values.filter((v) => v.includes('opus'))).toEqual(['claude-opus-4-6']);
     expect(values).toContain('claude-sonnet-5-6');
-    // One saved before stays as it is: it is offered elsewhere.
-    const saved = claudeModels(defaults(), 'claude-opus-4-6', 'opus').at(-1);
-    expect(saved?.models[0].label).toBe('claude-opus-4-6');
   });
 
   it("names ChatGPT's by their ids too", () => {
@@ -108,5 +107,9 @@ describe('the models a form offers', () => {
     expect(claudeEfforts(defaults(), '')).toEqual(FALLBACK_EFFORTS);
     expect(claudeEfforts(null, 'opus')).toEqual(FALLBACK_EFFORTS);
     expect(claudeEfforts(defaults({ efforts: ['low'] }), 'claude-x')).toEqual(['low']);
+    // The one set now is there to see, whatever the model takes.
+    expect(withEffort(['low', 'high'], 'max')).toEqual(['low', 'high', 'max']);
+    expect(withEffort(['low', 'high'], 'low')).toEqual(['low', 'high']);
+    expect(withEffort([], undefined)).toEqual([]);
   });
 });

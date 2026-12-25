@@ -150,9 +150,8 @@ export class LaunchOptionsComponent {
     // of its models.
     effect(() => {
       const listed = this.defaults();
-      untracked(() => {
-        if (notOffered(listed, this.model())) this.pickModel('');
-      });
+      // (Nor the effort one that its default model takes.)
+      untracked(() => this.pickModel(notOffered(listed, this.model()) ? '' : this.model()));
     });
     effect(() => this.changed.emit(this.value()));
   }

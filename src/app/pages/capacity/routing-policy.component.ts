@@ -19,7 +19,7 @@ import {
 import { DefaultsService } from '../../core/defaults.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { claudeEfforts } from '../../core/model-options';
+import { claudeEfforts, withEffort } from '../../core/model-options';
 import { IconComponent } from '../../shared/icon.component';
 import { ModelSelectComponent } from '../../shared/model-select.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
@@ -491,8 +491,7 @@ export class RoutingPolicyComponent {
 
   /** The efforts a choice's model takes, with the one it has now. */
   protected effortsOf(c: ModelChoice | undefined): readonly string[] {
-    const takes = claudeEfforts(this.launchDefaults.defaults(), c?.model ?? '');
-    return c?.effort && !takes.includes(c.effort) ? [...takes, c.effort] : takes;
+    return withEffort(claudeEfforts(this.launchDefaults.defaults(), c?.model ?? ''), c?.effort);
   }
 
   private fallbacksOf(p: RoutingPolicy, family: string): string[] {
