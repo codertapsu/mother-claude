@@ -1288,13 +1288,9 @@ impl ControlRegistry {
                         match tokio::time::timeout(INIT_TIMEOUT, rx).await {
                             Ok(Ok(Ok(resp))) => {
                                 on_initialized(&h, &resp);
-                                // On its account's own plan: its models are
-                                // that account's.
-                                let facts = AccountFacts::from_initialize(&resp);
-                                use crate::claude::usage::plan_session_ok_for;
-                                if plan_session_ok_for(&st, &h.account, facts) {
-                                    crate::claude::model_list::learn(&st, &h.account, &resp).await;
-                                }
+                                // The models its account can choose.
+                                use crate::claude::model_list::learn_from_session;
+                                learn_from_session(&st, &h.account, &resp).await;
                                 // What the CLI will actually send (effort,
                                 // ultracode) — no API call.
                                 refresh_settings(&st, &h).await;

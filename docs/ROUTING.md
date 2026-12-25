@@ -265,9 +265,12 @@ Claude Code refuses to start when a fallback is its main model.
 
 **The models are Claude Code's own list** (`claude/model_list.rs`), never one
 of ours: it names the ones the account can choose in its answer to
-`initialize`, before any message, so asking costs no tokens. Every session
-Mother Claude starts brings the list along; when none did in the last 6
-hours, a form that opens asks the plan-usage helper for it. `GET
+`initialize`, before any message, so asking costs no tokens. The plan-usage
+helper asks, outside of any project, when a form needs the list and the last
+one is over 6 hours old. A session names one too as it starts, which its
+folder's settings may shorten (`availableModels`): it serves until the helper
+answered, and for an account whose own settings name another provider or an
+API key, which the helper does not load. `GET
 /api/defaults?account=<id>` serves it (`models`, each with its `efforts` and
 whether it is `older`; `modelsRead: false` when Claude Code could not say:
 then only the names every version takes). Wherever a model is chosen the

@@ -2869,6 +2869,11 @@ async fn each_account_offers_the_models_claude_code_lists_for_it() {
         .call("GET", "/defaults?account=acc_none", &phone, None)
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    // A session on a token nobody registered counts as the Default's.
+    let (_, v) = f
+        .call("GET", "/defaults?account=unregistered", &phone, None)
+        .await;
+    assert_eq!((&v["account"], offered(&v).len()), (&json!("default"), 5));
 
     // A client of the API sees the same ones, by the ids the API uses, and a
     // name for the newest is that model.
@@ -2891,4 +2896,25 @@ async fn each_account_offers_the_models_claude_code_lists_for_it() {
     assert_eq!(v["data"][0]["display_name"], "Opus");
     assert_eq!(api("/models/opus").await["id"], "claude-opus-5-5");
     assert_eq!(api("/models/none").await["type"], "error");
+    // A server whose conversations run as another account names its models.
+    let main = f.st.bridge.main();
+    main.update_defaults(|d| d.account = Some(id.clone()));
+    assert_eq!(api("/models/fable").await["id"], "claude-fable-5-2");
+
+    // Another token may be another plan's: what the old one offered goes.
+    let desk = f.desktop();
+    let token = |t: &str| json!({ "name": "Own", "kind": "token", "token": t });
+    let (s, a) = f.call("POST", "/accounts", &desk, Some(token(TOKEN))).await;
+    assert_eq!(s, StatusCode::CREATED, "{a}");
+    let own = a["id"].as_str().unwrap().to_string();
+    let (_, v) = f
+        .call("GET", &format!("/defaults?account={own}"), &phone, None)
+        .await;
+    assert_eq!(v["modelsRead"], true, "{v}");
+    assert!(f.st.model_list.known(&own).is_some());
+    let path = format!("/accounts/{own}/token");
+    let other = json!({ "token": format!("{TOKEN}2") });
+    let (s, v) = f.call("POST", &path, &desk, Some(other)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(f.st.model_list.known(&own).is_none());
 }

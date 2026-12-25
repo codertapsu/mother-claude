@@ -322,6 +322,8 @@ pub async fn paste_token(state: &AppState, id: &str, token: Secret) -> Result<Au
         s.auth = Some(status.clone());
         s.checked_at = Some(now_ms());
     });
+    // (Maybe another plan's, with other models.)
+    state.model_list.forget(id);
     if let Some(job) = state.accounts.runtime.sign_in(id) {
         job.got_token();
     }

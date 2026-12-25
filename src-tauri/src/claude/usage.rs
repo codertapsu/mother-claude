@@ -1067,7 +1067,7 @@ fn auth_key(a: &crate::claude::AuthStatus) -> u64 {
 
 /// The sign-in has no claude.ai plan for sure: a third-party provider
 /// (Bedrock, Vertex, …). Anything less certain is left to `get_usage`.
-fn auth_rules_out(a: &crate::claude::AuthStatus) -> bool {
+pub(super) fn auth_rules_out(a: &crate::claude::AuthStatus) -> bool {
     a.error.is_none()
         && a.logged_in
         && a.api_provider

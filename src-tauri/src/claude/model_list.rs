@@ -8,10 +8,14 @@
 //! /v1/models` needs an API key, and names what the API serves, not what a
 //! plan offers.)
 //!
-//! Every session Mother Claude starts brings the list along
-//! ([`learn`]). Where none did yet, or long ago, a short-lived helper
-//! is asked, the one that reads the plan usage (`super::usage::ask_start`):
-//! never in tests, which name nothing real.
+//! A short-lived helper is asked, the one that reads the plan usage
+//! (`super::usage::ask_start`): it runs outside of any project, so what it
+//! names is the account's own. Never in tests, which name nothing real.
+//! Every session Mother Claude starts names a list too
+//! ([`learn_from_session`]), which its folder's settings may shorten
+//! (`availableModels`): it does until the helper answered, and for an account
+//! whose own settings name another provider or a key, which the helper does
+//! not load.
 //!
 //! Besides a model there is the *newest of its kind* ("opus"): a name Claude
 //! Code resolves itself, which goes on to mean the next Opus. The ones it
@@ -26,6 +30,8 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::auth::AuthStatus;
+use super::control::AccountFacts;
 use super::usage;
 use crate::orchestration::policy::{family, ALIASES};
 use crate::state::AppState;
@@ -70,6 +76,10 @@ pub struct Catalog {
     pub version: Option<String>,
     /// Who was signed in then ([`super::usage::email_key`]).
     pub who: Option<u64>,
+    /// A session named it: its folder may leave models out.
+    pub of_session: bool,
+    /// The process that named it ran on another provider or an API key.
+    pub on_key: bool,
     /// When it said so (epoch ms).
     pub at: i64,
 }
@@ -87,6 +97,7 @@ impl Catalog {
             .collect();
         let mut out = Self {
             version: text(answer, "claude_code_version"),
+            on_key: AccountFacts::from_initialize(answer).is_some_and(|f| f.not_plan),
             at: now,
             ..Default::default()
         };
@@ -139,6 +150,8 @@ impl Catalog {
         for name in ALIASES {
             let of = |m: &&Model| family(&m.id) == Some(name);
             let newest = out.models.iter().filter(|m| !m.older).find(of);
+            // (An account may have only older ones: the name works there too.)
+            let newest = newest.or_else(|| out.models.iter().find(of));
             let new = |m: &&Model| m.id != *name && !out.newest.iter().any(|(n, _)| n == name);
             if let Some(m) = newest.filter(new) {
                 out.newest.push((name.to_string(), m.id.clone()));
@@ -205,13 +218,34 @@ impl Models {
     }
 
     /// Keep the list a process of `account` named as it started, `who` being
-    /// signed in.
-    fn keep(&self, account: &str, answer: &Value, who: Option<u64>) {
-        if let Some(mut c) = Catalog::parse(answer, now_ms()) {
-            c.who = who;
-            lock(&self.known).insert(account.to_string(), c);
-            lock(&self.failed).remove(account);
+    /// signed in. A session's takes the place of the account's own only when
+    /// somebody else signed in since.
+    fn keep(&self, account: &str, answer: &Value, who: Option<u64>, of_session: bool) {
+        let Some(mut c) = Catalog::parse(answer, now_ms()) else {
+            return;
+        };
+        (c.who, c.of_session) = (who, of_session);
+        let mut known = lock(&self.known);
+        let own = known
+            .get_mut(account)
+            .filter(|o| of_session && !o.of_session && o.who == who);
+        if let Some(own) = own {
+            // Another Claude Code runs by now, which may know other models:
+            // it is asked again.
+            if own.version != c.version {
+                own.at = 0;
+            }
+            return;
         }
+        known.insert(account.to_string(), c);
+        drop(known);
+        lock(&self.failed).remove(account);
+    }
+
+    /// When Claude Code last named the account's own list.
+    fn own_at(&self, account: &str) -> Option<i64> {
+        let known = lock(&self.known);
+        known.get(account).filter(|c| !c.of_session).map(|c| c.at)
     }
 
     /// What is known of `account`'s models, however old.
@@ -219,7 +253,7 @@ impl Models {
         lock(&self.known).get(account).cloned()
     }
 
-    /// `account` is gone.
+    /// `account` is gone, or has another token.
     pub fn forget(&self, account: &str) {
         lock(&self.known).remove(account);
         lock(&self.failed).remove(account);
@@ -231,61 +265,97 @@ impl Models {
     }
 }
 
-/// Who is signed in under `account`, as its last check found.
-async fn signed_in(state: &AppState, account: &str) -> Option<u64> {
-    let auth = usage::auth_of(state, account).await;
+/// Who that is ([`usage::email_key`]).
+fn who(auth: &AuthStatus) -> Option<u64> {
     auth.email.as_deref().and_then(usage::email_key)
 }
 
-/// Keep the list a process of `account` named in its answer to `initialize`.
+/// Whether the helper speaks for an account signed in so: it loads none of
+/// its settings, and so neither a provider nor a key that they name.
+fn helper_speaks_for(auth: &AuthStatus) -> bool {
+    let method = auth.auth_method.as_deref().unwrap_or_default();
+    !usage::auth_rules_out(auth) && !method.to_ascii_lowercase().contains("key")
+}
+
+/// Whether `c` is what an account signed in so can choose: whoever signed in
+/// since has a plan of their own, and an account on another provider or an API
+/// key only what a process on it was told.
+fn fits(c: &Catalog, auth: &AuthStatus) -> bool {
+    c.who == who(auth) && (c.on_key || helper_speaks_for(auth))
+}
+
+/// Keep the list the helper was given for `account`.
 pub async fn learn(state: &AppState, account: &str, answer: &Value) {
-    let who = signed_in(state, account).await;
-    state.model_list.keep(account, answer, who);
+    let auth = usage::auth_of(state, account).await;
+    let on_key = AccountFacts::from_initialize(answer).is_some_and(|f| f.not_plan);
+    if on_key || helper_speaks_for(&auth) {
+        state.model_list.keep(account, answer, who(&auth), false);
+    }
+}
+
+/// Keep the list a session of `account` named as it started, if it runs on
+/// what the account does: not on a provider or a key its folder names.
+pub async fn learn_from_session(state: &AppState, account: &str, answer: &Value) {
+    let models = &state.model_list;
+    let auth = usage::auth_of(state, account).await;
+    let facts = AccountFacts::from_initialize(answer);
+    let its = match helper_speaks_for(&auth) {
+        true => usage::plan_session_ok_for(state, account, facts),
+        false => facts.is_some_and(|f| f.not_plan),
+    };
+    if !its {
+        return;
+    }
+    // (Kept while nobody knew yet what the account runs on, say.)
+    if models.known(account).is_some_and(|c| !fits(&c, &auth)) {
+        models.forget(account);
+    }
+    models.keep(account, answer, who(&auth), true);
 }
 
 /// `account`'s models: what is known of them, asked again in the background
-/// when that is old; the first time Claude Code is waited for. `None`: it
-/// could not say.
+/// when that is old; Claude Code is waited for the first time, and where only
+/// a session named some. `None`: nobody could say.
 pub async fn list(state: &AppState, account: &str) -> Option<Catalog> {
     let models = &state.model_list;
-    let who = signed_in(state, account).await;
-    // Whoever signed in since has a plan of their own.
-    let theirs = |c: &Catalog| c.who == who;
-    let known = models.known(account).filter(theirs);
-    let fresh = known.as_ref().is_some_and(|c| now_ms() - c.at < FRESH_MS);
-    let status = state.accounts.runtime.status(account);
-    let signed_out = status.auth.is_some_and(|a| !a.logged_in);
-    if fresh || signed_out || !models.may_ask(account) {
+    let auth = usage::auth_of(state, account).await;
+    let known = models.known(account).filter(|c| fits(c, &auth));
+    let own = known.as_ref().is_some_and(|c| !c.of_session);
+    let fresh = own && known.as_ref().is_some_and(|c| now_ms() - c.at < FRESH_MS);
+    // (A check that failed says nothing, and none was made yet at the start.)
+    let checked = state.accounts.runtime.status(account).auth;
+    let signed_out = checked.is_some_and(|a| !a.logged_in && a.error.is_none());
+    // The helper may have a key too: one it was given with its environment.
+    let asks = helper_speaks_for(&auth) || own || known.is_none();
+    if fresh || signed_out || !asks || !models.may_ask(account) {
         return known;
     }
     let (st, id) = (state.clone(), account.to_string());
     // (Asked to its end, also when who asked goes away.)
     let asked = tokio::spawn(async move { ask(&st, &id).await });
-    if known.is_some() {
+    if own {
         return known;
     }
     let _ = tokio::time::timeout(FIRST_WAIT, asked).await;
-    models.known(account).filter(theirs)
+    models.known(account).filter(|c| fits(c, &auth))
 }
 
 /// Ask the installed Claude Code, once for everybody who wants to know.
 async fn ask(state: &AppState, account: &str) {
+    let models = &state.model_list;
     let since = now_ms();
-    let _one = state.model_list.asking.lock().await;
-    // Another one asked meanwhile.
-    let at = state.model_list.known(account).map(|c| c.at);
-    if at.is_some_and(|at| at >= since) || !state.model_list.may_ask(account) {
+    let _one = models.asking.lock().await;
+    let answered = || models.own_at(account).is_some_and(|at| at >= since);
+    // (Another one asked meanwhile.)
+    if answered() || !models.may_ask(account) {
         return;
     }
-    match usage::ask_start(state, account).await {
-        // (Kept as every helper's is.)
-        Ok(_) => {}
-        Err(e) => {
-            tracing::info!(account, error = %e, "the models Claude Code offers could not be read")
-        }
+    // (What it says is kept as every helper's is.)
+    if let Err(e) = usage::ask_start(state, account).await {
+        tracing::info!(account, error = %e, "the models Claude Code offers could not be read");
     }
-    if state.model_list.known(account).is_none_or(|c| c.at < since) {
-        lock(&state.model_list.failed).insert(account.to_string(), now_ms());
+    if !answered() {
+        lock(&models.failed).insert(account.to_string(), now_ms());
     }
 }
 
@@ -354,7 +424,7 @@ mod tests {
             .efforts
             .is_empty());
         // The newest of a kind: the names it lists, and the ones our rules go
-        // by. (Haiku's only one is an older generation: none is the newest.)
+        // by. (Haiku's only one is an older generation: it is the newest.)
         let newest: Vec<(&str, &str)> = c
             .newest
             .iter()
@@ -365,7 +435,8 @@ mod tests {
             [
                 ("opus", "claude-opus-5-6"),
                 ("fable", "claude-fable-5-2"),
-                ("sonnet", "claude-sonnet-5-6")
+                ("sonnet", "claude-sonnet-5-6"),
+                ("haiku", "claude-haiku-4-5-20251001")
             ]
         );
         assert_eq!(Catalog::parse(&json!({ "models": [] }), 1), None);
@@ -393,9 +464,9 @@ mod tests {
     fn each_accounts_list_is_its_own() {
         let m = Models::default();
         let haiku = json!({ "models": [{ "value": "claude-haiku-5-5" }] });
-        m.keep("default", &answer(), Some(1));
-        m.keep("acc_1", &haiku, None);
-        m.keep("acc_1", &json!({ "models": [] }), Some(2));
+        m.keep("default", &answer(), Some(1), false);
+        m.keep("acc_1", &haiku, None, false);
+        m.keep("acc_1", &json!({ "models": [] }), Some(2), false);
         assert_eq!(m.known("default").unwrap().models.len(), 5);
         assert_eq!(m.known("default").unwrap().who, Some(1));
         assert_eq!(m.known("acc_1").unwrap().models.len(), 1, "kept");
@@ -403,5 +474,74 @@ mod tests {
         assert_eq!(m.known("acc_1"), None);
         // No test asks the installed Claude Code.
         assert!(!m.may_ask("default"));
+    }
+
+    #[test]
+    fn a_folders_shorter_list_never_stands_for_the_accounts_own() {
+        let m = Models::default();
+        let count = || m.known("default").unwrap().models.len();
+        let shorter = json!({ "claude_code_version": "2.1.358",
+            "models": [{ "value": "claude-sonnet-5-6" }] });
+        // Until Claude Code named the account's own, a session's is all
+        // there is.
+        m.keep("default", &shorter, Some(1), true);
+        assert_eq!((count(), m.own_at("default")), (1, None));
+        m.keep("default", &answer(), Some(1), false);
+        assert_eq!(count(), 5);
+        let at = m.own_at("default").unwrap();
+        m.keep("default", &shorter, Some(1), true);
+        assert_eq!((count(), m.own_at("default")), (5, Some(at)));
+        // Claude Code was updated: it is asked again, its list kept meanwhile.
+        let mut newer = shorter.clone();
+        newer["claude_code_version"] = json!("2.1.400");
+        m.keep("default", &newer, Some(1), true);
+        assert_eq!((count(), m.own_at("default")), (5, Some(0)));
+        // Somebody else signed in: nothing of the old plan's stays.
+        m.keep("default", &shorter, Some(2), true);
+        assert_eq!((count(), m.own_at("default")), (1, None));
+    }
+
+    #[test]
+    fn the_helper_speaks_only_for_an_account_whose_settings_it_need_not_load() {
+        let signed_in = |method: &str, provider: &str| AuthStatus {
+            logged_in: true,
+            auth_method: Some(method.into()),
+            api_provider: Some(provider.into()),
+            ..Default::default()
+        };
+        assert!(helper_speaks_for(&signed_in("claude.ai", "firstParty")));
+        assert!(helper_speaks_for(&signed_in("oauth_token", "firstParty")));
+        assert!(helper_speaks_for(&AuthStatus::default()), "not checked yet");
+        assert!(!helper_speaks_for(&signed_in("claude.ai", "bedrock")));
+        assert!(!helper_speaks_for(&signed_in("api_key", "firstParty")));
+        assert!(!helper_speaks_for(&signed_in("apiKeyHelper", "firstParty")));
+    }
+
+    #[test]
+    fn an_account_on_a_key_takes_only_what_a_process_on_it_was_told() {
+        let auth = |method: &str| AuthStatus {
+            logged_in: true,
+            auth_method: Some(method.into()),
+            ..Default::default()
+        };
+        let named = |source: &str| {
+            let mut a = answer();
+            a["account"] = json!({ "apiKeySource": source });
+            Catalog::parse(&a, 1).unwrap()
+        };
+        let (plan, key) = (named("none"), named("ANTHROPIC_API_KEY"));
+        assert_eq!((plan.on_key, key.on_key), (false, true));
+        // The helper loads no settings: without the key it speaks of a plan
+        // the account does not use; with one from its environment it is told
+        // the account's.
+        assert!(fits(&plan, &auth("claude.ai")));
+        assert!(!fits(&plan, &auth("api_key")));
+        assert!(fits(&key, &auth("api_key")));
+        // Somebody else signed in.
+        let other = AuthStatus {
+            email: Some("other@example.test".into()),
+            ..auth("claude.ai")
+        };
+        assert!(!fits(&plan, &other));
     }
 }

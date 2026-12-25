@@ -806,7 +806,12 @@ pub async fn defaults(
     State(state): State<AppState>,
     Query(q): Query<DefaultsQuery>,
 ) -> ApiResult<Json<Value>> {
-    let account = given(&q.account).unwrap_or(claude::accounts::DEFAULT_ID);
+    use claude::accounts::{DEFAULT_ID, UNREGISTERED_TOKEN_ID};
+    let account = match given(&q.account) {
+        // A session on a token nobody registered counts as the Default's.
+        None | Some(UNREGISTERED_TOKEN_ID) => DEFAULT_ID,
+        Some(id) => id,
+    };
     if state.accounts.get(account).is_none() {
         return Err(ApiError::not_found(
             "account_not_found",

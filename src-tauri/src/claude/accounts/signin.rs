@@ -365,6 +365,8 @@ impl SignInSink for Sink {
             s.refused = None;
             s.auth = None;
         });
+        // (Maybe another plan's, with other models.)
+        self.state.model_list.forget(account);
         tracing::info!(account = %account, "token account got a new token from setup-token");
         let st = self.state.clone();
         let id = account.to_string();

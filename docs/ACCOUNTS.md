@@ -576,7 +576,7 @@ session updates that session's account. The `.claude.json` cache fallback is
 read from the account's directory and only when its `oauthAccount.accountUuid`
 matches the account's `accountUuid`. The helper also says which models the
 account can choose (`claude/model_list.rs`, [ROUTING.md](ROUTING.md)); a list
-goes with who was signed in, so another sign-in asks anew. Limit-hit triggers are per account, and a
+goes with who was signed in, so another sign-in, or another token, asks anew. Limit-hit triggers are per account, and a
 hit raises the "continue on …" offer for sessions of that account (§6.2).
 
 ### 5.7 The hooks plugin per directory account (`claude/hooks.rs`)

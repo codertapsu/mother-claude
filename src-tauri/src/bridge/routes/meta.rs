@@ -193,14 +193,12 @@ pub async fn metadata(State(state): State<AppState>, mount: MountPolicy) -> Resp
 /// say, the user's own saved Claude settings. With where it came from, and
 /// the settings' selection when no conversation answered.
 pub async fn model_list_from(state: &AppState, mount: &MountPolicy) -> (Vec<Value>, Value) {
-    // A live conversation this server shows (one of its account's, when it
-    // runs as one only).
-    let live = state
-        .bridge
-        .threads()
-        .await
-        .into_iter()
-        .find(|t| mount.only_account().is_none_or(|only| t.account == only));
+    // The account a new conversation here runs as, unless its request or its
+    // project names another.
+    let chosen = mount.defaults.account.clone();
+    let account = chosen.unwrap_or_else(|| state.accounts.defaults().bridge);
+    let threads = state.bridge.threads().await;
+    let live = threads.into_iter().find(|t| t.account == account);
     if let Some(thread) = live {
         if let Ok(result) = state
             .bridge
@@ -219,10 +217,8 @@ pub async fn model_list_from(state: &AppState, mount: &MountPolicy) -> (Vec<Valu
         }
     }
 
-    use crate::claude::accounts::DEFAULT_ID;
-    let account = mount.only_account().unwrap_or(DEFAULT_ID);
-    let list = crate::claude::model_list::list(state, account).await;
-    let home = state.accounts.home(account);
+    let list = crate::claude::model_list::list(state, &account).await;
+    let home = state.accounts.home(&account);
     let home = home.unwrap_or_else(|| state.home.clone());
     let defaults = crate::claude::read_launch_defaults(&home, list.as_ref());
     let (source, data) = match list {
