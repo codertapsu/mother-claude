@@ -4664,7 +4664,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Add a skill',
         steps: [
-          'Open **Skills** in the sidebar and press **Add a skill**. For one session, open that session and press **Add a skill…** on its **Info** tab.',
+          'Open **Skills** (in the sidebar on the desktop app, under **More** on a phone) and press **Add a skill**. For one session, open that session and press **Add a skill…** on its **Info** tab.',
           'Say where it comes from: **Folder or file** (a folder with a `SKILL.md` in it, a `.zip` or a `.skill` file), **GitHub** (the address of a public repository or of a folder in one), or **Write it**.',
           'Look at it. Mother Claude shows the whole text and every file, and says when a skill runs commands by itself, uses tools without asking you, or brings programs.',
           'Choose where it should work and press **Add it**.',
@@ -4678,7 +4678,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Where a skill works',
         points: [
-          '**Only this session**: the session keeps it when you continue it, restart it, switch its account or fork it here. You call it with `/session:` and its name. When a turn is running, the session gets its first skill as that turn ends.',
+          '**Only this session**: the session keeps it when you continue it, restart it, switch its account or fork it here. You call it with `/session:` and its name. While the session works, it gets its first skill once it has finished.',
           '**This project**: every session in the project’s folder. It is saved in the project, in `.claude/skills`, so whoever works on the project gets it too once you commit it.',
           '**Everywhere**: every session on this computer, also the ones in a terminal or an editor. With several Claude accounts, each account keeps its own skills.',
           'A session that runs in a terminal or an editor can’t get a skill for itself alone. Add it to its project, or continue the session here first.',
@@ -4700,7 +4700,7 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Change, remove and undo',
         points: [
           '**Edit** changes the text of a skill, **Remove…** takes it away.',
-          '**Recent changes** on **Skills** undoes each change for a week. It never writes over something you changed since.',
+          'Each change can be undone for a week, under **Recent changes** on **Skills**. Undoing never writes over something you changed since.',
           'A skill marked **Link** lives in another folder: change it there. Here you can copy it or remove the link.',
           'Skills from claude.ai are added and removed on claude.ai; skills of a plugin come and go with the plugin.',
         ],

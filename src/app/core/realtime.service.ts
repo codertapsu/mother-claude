@@ -1221,6 +1221,7 @@ export class RealtimeService {
       case 'transcriptReset':
       case 'stream':
       case 'agents':
+      case 'skills':
         break;
       default:
         // Nothing else of another computer's is shown here.

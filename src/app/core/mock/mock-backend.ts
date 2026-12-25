@@ -230,6 +230,7 @@ class FixtureBackend implements MockBackend {
       now,
       {
         changed: () => this.broadcast({ t: 'skills' }),
+        projects: () => this.fx.projects.map((p) => p.path),
         session: (id) => {
           const s = this.find(id);
           return s && { ...s, busy: s.live && s.status === 'working' };

@@ -67,6 +67,49 @@ const RULES: readonly Rule[] = [
     /^Carrying a folder's trust needs the dangerous permission \(set on the desktop\)\.$/,
     () => tr("Carrying a folder's trust needs the dangerous permission (set on the desktop)."),
   ],
+  // The skills only the session has (moves/skills.rs, source.rs).
+  [
+    /^The skills only this session has stay here: (.+)'s Mother Claude can't take them yet\.$/,
+    (m) =>
+      tr(
+        "The skills only this session has stay here: {name}'s Mother Claude can't take them yet.",
+        {
+          name: m[1],
+        },
+      ),
+  ],
+  [
+    /^The skills only this session has stay on (.+): taking them along needs the Dangerous permission\.$/,
+    (m) =>
+      tr(
+        'The skills only this session has stay on {name}: taking them along needs the Dangerous permission.',
+        { name: m[1] },
+      ),
+  ],
+  [
+    /^These skills of its own were too big to travel, and stay on (.+): (.+)\.$/,
+    (m) =>
+      tr('These skills of its own were too big to travel, and stay on {name}: {names}.', {
+        name: m[1],
+        names: m[2],
+      }),
+  ],
+  [
+    /^The skills only this session has could not be saved here: (.+)$/,
+    (m) =>
+      tr('The skills only this session has could not be saved there: {error}', { error: m[1] }),
+  ],
+  [
+    /^The skills only this session has here stay as they are: they were changed here since the move\.$/,
+    () =>
+      tr(
+        'The skills only this session has there stay as they are: they were changed since the move.',
+      ),
+  ],
+  [
+    /^The skills only this session has here stay as they are: (.+)\.$/,
+    (m) => tr('The skills only this session has there stay as they are: {error}.', { error: m[1] }),
+  ],
   // The files git ignores that a project carries (ignored.rs, source.rs).
   [
     /^Carrying files git ignores needs the dangerous permission \(set on the desktop\)\.$/,

@@ -19,9 +19,13 @@ describe('skills', () => {
     expect(skillNameFrom('  Release Notes!')).toBe('release-notes-');
     expect(skillNameFrom('PDF_Forms 2')).toBe('pdf-forms-2');
     expect(skillNameFrom('--x')).toBe('x');
+    expect(skillNameFrom('Ghi chú đặc biệt')).toBe('ghi-chu-dac-biet');
+    // As it is typed: the space comes before the next word.
+    expect(skillNameFrom('release ')).toBe('release-');
+    expect(skillNameProblem('release-')).toBe('');
     expect(skillNameFrom('a'.repeat(80))).toHaveLength(64);
     expect(skillNameProblem('release-notes')).toBe('');
-    for (const bad of ['', 'Release', 'a-', '-a', 'a b', 'a'.repeat(65)]) {
+    for (const bad of ['', '-', 'Release', '-a', 'a b', 'a--b', 'a'.repeat(65)]) {
       expect(skillNameProblem(bad), bad).not.toBe('');
     }
   });
@@ -56,6 +60,7 @@ describe('skills', () => {
     expect(normalizeSkills(null)).toEqual({
       everywhere: [],
       projects: [],
+      folders: [],
       sessions: [],
       changes: [],
     });
@@ -96,7 +101,7 @@ describe('skills', () => {
 
   it('says in plain words what a skill could do and what happened', () => {
     expect(noteText({ about: 'runs', items: [] })).toContain('Runs these commands by itself');
-    expect(loadingText({ state: 'afterTurn' })).toBe('This session gets them when its turn ends.');
+    expect(loadingText({ state: 'afterTurn' })).toContain('once it has finished');
     expect(loadingText({ state: 'failed', error: 'no' })).toContain('no');
     const change = (what: SkillChange['what'], level: string) =>
       changeText({

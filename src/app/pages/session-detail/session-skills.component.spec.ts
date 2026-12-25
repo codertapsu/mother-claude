@@ -98,7 +98,7 @@ describe('SessionSkillsComponent', () => {
     answer = view({ loading: { state: 'afterTurn' }, skills: [row('draft', false)] });
     const { ctx, el, settle, button } = await render(session());
     expect(words(el.querySelector('[data-skill="draft"]'))).toContain('Not loaded yet');
-    expect(words(el.querySelector('.loading'))).toBe('This session gets them when its turn ends.');
+    expect(words(el.querySelector('.loading'))).toContain('once it has finished');
     expect(button('Load now')).toBeUndefined();
 
     answer = view({ loading: { state: 'loaded' }, skills: [row('draft', true)] });

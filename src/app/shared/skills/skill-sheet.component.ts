@@ -10,7 +10,7 @@ import {
   untracked,
 } from '@angular/core';
 
-import { ApiError, ApiService, describeError } from '../../core/api.service';
+import { ApiError, ApiService } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineContext } from '../../core/machine-context';
@@ -18,18 +18,20 @@ import { MachineScopes } from '../../core/machine-scope';
 import { grantedByPeer } from '../../core/machines';
 import { MachinesService } from '../../core/machines.service';
 import { NoticeService } from '../../core/notice.service';
-import { SkillDone, SkillLook, SkillPlace, placeText } from '../../core/skills';
+import { PlaceNames, SkillDone, SkillLook, SkillPlace, placeText } from '../../core/skills';
+import { skillError } from '../../core/skills-text';
 import { IconComponent } from '../icon.component';
 import { SheetComponent } from '../sheet.component';
 import { SkillLookComponent } from './skill-look.component';
+import { SkillNotices } from './skill-notices';
 import { SkillPlaceComponent, SkillSession } from './skill-place.component';
 
 /** The skill a sheet shows. */
 export interface SkillRef {
   place: SkillPlace;
   name: string;
-  /** The name of its session, where that is not the one on the page. */
-  of?: string;
+  /** What its place is called ({@link placeText}). */
+  names?: PlaceNames;
 }
 
 type Mode = 'look' | 'edit' | 'move' | 'computer' | 'remove';
@@ -90,6 +92,7 @@ type Mode = 'look' | 'edit' | 'move' | 'computer' | 'remove';
                 [session]="session()"
                 [except]="s.place"
                 [(place)]="to"
+                (names)="toNames.set($event)"
               />
               <label class="check">
                 <input
@@ -148,7 +151,7 @@ type Mode = 'look' | 'edit' | 'move' | 'computer' | 'remove';
                 <div class="notice warn small" role="alert">
                   {{
                     'There is already a skill named {name} there. Replace it? You can undo that.'
-                      | t: { name: s.name }
+                      | t: { name: nameThere() || s.name }
                   }}
                 </div>
               }
@@ -195,7 +198,10 @@ type Mode = 'look' | 'edit' | 'move' | 'computer' | 'remove';
                 {{
                   l.linked
                     ? ('Remove the link? The skill itself stays where it is.' | t)
-                    : ('Remove {name}? You can undo it for a week.' | t: { name: s.name })
+                    : machine
+                      ? ('Remove {name}? You can undo it for a week, on the Skills page of {computer}.'
+                        | t: { name: s.name, computer: machine.name() })
+                      : ('Remove {name}? You can undo it for a week.' | t: { name: s.name })
                 }}
               </p>
               <div class="acts">
@@ -256,8 +262,12 @@ type Mode = 'look' | 'edit' | 'move' | 'computer' | 'remove';
       textarea {
         width: 100%;
         font-family: var(--mono);
-        font-size: 0.82rem;
         resize: vertical;
+      }
+      @media (min-width: 768px) {
+        textarea {
+          font-size: 0.82rem;
+        }
       }
     `,
   ],
@@ -265,10 +275,11 @@ type Mode = 'look' | 'edit' | 'move' | 'computer' | 'remove';
 export class SkillSheetComponent {
   private readonly api = inject(ApiService);
   private readonly notices = inject(NoticeService);
+  private readonly said = inject(SkillNotices);
   private readonly machines = inject(MachinesService);
   private readonly scopes = inject(MachineScopes);
   /** Another computer's (none: this computer's). */
-  private readonly machine = inject(MachineContext, { optional: true });
+  protected readonly machine = inject(MachineContext, { optional: true });
 
   /** The skill (null: closed). */
   readonly skill = input<SkillRef | null>(null);
@@ -282,15 +293,19 @@ export class SkillSheetComponent {
   protected readonly look = signal<SkillLook | null>(null);
   protected readonly text = signal('');
   protected readonly to = signal<SkillPlace | null>(null);
+  protected readonly toNames = signal<PlaceNames>({});
   protected readonly keep = signal(false);
   protected readonly computer = signal('');
+  /** The name it gets on the other computer: an old skill's may be one a new
+   * skill cannot have. */
+  protected readonly nameThere = signal('');
   protected readonly taken = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
   protected readonly works = computed(() => {
     const s = this.skill();
-    return s ? tr('It works {where}.', { where: placeText(s.place, s.of) }) : '';
+    return s ? tr('It works {where}.', { where: placeText(s.place, s.names) }) : '';
   });
   /** The computers it can be copied to: on, and letting this one do it. */
   protected readonly computers = computed(() => {
@@ -316,6 +331,7 @@ export class SkillSheetComponent {
       const s = this.skill();
       untracked(() => {
         this.look.set(null);
+        this.busy.set(false);
         this.open('look');
         if (s) void this.load(s);
       });
@@ -332,7 +348,7 @@ export class SkillSheetComponent {
       const look = await this.api.getSkill(s.place, s.name);
       if (this.skill() === s) this.look.set(look);
     } catch (e) {
-      if (this.skill() === s) this.error.set(describeError(e).text);
+      if (this.skill() === s) this.error.set(skillError(e));
     }
   }
 
@@ -350,21 +366,43 @@ export class SkillSheetComponent {
     this.open('edit');
   }
 
-  /** Runs a change; closes the sheet when it was made. */
-  private async act(run: () => Promise<SkillDone>, ok: (d: SkillDone) => string): Promise<void> {
+  /** Runs a change of the skill shown; closes its sheet when it was made. What
+   * it says of another one opened meanwhile is told, not shown there. */
+  private async act(
+    run: () => Promise<SkillDone>,
+    ok: (done: SkillDone) => string,
+    api = this.api,
+  ): Promise<void> {
     if (this.busy()) return;
+    const of = this.skill();
+    const shown = () => this.skill() === of;
     this.busy.set(true);
     this.error.set('');
     try {
       const done = await run();
-      this.notices.success(ok(done));
+      this.said.tell(ok(done), done, api);
       this.changed.emit(done);
-      this.closed.emit();
+      if (shown()) this.closed.emit();
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'skill_exists') this.taken.set(true);
-      else this.error.set(describeError(e).text);
+      if (!shown()) this.notices.error(e, undefined, of?.name);
+      else if (e instanceof ApiError && e.code === 'skill_exists') this.taken.set(true);
+      else if (e instanceof ApiError && e.code === 'skill_changed' && of) await this.reread(of);
+      else this.error.set(skillError(e));
     } finally {
-      this.busy.set(false);
+      if (shown()) this.busy.set(false);
+    }
+  }
+
+  /** It was changed while somebody was editing it: what they typed stays, and
+   * saving again is over the other change. */
+  private async reread(s: SkillRef): Promise<void> {
+    await this.load(s);
+    if (this.skill() === s && !this.error()) {
+      this.error.set(
+        tr(
+          'It was changed meanwhile. What you typed is still here: Save now replaces the other change.',
+        ),
+      );
     }
   }
 
@@ -372,9 +410,11 @@ export class SkillSheetComponent {
     const [s, to] = [this.skill(), this.to()];
     if (!s || !to) return Promise.resolve();
     const keep = this.keep() || !!this.look()?.linked;
+    const names = this.toNames();
     return this.act(
       () => this.api.moveSkill({ from: s.place, name: s.name, to, keep, replace }),
-      () => tr('{name} works {where}.', { name: s.name, where: placeText(to) }),
+      (done) =>
+        tr('{name} works {where}.', { name: done.name, where: placeText(done.place, names) }),
     );
   }
 
@@ -387,24 +427,30 @@ export class SkillSheetComponent {
     return this.act(
       async () => {
         const files = await this.api.getSkillFiles(s.place, s.name);
-        const { read } = await there.readSkills({ from: 'files', files, name: s.name });
+        const { read, skills } = await there.readSkills({ from: 'files', files, name: s.name });
         const place: SkillPlace = { level: 'everywhere' };
-        return there.addSkill({ read, index: 0, name: s.name, place, replace });
+        const name = skills[0]?.name || s.name;
+        this.nameThere.set(name);
+        return there.addSkill({ read, index: 0, name, place, replace });
       },
-      () =>
+      (done) =>
         tr('{name} is on {computer} too.', {
-          name: s.name,
+          name: done.name,
           computer: this.machines.nameOf(id),
         }),
+      there,
     );
   }
 
   protected save(l: SkillLook): Promise<void> {
     const s = this.skill();
     if (!s) return Promise.resolve();
+    // A text field knows one kind of line ending.
+    const typed = this.text();
+    const text = l.text.includes('\r\n') ? typed.replace(/\r?\n/g, '\r\n') : typed;
     return this.act(
-      () => this.api.editSkill({ place: s.place, name: s.name, rev: l.rev, text: this.text() }),
-      () => tr('{name} is changed.', { name: s.name }),
+      () => this.api.editSkill({ place: s.place, name: s.name, rev: l.rev, text }),
+      (done) => tr('{name} is changed.', { name: done.name }),
     );
   }
 
@@ -413,7 +459,7 @@ export class SkillSheetComponent {
     if (!s) return Promise.resolve();
     return this.act(
       () => this.api.removeSkill(s.place, s.name),
-      () => tr('{name} is removed.', { name: s.name }),
+      (done) => tr('{name} is removed.', { name: done.name }),
     );
   }
 }

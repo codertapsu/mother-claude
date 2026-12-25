@@ -1743,7 +1743,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       {
         heading: 'Thêm một kỹ năng',
         steps: [
-          'Mở **Kỹ năng** trong thanh bên và nhấn **Thêm kỹ năng**. Để thêm cho một phiên, mở phiên đó và nhấn **Thêm kỹ năng…** ở thẻ **Thông tin**.',
+          'Mở **Kỹ năng** (trong thanh bên của ứng dụng máy tính, hoặc trong **Thêm** trên điện thoại) và nhấn **Thêm kỹ năng**. Để thêm cho một phiên, mở phiên đó và nhấn **Thêm kỹ năng…** ở thẻ **Thông tin**.',
           'Chọn nguồn: **Thư mục hoặc tệp** (thư mục có `SKILL.md` bên trong, tệp `.zip` hoặc `.skill`), **GitHub** (địa chỉ của một kho công khai hoặc của một thư mục trong kho), hoặc **Tự viết**.',
           'Xem kỹ năng đó. Mother Claude hiện toàn bộ văn bản và mọi tệp, và cho biết khi một kỹ năng tự chạy lệnh, dùng công cụ mà không hỏi bạn, hoặc mang theo chương trình.',
           'Chọn nơi nó hoạt động rồi nhấn **Thêm**.',
@@ -1757,7 +1757,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       {
         heading: 'Kỹ năng hoạt động ở đâu',
         points: [
-          '**Chỉ phiên này**: phiên giữ kỹ năng khi bạn tiếp tục, khởi động lại, đổi tài khoản hoặc rẽ nhánh nó ở đây. Bạn gọi nó bằng `/session:` và tên của nó. Nếu một lượt đang chạy, phiên nhận kỹ năng đầu tiên khi lượt đó kết thúc.',
+          '**Chỉ phiên này**: phiên giữ kỹ năng khi bạn tiếp tục, khởi động lại, đổi tài khoản hoặc rẽ nhánh nó ở đây. Bạn gọi nó bằng `/session:` và tên của nó. Trong lúc phiên đang làm việc, phiên nhận kỹ năng đầu tiên khi làm xong.',
           '**Dự án này**: mọi phiên trong thư mục của dự án. Kỹ năng được lưu trong dự án, ở `.claude/skills`, nên ai làm việc với dự án cũng có nó sau khi bạn commit.',
           '**Mọi nơi**: mọi phiên trên máy tính này, kể cả các phiên trong terminal hoặc trình soạn thảo. Khi có nhiều tài khoản Claude, mỗi tài khoản giữ kỹ năng riêng.',
           'Phiên chạy trong terminal hoặc trình soạn thảo không nhận được kỹ năng cho riêng nó. Hãy thêm vào dự án của phiên, hoặc tiếp tục phiên ở đây trước.',
@@ -1779,7 +1779,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         heading: 'Sửa, gỡ bỏ và hoàn tác',
         points: [
           '**Sửa** thay đổi văn bản của kỹ năng, **Gỡ bỏ…** bỏ nó đi.',
-          '**Thay đổi gần đây** ở **Kỹ năng** hoàn tác từng thay đổi trong một tuần. Việc hoàn tác không bao giờ ghi đè lên những gì bạn đã sửa sau đó.',
+          'Mỗi thay đổi có thể hoàn tác trong một tuần, ở **Thay đổi gần đây** trong **Kỹ năng**. Việc hoàn tác không bao giờ ghi đè lên những gì bạn đã sửa sau đó.',
           'Kỹ năng có dấu **Liên kết** nằm ở một thư mục khác: hãy sửa ở đó. Ở đây bạn có thể sao chép nó hoặc gỡ liên kết.',
           'Kỹ năng từ claude.ai được thêm và gỡ trên claude.ai; kỹ năng của một plugin đến và đi cùng plugin đó.',
         ],

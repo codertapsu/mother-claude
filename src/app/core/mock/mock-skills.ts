@@ -33,6 +33,8 @@ interface MockSkill {
   byItself?: boolean;
   linked?: string;
   changedAt: number;
+  /** Its folder in what it was read from. */
+  at?: string;
 }
 
 interface Place {
@@ -107,6 +109,8 @@ function repository(now: number): MockSkill[] {
 
 export interface MockSkillsHost {
   changed(): void;
+  /** Every project's folder. */
+  projects(): string[];
   /** The session: its project's folder, and how it runs. */
   session(id: string):
     | {
@@ -265,6 +269,7 @@ export class MockSkills {
           skills: this.rows(place),
         };
       }),
+      folders: this.host.projects(),
       changes: this.changes.map(({ id, at, what, name, place, from, undoneAt }) => ({
         id,
         at,
@@ -328,7 +333,7 @@ export class MockSkills {
       skills: skills.map((s, index) => ({
         index,
         name: s.name,
-        at: `skills/${s.name}`,
+        at: s.at ?? `skills/${s.name}`,
         description: s.description,
         files: s.files.length,
         bytes: s.files.reduce((n, f) => n + f.bytes, 0),
@@ -355,17 +360,40 @@ export class MockSkills {
         const [name, description] = [String(b['name']), String(b['description'])];
         return this.hold([skill(name, description, String(b['instructions']), now)]);
       }
-      default: {
-        const files = (b['files'] as { path: string; data: string }[] | undefined) ?? [];
-        const md = files.find((f) => /(^|\/)skill\.md$/i.test(f.path));
-        if (b['from'] === 'files' && !md) {
-          return err(422, 'no_skill', 'There is no skill in it: a file named SKILL.md is missing.');
-        }
-        const name = md?.path.split('/').slice(-2)[0] ?? 'from-a-file';
-        const one = name.toLowerCase().endsWith('.md') ? 'from-a-file' : name;
-        return this.hold([skill(one, 'A skill you chose.', 'Do it.', now)]);
-      }
+      case 'zip':
+        return this.hold([skill('from-a-zip', 'A skill you chose.', 'Do it.', now)]);
+      default:
+        return this.readFiles((b['files'] as { path: string; data: string }[] | undefined) ?? []);
     }
+  }
+
+  /** What was chosen: each folder with a `SKILL.md`, its files as they came. */
+  private readFiles(sent: { path: string; data: string }[]): Response {
+    const folders = sent
+      .filter((f) => /(^|\/)skill\.md$/i.test(f.path))
+      .map((f) => f.path.split('/').slice(0, -1).join('/'));
+    if (!folders.length) {
+      return err(
+        422,
+        'no_skill',
+        'There is no skill in it: a skill is a folder with a file named SKILL.md.',
+      );
+    }
+    const found = folders.map((folder) => {
+      const files = sent
+        .filter((f) => !folder || f.path.startsWith(`${folder}/`))
+        .map((f) => {
+          const bytes = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+          const text = new TextDecoder().decode(bytes);
+          return { path: f.path.slice(folder ? folder.length + 1 : 0), text, bytes: bytes.length };
+        })
+        .sort((a, b) => Number(b.path === 'SKILL.md') - Number(a.path === 'SKILL.md'));
+      const said = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(files[0].text)?.[1];
+      const name = said('name') ?? folder.split('/').pop() ?? '';
+      const one = skill(name, said('description') ?? '', '', Date.now());
+      return { ...one, files, at: folder };
+    });
+    return this.hold(found);
   }
 
   route(path: string, method: string, body: unknown, q: URLSearchParams): Response | null {
@@ -381,7 +409,7 @@ export class MockSkills {
       const s = this.reads.get(read[1])?.[Number(read[2])];
       if (!s) return err(404, 'read_gone', 'What was read is no longer held here. Read it again.');
       if (read[3]) return this.file(s, q.get('path'));
-      return json({ ...this.look(s, `/${s.name}`), leftOut: [], at: `skills/${s.name}` });
+      return json({ ...this.look(s, `/${s.name}`), leftOut: [] });
     }
     const asked: Place = {
       level: q.get('level') ?? '',
@@ -410,6 +438,13 @@ export class MockSkills {
       const s = this.reads.get(String(b['read']))?.[Number(b['index'] ?? 0)];
       const [name, place] = [String(b['name']), b['place'] as Place];
       if (!s) return err(404, 'read_gone', 'What was read is no longer held here. Read it again.');
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(name)) {
+        return err(
+          422,
+          'invalid_name',
+          "A skill's name has lower-case letters, digits and hyphens.",
+        );
+      }
       const there = find(place, name);
       if (there && b['replace'] !== true) return exists(name);
       const what = there ? 'replaced' : 'added';

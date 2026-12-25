@@ -19,15 +19,13 @@ import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
 import {
   SkillChange,
-  SkillDone,
   SkillGroup,
   SkillPlace,
   SkillRow,
   SkillsView,
   changeText,
-  loadingText,
-  placeText,
 } from '../../core/skills';
+import { skillError } from '../../core/skills-text';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
 import { AddSkillSheetComponent } from '../../shared/skills/add-skill-sheet.component';
@@ -96,7 +94,11 @@ import { RelativeTimePipe } from '../../shared/time.pipes';
               <mc-skill-rows [skills]="g.skills" (opened)="see(g, $event)" />
             } @else {
               <p class="muted small">
-                {{ 'None yet. Every session can use a skill you add here.' | t }}
+                {{
+                  v.everywhere.length > 1
+                    ? ('None yet. Every session of this account can use a skill you add here.' | t)
+                    : ('None yet. Every session can use a skill you add here.' | t)
+                }}
               </p>
             }
             @if (g.synced) {
@@ -150,7 +152,7 @@ import { RelativeTimePipe } from '../../shared/time.pipes';
           <section class="card changes">
             <h2>{{ 'Recent changes' | t }}</h2>
             <ul>
-              @for (c of v.changes; track c.id) {
+              @for (c of all() ? v.changes : v.changes.slice(0, shown); track c.id) {
                 <li [class.undone]="c.undoneAt">
                   <span class="grow">
                     <strong>{{ c.name }}</strong>
@@ -173,6 +175,11 @@ import { RelativeTimePipe } from '../../shared/time.pipes';
                 </li>
               }
             </ul>
+            @if (!all() && v.changes.length > shown) {
+              <button class="btn ghost small" type="button" (click)="all.set(true)">
+                {{ 'Show all {n}' | t: { n: v.changes.length } }}
+              </button>
+            }
           </section>
         }
         <p class="muted small foot">
@@ -185,7 +192,7 @@ import { RelativeTimePipe } from '../../shared/time.pipes';
         [open]="adding()"
         [first]="first"
         (closed)="adding.set(false)"
-        (added)="added($event)"
+        (added)="load()"
       />
       <mc-skill-sheet
         [skill]="open()"
@@ -265,6 +272,9 @@ export class SkillsComponent {
   protected readonly adding = signal(false);
   protected readonly open = signal<SkillRef | null>(null);
   protected readonly undoing = signal<string | null>(null);
+  /** The changes shown: the latest, or all of them. */
+  protected readonly shown = 8;
+  protected readonly all = signal(false);
   /** Changing skills is a dangerous action: a skill tells Claude what to
    * do, and may bring programs. */
   protected readonly canChange = this.auth.canDangerous;
@@ -291,7 +301,14 @@ export class SkillsComponent {
   }
 
   protected see(g: SkillGroup, s: SkillRow): void {
-    this.open.set({ place: g.place, name: s.name, of: g.name });
+    const several = (this.view()?.everywhere.length ?? 0) > 1;
+    const names =
+      g.place.level === 'session'
+        ? { session: g.name || g.place.session.slice(0, 8) }
+        : several && g.place.level === 'everywhere'
+          ? { account: g.name }
+          : {};
+    this.open.set({ place: g.place, name: s.name, names });
   }
 
   protected path(g: SkillGroup): string {
@@ -302,12 +319,6 @@ export class SkillsComponent {
     return sessionLink(g.place.level === 'session' ? g.place.session : '');
   }
 
-  protected added(d: SkillDone): void {
-    const said = tr('{name} works {where}.', { name: d.name, where: placeText(d.place) });
-    this.notices.success(d.loading ? `${said} ${loadingText(d.loading)}` : said);
-    void this.load();
-  }
-
   protected async undo(c: SkillChange): Promise<void> {
     if (this.undoing()) return;
     this.undoing.set(c.id);
@@ -315,7 +326,7 @@ export class SkillsComponent {
       await this.api.undoSkill(c.id);
       this.notices.success(tr('Undone: {name} is as it was.', { name: c.name }));
     } catch (e) {
-      this.notices.error(e, undefined, tr('Undo'));
+      this.notices.show('error', `${tr('Undo')}: ${skillError(e)}`);
     } finally {
       this.undoing.set(null);
       void this.load();

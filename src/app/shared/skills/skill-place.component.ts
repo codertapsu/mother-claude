@@ -4,21 +4,22 @@ import {
   OnInit,
   WritableSignal,
   computed,
+  effect,
   inject,
   input,
   model,
+  output,
   signal,
+  untracked,
 } from '@angular/core';
 
 import { DEFAULT_ACCOUNT } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
-import { ApiService } from '../../core/api.service';
-import { isChatGpt } from '../../core/chatgpt';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineContext } from '../../core/machine-context';
-import { ProjectInfo, SessionSummary } from '../../core/models';
-import { SkillPlace, lastPart, samePlace } from '../../core/skills';
+import { PlaceNames, SkillPlace, lastPart, samePlace } from '../../core/skills';
+import { SkillLists } from './skill-lists';
 
 /** The session a sheet was opened from. */
 export interface SkillSession {
@@ -26,8 +27,10 @@ export interface SkillSession {
   name: string;
   /** Its project's folder, where its skills are read from. */
   project?: string;
-  /** Its account (a directory account's sessions read that one's skills). */
+  /** Its account (a directory account's sessions read that one's skills),
+   * and its name where there are several. */
   account?: string;
+  accountName?: string;
   /** It can have skills of its own. */
   can: boolean;
   /** Else why not. */
@@ -35,9 +38,6 @@ export interface SkillSession {
 }
 
 type Level = SkillPlace['level'];
-
-/** Sessions offered to choose from. */
-const SESSIONS = 60;
 
 /**
  * Where a skill applies (docs/SKILLS.md): one session, a project or every
@@ -71,10 +71,12 @@ const SESSIONS = 60;
     @if (level() === 'session' && !session()) {
       <label class="field">
         <span class="field-label">{{ 'Session' | t }}</span>
-        <select [value]="sessionId()" (change)="choose(sessionId, $any($event.target).value)">
-          <option value="">{{ 'Choose a session…' | t }}</option>
-          @for (s of sessions(); track s.id) {
-            <option [value]="s.id">{{ s.name }} — {{ s.projectName }}</option>
+        <select (change)="choose(sessionId, $any($event.target).value)">
+          <option value="" [selected]="!sessionId()">{{ 'Choose a session…' | t }}</option>
+          @for (s of lists.sessions(); track s.id) {
+            <option [value]="s.id" [selected]="s.id === sessionId()">
+              {{ s.name }} — {{ s.projectName }}
+            </option>
           }
         </select>
         <span class="field-hint">{{
@@ -86,10 +88,10 @@ const SESSIONS = 60;
     @if (level() === 'project' && !session()?.project) {
       <label class="field">
         <span class="field-label">{{ 'Project' | t }}</span>
-        <select [value]="project()" (change)="choose(project, $any($event.target).value)">
-          <option value="">{{ 'Choose a project…' | t }}</option>
-          @for (p of projects(); track p.path) {
-            <option [value]="p.path">{{ p.name }} — {{ p.path }}</option>
+        <select (change)="choose(project, $any($event.target).value)">
+          <option value="" [selected]="!project()">{{ 'Choose a project…' | t }}</option>
+          @for (p of lists.projects(); track p) {
+            <option [value]="p" [selected]="p === project()">{{ last(p) }} — {{ p }}</option>
           }
         </select>
       </label>
@@ -97,13 +99,16 @@ const SESSIONS = 60;
     @if (level() === 'everywhere' && !session() && homes().length > 1) {
       <label class="field">
         <span class="field-label">{{ 'Claude account' | t }}</span>
-        <select [value]="account()" (change)="choose(account, $any($event.target).value)">
+        <select (change)="choose(account, $any($event.target).value)">
           @for (a of homes(); track a.id) {
-            <option [value]="a.id">{{ a.name }}</option>
+            <option [value]="a.id" [selected]="a.id === account()">{{ a.name }}</option>
           }
         </select>
         <span class="field-hint">{{ 'Each account keeps its own skills.' | t }}</span>
       </label>
+    }
+    @if (lists.error() && level() !== 'everywhere' && !session()) {
+      <p class="notice error small" role="alert">{{ lists.error() }}</p>
     }
   `,
   styles: [
@@ -148,7 +153,7 @@ const SESSIONS = 60;
   ],
 })
 export class SkillPlaceComponent implements OnInit {
-  private readonly api = inject(ApiService);
+  protected readonly lists = inject(SkillLists);
   private readonly accounts = inject(AccountsService);
   private readonly machine = inject(MachineContext, { optional: true });
 
@@ -160,24 +165,20 @@ export class SkillPlaceComponent implements OnInit {
   readonly except = input<SkillPlace | null>(null);
   /** The place chosen; null until one is. */
   readonly place = model<SkillPlace | null>(null);
+  /** What it is called, where that is not plain ({@link placeText}). */
+  readonly names = output<PlaceNames>();
 
   protected readonly level = signal<Level | null>(null);
   protected readonly sessionId = signal('');
   protected readonly project = signal('');
   protected readonly account = signal(DEFAULT_ACCOUNT);
-  protected readonly projects = signal<ProjectInfo[]>([]);
-  private readonly listed = signal<SessionSummary[]>([]);
-  private asked = false;
+  protected readonly last = lastPart;
 
   /** The accounts with skills of their own (a token account uses the
    * Default's). */
   protected readonly homes = computed(() =>
     this.accounts.list().filter((a) => a.id === DEFAULT_ACCOUNT || a.kind !== 'token'),
   );
-  protected readonly sessions = computed(() =>
-    this.listed().filter((s) => !isChatGpt(s) && !s.livesOn && (s.owned || !s.live)),
-  );
-
   protected readonly options = computed(() => {
     const from = this.session();
     const except = this.except();
@@ -210,7 +211,11 @@ export class SkillPlaceComponent implements OnInit {
       {
         level: 'everywhere',
         label: computer,
-        hint: tr('Every session, also the ones in a terminal or an editor.'),
+        hint: from?.accountName
+          ? tr('Every session of the account {name}, also in a terminal or an editor.', {
+              name: from.accountName,
+            })
+          : tr('Every session, also the ones in a terminal or an editor.'),
         off:
           from || this.homes().length < 2
             ? there({ level: 'everywhere', account: from?.account })
@@ -222,6 +227,20 @@ export class SkillPlaceComponent implements OnInit {
 
   constructor() {
     void this.accounts.ensureLoaded();
+    // They were read again: what was chosen may be gone, or have its name
+    // only now.
+    effect(() => {
+      const [sessions, projects] = [this.lists.sessions(), this.lists.projects()];
+      this.homes();
+      untracked(() => {
+        if (!this.level() || this.session()) return;
+        if (this.lists.known()) {
+          if (!sessions.some((s) => s.id === this.sessionId())) this.sessionId.set('');
+          if (!projects.includes(this.project())) this.project.set('');
+        }
+        this.commit();
+      });
+    });
   }
 
   /** Opened with a place already meant (a sheet makes this anew each time it
@@ -255,26 +274,35 @@ export class SkillPlaceComponent implements OnInit {
     }
   }
 
+  /** The place is another one, or is called otherwise. */
+  private commit(): void {
+    const to = this.chosen();
+    const now = this.place();
+    // (The same one stays the same: a new object says it changed.)
+    if (!(to && now && samePlace(to, now))) this.place.set(to);
+    const from = this.session();
+    const session = this.lists.sessions().find((s) => s.id === this.sessionId());
+    const account = from
+      ? from.accountName
+      : this.homes().length > 1
+        ? this.homes().find((a) => a.id === this.account())?.name
+        : undefined;
+    this.names.emit({
+      ...(!from && session ? { session: session.name } : {}),
+      ...(account ? { account } : {}),
+      ...(this.machine ? { computer: this.machine.name() } : {}),
+    });
+  }
+
   protected pick(level: Level): void {
     this.level.set(level);
-    this.place.set(this.chosen());
-    if (level !== 'everywhere' && !this.session()) void this.loadLists();
+    this.commit();
+    if (level !== 'everywhere' && !this.session()) void this.lists.load();
   }
 
   /** One was chosen from a list. */
   protected choose(from: WritableSignal<string>, value: string): void {
     from.set(value);
-    this.place.set(this.chosen());
-  }
-
-  private async loadLists(): Promise<void> {
-    if (this.asked) return;
-    this.asked = true;
-    const [projects, sessions] = await Promise.all([
-      this.api.getProjects().catch(() => ({ projects: [] })),
-      this.api.listSessions({ scope: 'all', limit: SESSIONS }).catch(() => ({ sessions: [] })),
-    ]);
-    this.projects.set(projects.projects ?? []);
-    this.listed.set(sessions.sessions ?? []);
+    this.commit();
   }
 }

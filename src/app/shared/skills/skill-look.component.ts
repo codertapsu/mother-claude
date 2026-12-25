@@ -9,10 +9,10 @@ import {
 } from '@angular/core';
 
 import { fileSize } from '../../core/browser';
-import { describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { SkillLook, SkillNote, isWarning, noteText } from '../../core/skills';
+import { skillError, skillText } from '../../core/skills-text';
 import { IconComponent } from '../icon.component';
 
 /** Items of a note shown before the rest is folded away. */
@@ -44,11 +44,11 @@ interface OpenFile {
       <p class="muted small">{{ 'When to use it: {when}' | t: { when: l.when } }}</p>
     }
     <p class="muted small">
-      <code>{{ l.command }}</code>
+      <code>{{ command() || l.command }}</code>
       · {{ starts() }}
     </p>
     @if (l.problem) {
-      <p class="notice error small" role="alert">{{ l.problem }}</p>
+      <p class="notice error small" role="alert">{{ words(l.problem) }}</p>
     }
     @if (l.notes.length) {
       <ul class="notes" [attr.aria-label]="'What to know about it' | t">
@@ -211,6 +211,8 @@ interface OpenFile {
 })
 export class SkillLookComponent {
   readonly look = input.required<SkillLook>();
+  /** What will call it, where that is not decided yet (else its own). */
+  readonly command = input('');
   /** Reads one of its files (`text` null for one that is no text). */
   readonly read = input.required<(path: string) => Promise<{ text: string | null }>>();
 
@@ -218,6 +220,7 @@ export class SkillLookComponent {
   protected readonly says = noteText;
   protected readonly warns = (n: SkillNote) => isWarning(n);
   protected readonly size = fileSize;
+  protected readonly words = skillText;
   protected readonly opened = signal<Record<string, OpenFile>>({});
   protected readonly others = computed(() =>
     this.look().files.filter((f) => f.path !== 'SKILL.md'),
@@ -246,7 +249,7 @@ export class SkillLookComponent {
       const { text } = await this.read()(path);
       file = text === null ? { why: tr('This file is not a text.') } : { text };
     } catch (e) {
-      file = { why: describeError(e).text };
+      file = { why: skillError(e) };
     }
     if (this.look() === look) this.opened.update((o) => ({ ...o, [path]: file }));
   }

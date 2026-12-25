@@ -4,7 +4,14 @@ import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
-import { FakeBackend, FakeSocket, flush, useFakeServer } from '../../core/mock/fake-server.testing';
+import { MachinesService } from '../../core/machines.service';
+import {
+  FakeBackend,
+  FakeSocket,
+  asDesktop,
+  flush,
+  useFakeServer,
+} from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import {
   PEER_ID,
@@ -16,6 +23,7 @@ import {
 } from '../../core/mock/remote.testing';
 import { NoticeService } from '../../core/notice.service';
 import { RealtimeService } from '../../core/realtime.service';
+import { machinesView, peer } from '../machines/machines.testing';
 import { RemoteSessionComponent } from './remote-session.component';
 import { SessionContext } from './session-context';
 import { SessionDetailComponent } from './session-detail.component';
@@ -64,12 +72,15 @@ describe("another computer's session page (/session/:id/on/:machine)", () => {
 
   const text = (el: Element | null | undefined) =>
     (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
-  const open = async () => {
-    await harness.navigateByUrl(`/session/r1/on/${PEER_ID}`);
+  const settle = async () => {
     for (let i = 0; i < 3; i++) {
       await flush();
       harness.detectChanges();
     }
+  };
+  const open = async (query = '') => {
+    await harness.navigateByUrl(`/session/r1/on/${PEER_ID}${query}`);
+    await settle();
     return harness.routeNativeElement as HTMLElement;
   };
   const ctx = () =>
@@ -162,5 +173,115 @@ describe("another computer's session page (/session/:id/on/:machine)", () => {
     harness.detectChanges();
     expect(ctx().canAct()).toBe(true);
     expect(el.querySelector('mc-composer textarea')).not.toBeNull();
+  });
+
+  describe('its skills', () => {
+    const SKILLS = `${PROXY}/sessions/r1/skills`;
+    let own: string[];
+
+    const row = (name: string, command: string) => ({
+      name,
+      command,
+      description: `What ${name} is for`,
+      files: 1,
+      bytes: 9,
+    });
+    const reads = () => backend.calls.filter((c) => c === `GET ${SKILLS}`).length;
+    const section = (el: HTMLElement) => el.querySelector('mc-session-skills')!;
+
+    beforeEach(() => {
+      own = ['draft'];
+      backend.routes.set(SKILLS, () => ({
+        status: 200,
+        body: {
+          own: {
+            can: true,
+            loading: { state: 'loaded' },
+            skills: own.map((n) => ({ ...row(n, `/session:${n}`), loaded: true })),
+          },
+          everywhere: {
+            place: { level: 'everywhere', account: 'default' },
+            accountName: 'Default',
+            skills: [row('notes', '/notes')],
+          },
+        },
+      }));
+    });
+
+    it('shows the ones it has there, and reads them again when they change there', async () => {
+      const el = await open('?tab=info');
+      expect(text(section(el))).toContain('/session:draft');
+      // This computer's own list says nothing about that computer's.
+      expect(text(section(el))).not.toContain('All skills…');
+
+      own = ['draft', 'review'];
+      const before = reads();
+      socket.frame({ t: 'skills' });
+      await settle();
+      expect(reads()).toBe(before);
+
+      remote(socket, PEER_ID, { t: 'skills' });
+      await settle();
+      expect(reads()).toBe(before + 1);
+      expect(text(section(el))).toContain('/session:review');
+    });
+
+    it('names that computer where one of them applies', async () => {
+      backend.routes.set(`${PROXY}/skills/skill`, () => ({
+        status: 200,
+        body: { ...row('notes', '/notes'), text: 'Take notes.', files: [], notes: [], rev: 'r1' },
+      }));
+      const el = await open('?tab=info');
+      section(el).querySelector<HTMLElement>('[data-skill="notes"] button')!.click();
+      await settle();
+      const sheet = section(el).querySelector('mc-skill-sheet')!;
+      expect(text(sheet)).toContain('It works in every session on DESKTOP-PC.');
+      expect(text(sheet)).toContain('Take notes.');
+
+      // Where it can be taken back later: this page has no list of changes.
+      asDesktop();
+      await settle();
+      const remove = [...sheet.querySelectorAll('button')].find((b) => text(b) === 'Remove…')!;
+      remove.click();
+      await settle();
+      expect(text(sheet)).toContain(
+        'Remove notes? You can undo it for a week, on the Skills page of DESKTOP-PC.',
+      );
+    });
+
+    it('offers to change them only while that computer allows dangerous actions', async () => {
+      const el = await open('?tab=info');
+      const add = () =>
+        [...section(el).querySelectorAll('button')].some((b) => text(b).startsWith('Add a skill'));
+      expect(add()).toBe(false);
+
+      asDesktop();
+      const allow = (yes: boolean) => {
+        const p = peer();
+        const theirGrants = { ...p.grants, dangerous: { lan: yes, internet: yes } };
+        TestBed.inject(MachinesService).apply(
+          machinesView({ enabled: true, peers: [{ ...p, theirGrants }] }),
+        );
+      };
+      allow(false);
+      await settle();
+      expect(add()).toBe(false);
+      allow(true);
+      await settle();
+      expect(add()).toBe(true);
+    });
+
+    it('says when the Mother Claude there is too old to show them', async () => {
+      backend.routes.set(SKILLS, () => ({
+        status: 404,
+        body: {
+          error: { code: 'not_found', message: 'No such route for another computer.' },
+        },
+      }));
+      const el = await open('?tab=info');
+      expect(text(section(el))).toContain(
+        'DESKTOP-PC needs a newer Mother Claude to show its skills here.',
+      );
+    });
   });
 });

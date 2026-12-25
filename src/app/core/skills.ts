@@ -42,7 +42,8 @@ export type SkillAbout =
   | 'hidden'
   | 'model'
   | 'agent'
-  | 'noDescription';
+  | 'noDescription'
+  | 'unread';
 
 export interface SkillNote {
   about: SkillAbout;
@@ -146,7 +147,10 @@ export interface SkillChange {
 /** `GET /api/skills`. */
 export interface SkillsView {
   everywhere: SkillGroup[];
+  /** The projects that have some. */
   projects: SkillGroup[];
+  /** Every project one can be added to: its folder. */
+  folders: string[];
   sessions: SkillGroup[];
   changes: SkillChange[];
 }
@@ -183,21 +187,29 @@ export interface SkillsFrame {
 
 // ─────────────────────────────── in words ───────────────────────────────
 
-/** The skill's name as a person may give it: lower-case letters, digits and
- * hyphens. */
+/** The skill's name as a person types it: lower-case letters without their
+ * accents, digits and hyphens. One at the end may go on. */
 export function skillNameFrom(raw: string): string {
   return raw
-    .trim()
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
     .toLowerCase()
+    .replace(/đ/g, 'd')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+/, '')
     .slice(0, 64);
 }
 
+/** The name without the hyphens left at its end. */
+export function skillNameDone(name: string): string {
+  return name.replace(/-+$/, '');
+}
+
 /** Why a name cannot be one ('' when it can). */
-export function skillNameProblem(name: string): string {
+export function skillNameProblem(typed: string): string {
+  const name = skillNameDone(typed);
   if (!name) return tr('Give the skill a name.');
-  return /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(name)
+  return name.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
     ? ''
     : tr("A skill's name has lower-case letters, digits and hyphens.");
 }
@@ -223,12 +235,14 @@ export function noteText(note: SkillNote): string {
       return tr('Works in an agent of its own, beside the conversation.');
     case 'noDescription':
       return tr("Doesn't say what it is for: Claude can't tell when to use it.");
+    case 'unread':
+      return tr("Has settings Mother Claude can't read. Claude Code may use them:");
   }
 }
 
 /** Notes that let something run or be used without asking. */
 export function isWarning(note: SkillNote): boolean {
-  return ['runs', 'hooks', 'tools', 'secrets', 'hidden'].includes(note.about);
+  return ['runs', 'hooks', 'tools', 'secrets', 'hidden', 'unread'].includes(note.about);
 }
 
 /** How a session's own skills stand, in words. */
@@ -237,10 +251,10 @@ export function loadingText(l: SkillLoading): string {
     case 'loaded':
       return tr('This session has them now.');
     case 'afterTurn':
-      return tr('This session gets them when its turn ends.');
+      return tr('This session gets them once it has finished what it is doing.');
     case 'held':
       return tr(
-        'Not loaded yet: another plugin changed too, and loading both makes the next message read the whole conversation again.',
+        'Not loaded yet: loading them now makes the next message read the whole conversation again, which costs more.',
       );
     case 'notLoaded':
       return tr('This session runs without them.');
@@ -282,16 +296,34 @@ export function changeText(c: SkillChange): string {
   }
 }
 
-/** Where a skill applies, for a sentence ("only in this session", or in the
- * one named `of`). */
-export function placeText(place: SkillPlace, of = ''): string {
+/** What a place is called where it is not the one everybody would think of. */
+export interface PlaceNames {
+  /** The session, on a page that is not its own. */
+  session?: string;
+  /** The account, where there are several. */
+  account?: string;
+  /** Another computer. */
+  computer?: string;
+}
+
+/** Where a skill applies, for a sentence ("only in this session"). */
+export function placeText(place: SkillPlace, names: PlaceNames = {}): string {
   switch (place.level) {
     case 'session':
-      return of ? tr('only in the session {name}', { name: of }) : tr('only in this session');
+      return names.session
+        ? tr('only in the session {name}', { name: names.session })
+        : tr('only in this session');
     case 'project':
       return tr('in every session of the project {name}', { name: lastPart(place.project) });
-    case 'everywhere':
-      return tr('in every session on this {computer}', { computer: computerNoun() });
+    case 'everywhere': {
+      const computer = names.computer ?? tr('this {computer}', { computer: computerNoun() });
+      return names.account
+        ? tr('in every session of the account {name} on {computer}', {
+            name: names.account,
+            computer,
+          })
+        : tr('in every session on {computer}', { computer });
+    }
   }
 }
 
@@ -402,6 +434,7 @@ export function normalizeSkills(v: unknown): SkillsView {
   return {
     everywhere: list(o['everywhere']).flatMap((g) => group(g, (x) => str(x['accountName'])) ?? []),
     projects: list(o['projects']).flatMap((g) => group(g, projectName) ?? []),
+    folders: strings(o['folders']),
     sessions: list(o['sessions']).flatMap((g) => group(g, (x) => str(x['name'])) ?? []),
     changes: list(o['changes']).flatMap((c) => {
       const x = obj(c);
@@ -450,6 +483,7 @@ const ABOUTS: readonly SkillAbout[] = [
   'model',
   'agent',
   'noDescription',
+  'unread',
 ];
 
 export function normalizeLook(v: unknown): SkillLook {
