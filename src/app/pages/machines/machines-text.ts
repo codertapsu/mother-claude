@@ -619,6 +619,8 @@ export function capabilityText(cap: string): string {
       return tr('be introduced to your other computers');
     case 'revokeEverywhere':
       return tr('take Revoke everywhere');
+    case 'skills':
+      return tr('show and change its skills from here');
     default:
       return cap;
   }

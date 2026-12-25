@@ -32,6 +32,7 @@ import { PendingService } from './pending.service';
 import { RealtimeService, RefetchReason, RemoteInner } from './realtime.service';
 import { SessionActionsService } from './session-actions.service';
 import { SESSION_MACHINE } from './session-links';
+import type { SkillsFrame } from './skills';
 
 // Another computer's sessions, driven from here (docs/PLAN-MACHINES.md §6.2).
 // Each paired computer gets a scope: the very services this computer's
@@ -160,6 +161,8 @@ export class MachineRealtime extends RealtimeService {
    * passed on by this computer's link to it): a session page's background
    * tasks refetch, as they do for this computer's own. */
   override readonly machines$ = this.kind<MachinesFrame>('machines');
+  /** Its skills changed: a session page's refetch. */
+  override readonly skills$ = this.kind<SkillsFrame>('skills');
   /** Its views refetch when this computer's do, and when it is back or
    * dropped frames for us. */
   override readonly refetch$: Observable<RefetchReason> = merge(

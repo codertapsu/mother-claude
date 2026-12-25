@@ -43,6 +43,7 @@ import { normalizeAccountUsages, normalizePlanUsage } from './plan-usage';
 import type { MachinesFrame, RemoteFrame, RemoteSessionsView } from './machines';
 import { MoveFrame, normalizeMove } from './moves';
 import type { PermissionsFrame } from './permission-rules';
+import type { SkillsFrame } from './skills';
 import type { UsageGuardFrame } from './usage-guard';
 import type { ChatGptFrame } from './chatgpt';
 import type { PinsFrame } from './pins';
@@ -204,6 +205,7 @@ export type RemoteInner =
   | ResyncFrame
   | MoveFrame
   | MachinesFrame
+  | SkillsFrame
   | { t: 'online' }
   | { t: 'offline'; since?: number | null }
   | { t: 'forgotten' };
@@ -383,6 +385,10 @@ export class RealtimeService {
    * again): refetch `/api/permissions`. */
   private readonly permissionsS = new Subject<PermissionsFrame>();
   readonly permissions$: Observable<PermissionsFrame> = this.permissionsS.asObservable();
+  /** `{t:'skills'}`: a skill was added, changed, moved or removed, or a
+   * session got its own: refetch them. */
+  private readonly skillsS = new Subject<SkillsFrame>();
+  readonly skills$: Observable<SkillsFrame> = this.skillsS.asObservable();
   /** `{t:'usageGuard'}`: the usage guard's settings or pauses changed. */
   private readonly usageGuardS = new Subject<UsageGuardFrame>();
   readonly usageGuard$: Observable<UsageGuardFrame> = this.usageGuardS.asObservable();
@@ -1106,6 +1112,9 @@ export class RealtimeService {
         break;
       case 'jobs':
         this.jobsS.next(frame);
+        break;
+      case 'skills':
+        this.skillsS.next(frame);
         break;
       case 'permissions':
         this.permissionsS.next(frame);

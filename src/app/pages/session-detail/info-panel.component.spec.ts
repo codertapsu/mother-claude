@@ -209,9 +209,10 @@ describe('InfoPanelComponent', () => {
     const headings = [...el.querySelectorAll('h2')].map((h) => h.textContent?.trim());
     expect(headings).not.toContain('Actions');
     // No Terminal view, Open in VS Code, Stop, Restart, Remove, keys or
-    // Continue here: a button here copies a fact, or says what works.
+    // Continue here: a button here copies a fact, or says what works. (Its
+    // skills have their own section.)
     const actions = [...el.querySelectorAll<HTMLButtonElement>('button')].filter(
-      (b) => !b.closest('mc-copy-button, mc-channel-badge'),
+      (b) => !b.closest('mc-copy-button, mc-channel-badge, mc-session-skills'),
     );
     expect(actions.map((b) => b.textContent?.trim())).toEqual([]);
     expect(el.querySelector('a[href^="vscode:"]')).toBeNull();

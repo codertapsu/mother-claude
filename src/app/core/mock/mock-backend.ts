@@ -49,6 +49,7 @@ import { MockPermissions } from './mock-permissions';
 import { MockClaudeApi } from './mock-claude-api';
 import { MockChatGpt } from './mock-chatgpt';
 import { MockPlugins } from './mock-plugins';
+import { MockSkills } from './mock-skills';
 import { MockSwitch } from './mock-switch';
 import { MockMachines } from './mock-machines';
 import { MOCK_MACHINES, MockMoves } from './mock-moves';
@@ -147,6 +148,7 @@ class FixtureBackend implements MockBackend {
   /** Claude Code's plugins (`/plugins*`) and a session's MCP servers and
    * plugins (docs/PLUGINS.md). */
   private readonly plugins: MockPlugins;
+  private readonly skills: MockSkills;
   /** The Claude API's keys, clients and conversations (docs/CLAUDE-API.md). */
   private readonly claudeApi: MockClaudeApi;
   /** The browser extension (`/browser*`, docs/BROWSER.md). */
@@ -223,6 +225,21 @@ class FixtureBackend implements MockBackend {
     });
     this.mcp = new MockMcp(role === 'desktop', now);
     this.plugins = new MockPlugins(role === 'desktop', now);
+    this.skills = new MockSkills(
+      role === 'desktop',
+      now,
+      {
+        changed: () => this.broadcast({ t: 'skills' }),
+        session: (id) => {
+          const s = this.find(id);
+          return s && { ...s, busy: s.live && s.status === 'working' };
+        },
+      },
+      {
+        project: '/Users/marcus/dev/website',
+        session: this.fx.sessions.find((s) => s.owned)?.id ?? '',
+      },
+    );
     this.chatgpt = new MockChatGpt(role === 'desktop', {
       changed: () => this.broadcast({ t: 'chatgpt', what: 'status' }),
       find: (id) => this.find(id),
@@ -461,6 +478,9 @@ class FixtureBackend implements MockBackend {
     // Claude Code's plugins
     const plugins = this.plugins.route(path, method, body, q);
     if (plugins) return plugins;
+    // Skills (docs/SKILLS.md)
+    const skills = this.skills.route(path, method, body, q);
+    if (skills) return skills;
     // The Claude API's keys, clients and conversations
     const claudeApi = this.claudeApi.route(path, method, body, q);
     if (claudeApi) return claudeApi;
@@ -605,6 +625,10 @@ class FixtureBackend implements MockBackend {
           owned: s.owned && s.live,
           tmux: s.control.channel === 'tmux',
         });
+        if (own) return own;
+      }
+      if (s && sub.startsWith('skills')) {
+        const own = this.skills.routeSession(id, sub, method);
         if (own) return own;
       }
       if (sub === 'browser' && method === 'GET') {

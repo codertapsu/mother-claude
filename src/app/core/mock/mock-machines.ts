@@ -63,6 +63,7 @@ const ALL_CAPABILITIES = [
   'sync',
   'introductions',
   'revokeEverywhere',
+  'skills',
 ];
 
 function json(body: unknown, status = 200): Response {
@@ -344,6 +345,7 @@ export class MockMachines {
               'workRepo',
               'introductions',
               'revokeEverywhere',
+              'skills',
             ],
           }
         : { claude: 'older' },

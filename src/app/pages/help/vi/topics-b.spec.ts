@@ -17,6 +17,7 @@ const IDS = [
   'capacity',
   'claude-code-tools',
   'plugins',
+  'skills',
   'api',
   'claude-api',
   'troubleshooting',

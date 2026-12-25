@@ -198,6 +198,11 @@ const pages: Routes = [
     loadComponent: () =>
       import('./pages/permissions/permissions.component').then((m) => m.PermissionsComponent),
   },
+  // Skills: everywhere, in projects, in sessions (docs/SKILLS.md).
+  {
+    path: 'skills',
+    loadComponent: () => import('./pages/skills/skills.component').then((m) => m.SkillsComponent),
+  },
   // Claude Code's plugins: installed, found, marketplaces (docs/PLUGINS.md).
   {
     path: 'plugins',

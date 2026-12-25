@@ -132,6 +132,23 @@ import {
   normalizeReloadAll,
   normalizeSessionPlugins,
 } from './plugins';
+import {
+  SessionSkillsView,
+  SkillDone,
+  SkillLook,
+  SkillPlace,
+  SkillRead,
+  SkillSentFile,
+  SkillSource,
+  SkillsView,
+  normalizeDone,
+  normalizeLook,
+  normalizeRead,
+  normalizeSentFiles,
+  normalizeSessionSkills,
+  normalizeSkills,
+  placeQuery,
+} from './skills';
 import type { MachineRun, RunsView } from './runs';
 import type { HostedRolesView, MachineTask, TaskRemoved, TasksView } from './tasks';
 import {
@@ -895,6 +912,101 @@ export class ApiService {
   removeMarketplace(name: string, account?: string): Promise<unknown> {
     const qs = account ? `?account=${enc(account)}` : '';
     return this.req(`/plugins/marketplaces/${enc(name)}${qs}`, { method: 'DELETE' });
+  }
+
+  // ──────────────────────────────────────────────────────────── Skills
+
+  /** `GET /api/skills`: every skill, by where it applies (docs/SKILLS.md). */
+  async getSkills(): Promise<SkillsView> {
+    return normalizeSkills(await this.req<unknown>('/skills'));
+  }
+
+  /** A session's own skills, and what its project and account give it. */
+  async getSessionSkills(id: string): Promise<SessionSkillsView> {
+    return normalizeSessionSkills(await this.req<unknown>(`/sessions/${enc(id)}/skills`), id);
+  }
+
+  /** One skill with everything in it. */
+  async getSkill(place: SkillPlace, name: string): Promise<SkillLook> {
+    return normalizeLook(await this.req<unknown>(`/skills/skill?${placeQuery(place, { name })}`));
+  }
+
+  /** One of its files (`text` null for one that is no text). */
+  getSkillFile(place: SkillPlace, name: string, path: string): Promise<{ text: string | null }> {
+    return this.req(`/skills/file?${placeQuery(place, { name, path })}`);
+  }
+
+  /** Its files whole, to add it on another computer. */
+  async getSkillFiles(place: SkillPlace, name: string): Promise<SkillSentFile[]> {
+    return normalizeSentFiles(
+      await this.req<unknown>(`/skills/files?${placeQuery(place, { name })}`),
+    );
+  }
+
+  /** Read what a source holds; nothing is added yet. */
+  async readSkills(source: SkillSource): Promise<SkillRead> {
+    return normalizeRead(await this.post<unknown>('/skills/read', source));
+  }
+
+  /** One skill that was read, with everything in it. */
+  async getReadSkill(read: string, index: number): Promise<SkillLook> {
+    return normalizeLook(await this.req<unknown>(`/skills/read/${enc(read)}/${index}`));
+  }
+
+  getReadSkillFile(read: string, index: number, path: string): Promise<{ text: string | null }> {
+    return this.req(`/skills/read/${enc(read)}/${index}/file?path=${enc(path)}`);
+  }
+
+  /** Add a skill that was read. `409 skill_exists` until `replace`. */
+  async addSkill(body: {
+    read: string;
+    index: number;
+    name: string;
+    place: SkillPlace;
+    replace?: boolean;
+  }): Promise<SkillDone> {
+    return normalizeDone(await this.post<unknown>('/skills', body));
+  }
+
+  /** Write its `SKILL.md` over. `409 skill_changed` when it is another one
+   * than `rev` says. */
+  async editSkill(body: {
+    place: SkillPlace;
+    name: string;
+    rev: string;
+    text: string;
+  }): Promise<SkillDone> {
+    return normalizeDone(
+      await this.req<unknown>('/skills/skill', { method: 'PUT', body: JSON.stringify(body) }),
+    );
+  }
+
+  /** Make it apply somewhere else (`keep`: there too). */
+  async moveSkill(body: {
+    from: SkillPlace;
+    name: string;
+    to: SkillPlace;
+    keep?: boolean;
+    replace?: boolean;
+  }): Promise<SkillDone> {
+    return normalizeDone(await this.post<unknown>('/skills/move', body));
+  }
+
+  async removeSkill(place: SkillPlace, name: string): Promise<SkillDone> {
+    return normalizeDone(await this.post<unknown>('/skills/remove', { place, name }));
+  }
+
+  async undoSkill(change: string): Promise<SkillDone> {
+    return normalizeDone(await this.post<unknown>('/skills/undo', { change }));
+  }
+
+  /** Load a running session's own skills now (`force`: also when that
+   * changes its MCP servers). */
+  async loadSessionSkills(id: string, force = false): Promise<SessionSkillsView> {
+    return normalizeSessionSkills(
+      await this.post<unknown>(`/sessions/${enc(id)}/skills/load`, force ? { force } : {}),
+      id,
+    );
   }
 
   /** Every session Mother Claude runs, between turns, reads its plugins

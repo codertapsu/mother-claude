@@ -76,6 +76,7 @@ describe('HelpComponent', () => {
       ['backups', 'data'],
       // Permissions sit with the approvals that make them.
       ['permissions', 'sessions'],
+      ['skills', 'settings'],
       ['plugins', 'settings'],
       ['settings', 'settings'],
     ]);
@@ -114,6 +115,7 @@ describe('HelpComponent', () => {
       'foreign-sessions',
       'browser',
       'claude-code-tools',
+      'skills',
       'plugins',
       'api',
       'claude-api',

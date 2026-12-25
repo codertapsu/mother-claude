@@ -950,4 +950,5 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   workRepo: 'take work on a project it does not have',
   introductions: 'be introduced to your other computers',
   revokeEverywhere: 'take Revoke everywhere',
+  skills: 'show and change its skills from here',
 };

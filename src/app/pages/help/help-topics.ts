@@ -4640,6 +4640,81 @@ const TOPICS: HelpTopicSource[] = [
     ],
   },
   {
+    id: 'skills',
+    title: 'Skills',
+    icon: 'book',
+    group: 'settings',
+    summary:
+      'Teach Claude to do something your way: in one session, in a project or in every session.',
+    intro:
+      'A skill is a short instruction Claude reads when it fits, or when you call it by its name: how you write release notes, how a PDF form is filled in. **Skills** shows the ones on this computer and adds new ones: to one session to try them, to a project, or everywhere.',
+    keywords: [
+      'skill',
+      'skills',
+      'SKILL.md',
+      'add a skill',
+      'global skill',
+      'session skill',
+      'project skill',
+      'promote',
+      'npx skills add',
+      'reload-skills',
+    ],
+    sections: [
+      {
+        heading: 'Add a skill',
+        steps: [
+          'Open **Skills** in the sidebar and press **Add a skill**. For one session, open that session and press **Add a skill…** on its **Info** tab.',
+          'Say where it comes from: **Folder or file** (a folder with a `SKILL.md` in it, a `.zip` or a `.skill` file), **GitHub** (the address of a public repository or of a folder in one), or **Write it**.',
+          'Look at it. Mother Claude shows the whole text and every file, and says when a skill runs commands by itself, uses tools without asking you, or brings programs.',
+          'Choose where it should work and press **Add it**.',
+        ],
+        points: [
+          'A repository or a folder with several skills offers each of them.',
+          'A skill tells Claude what to do and can bring programs: add only skills you trust. Adding and changing skills works on the computer itself, or from a device allowed to take dangerous actions.',
+        ],
+        links: [{ label: 'Open Skills', path: '/skills' }],
+      },
+      {
+        heading: 'Where a skill works',
+        points: [
+          '**Only this session**: the session keeps it when you continue it, restart it, switch its account or fork it here. You call it with `/session:` and its name. When a turn is running, the session gets its first skill as that turn ends.',
+          '**This project**: every session in the project’s folder. It is saved in the project, in `.claude/skills`, so whoever works on the project gets it too once you commit it.',
+          '**Everywhere**: every session on this computer, also the ones in a terminal or an editor. With several Claude accounts, each account keeps its own skills.',
+          'A session that runs in a terminal or an editor can’t get a skill for itself alone. Add it to its project, or continue the session here first.',
+        ],
+      },
+      {
+        heading: 'From one session to everywhere, and back',
+        steps: [
+          'Open the skill, on the session’s **Info** tab or on **Skills**.',
+          'Press **Use it elsewhere…** and choose the project or everywhere.',
+          'Press **Move it there**. Tick **Keep it where it is too** to copy it instead.',
+        ],
+        points: [
+          'The same way back takes a skill from everywhere to one project or one session.',
+          '**Copy to another computer…** puts it on a paired computer, for every session there. That computer must allow dangerous actions from this one.',
+        ],
+      },
+      {
+        heading: 'Change, remove and undo',
+        points: [
+          '**Edit** changes the text of a skill, **Remove…** takes it away.',
+          '**Recent changes** on **Skills** undoes each change for a week. It never writes over something you changed since.',
+          'A skill marked **Link** lives in another folder: change it there. Here you can copy it or remove the link.',
+          'Skills from claude.ai are added and removed on claude.ai; skills of a plugin come and go with the plugin.',
+        ],
+      },
+      {
+        heading: 'A session doesn’t use a new skill',
+        points: [
+          'The sessions Mother Claude runs read their skills again after each change. In a terminal, Claude Code notices by itself; if it doesn’t, type `/reload-skills` there.',
+          'Claude decides by the skill’s description when it fits. Say there what the skill is for and when to use it, or call it by its name.',
+        ],
+      },
+    ],
+  },
+  {
     id: 'plugins',
     title: 'Plugins',
     icon: 'puzzle',

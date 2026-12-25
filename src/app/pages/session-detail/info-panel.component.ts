@@ -46,6 +46,7 @@ import {
 } from '../../shared/session-settings';
 import { StatusPillComponent } from '../../shared/status-pill.component';
 import { SessionPluginsComponent } from './session-plugins.component';
+import { SessionSkillsComponent } from './session-skills.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import {
   accessLabel,
@@ -67,9 +68,10 @@ import { SessionContext } from './session-context';
  * cost, context, timestamps, where its files are (each path copyable, its
  * folder shown on the desktop); the Claude plan's usage; what can be done
  * with it and why not (limits with their fixes); a running session's MCP
- * servers and plugins, with *Reconnect* and *Reload plugins* — the one
- * place for actions here, since they say why a tool is missing
- * (`mc-session-plugins`); its moves between computers. A ChatGPT
+ * servers and plugins, with *Reconnect* and *Reload plugins*
+ * (`mc-session-plugins`), and its skills, with *Add a skill…*
+ * (`mc-session-skills`) — the places for actions here, since they say why a
+ * tool or a skill is missing; its moves between computers. A ChatGPT
  * conversation has what it may do and ChatGPT's plan instead, and none of
  * Claude Code's own settings, plugins and costs. What can be done with it is the
  * header's ⋮ menu (continue, rename, move, delete, the terminal view,
@@ -90,6 +92,7 @@ import { SessionContext } from './session-context';
     PlanMeterComponent,
     PlanUsageComponent,
     SessionPluginsComponent,
+    SessionSkillsComponent,
     StatusPillComponent,
     TimeAgoComponent,
     TPipe,
@@ -385,6 +388,9 @@ import { SessionContext } from './session-context';
         <mc-cap-limits [session]="s" />
       </section>
 
+      @if (!ctx.chatGpt()) {
+        <mc-session-skills />
+      }
       @if (s.live && !ctx.chatGpt()) {
         <mc-session-plugins />
       }

@@ -74,6 +74,7 @@ describe('MoreComponent', () => {
       'Accounts',
       'Backups',
       'Permissions',
+      'Skills',
       'Plugins',
       'Settings',
       'Help',
@@ -86,6 +87,7 @@ describe('MoreComponent', () => {
       '/accounts',
       '/backups',
       '/permissions',
+      '/skills',
       '/plugins',
       '/settings',
       '/help',
@@ -109,7 +111,7 @@ describe('MoreComponent', () => {
       ]),
     ).toEqual([
       ['Connections', 'Computers', 'Phone & devices', 'Browser', 'HTTP API'],
-      ['Manage', 'Accounts', 'Backups', 'Permissions', 'Plugins', 'Settings'],
+      ['Manage', 'Accounts', 'Backups', 'Permissions', 'Skills', 'Plugins', 'Settings'],
       ['', 'Help'],
     ]);
     expect([...el.querySelectorAll('h2')].map((h) => text(h))).toEqual(['Connections', 'Manage']);

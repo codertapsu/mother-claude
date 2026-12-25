@@ -1721,6 +1721,78 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       },
     ],
   },
+  skills: {
+    id: 'skills',
+    title: 'Kỹ năng',
+    icon: 'book',
+    group: 'settings',
+    summary:
+      'Dạy Claude làm một việc theo cách của bạn: trong một phiên, trong một dự án hoặc trong mọi phiên.',
+    intro:
+      'Kỹ năng là một bản hướng dẫn ngắn mà Claude đọc khi phù hợp, hoặc khi bạn gọi tên nó: cách bạn viết ghi chú phát hành, cách điền một biểu mẫu PDF. **Kỹ năng** cho xem các kỹ năng trên máy tính này và thêm kỹ năng mới: vào một phiên để thử, vào một dự án, hoặc cho mọi nơi.',
+    keywords: [
+      'kỹ năng',
+      'thêm kỹ năng',
+      'kỹ năng cho mọi phiên',
+      'kỹ năng của phiên',
+      'kỹ năng của dự án',
+      'đưa ra mọi nơi',
+      'hướng dẫn cho Claude',
+    ],
+    sections: [
+      {
+        heading: 'Thêm một kỹ năng',
+        steps: [
+          'Mở **Kỹ năng** trong thanh bên và nhấn **Thêm kỹ năng**. Để thêm cho một phiên, mở phiên đó và nhấn **Thêm kỹ năng…** ở thẻ **Thông tin**.',
+          'Chọn nguồn: **Thư mục hoặc tệp** (thư mục có `SKILL.md` bên trong, tệp `.zip` hoặc `.skill`), **GitHub** (địa chỉ của một kho công khai hoặc của một thư mục trong kho), hoặc **Tự viết**.',
+          'Xem kỹ năng đó. Mother Claude hiện toàn bộ văn bản và mọi tệp, và cho biết khi một kỹ năng tự chạy lệnh, dùng công cụ mà không hỏi bạn, hoặc mang theo chương trình.',
+          'Chọn nơi nó hoạt động rồi nhấn **Thêm**.',
+        ],
+        points: [
+          'Một kho hoặc một thư mục có nhiều kỹ năng sẽ đưa ra từng kỹ năng để bạn chọn.',
+          'Kỹ năng bảo Claude phải làm gì và có thể mang theo chương trình: chỉ thêm kỹ năng bạn tin cậy. Việc thêm và thay đổi kỹ năng làm được trên chính máy tính, hoặc từ thiết bị được phép làm các thao tác nguy hiểm.',
+        ],
+        links: [{ label: 'Mở Kỹ năng', path: '/skills' }],
+      },
+      {
+        heading: 'Kỹ năng hoạt động ở đâu',
+        points: [
+          '**Chỉ phiên này**: phiên giữ kỹ năng khi bạn tiếp tục, khởi động lại, đổi tài khoản hoặc rẽ nhánh nó ở đây. Bạn gọi nó bằng `/session:` và tên của nó. Nếu một lượt đang chạy, phiên nhận kỹ năng đầu tiên khi lượt đó kết thúc.',
+          '**Dự án này**: mọi phiên trong thư mục của dự án. Kỹ năng được lưu trong dự án, ở `.claude/skills`, nên ai làm việc với dự án cũng có nó sau khi bạn commit.',
+          '**Mọi nơi**: mọi phiên trên máy tính này, kể cả các phiên trong terminal hoặc trình soạn thảo. Khi có nhiều tài khoản Claude, mỗi tài khoản giữ kỹ năng riêng.',
+          'Phiên chạy trong terminal hoặc trình soạn thảo không nhận được kỹ năng cho riêng nó. Hãy thêm vào dự án của phiên, hoặc tiếp tục phiên ở đây trước.',
+        ],
+      },
+      {
+        heading: 'Từ một phiên ra mọi nơi, và ngược lại',
+        steps: [
+          'Mở kỹ năng, ở thẻ **Thông tin** của phiên hoặc ở **Kỹ năng**.',
+          'Nhấn **Dùng ở nơi khác…** và chọn dự án hoặc mọi nơi.',
+          'Nhấn **Chuyển sang đó**. Đánh dấu **Vẫn giữ nó ở chỗ hiện tại** nếu bạn muốn sao chép.',
+        ],
+        points: [
+          'Cũng theo cách đó, bạn đưa một kỹ năng từ mọi nơi về một dự án hoặc một phiên.',
+          '**Sao chép sang máy khác…** đặt nó lên một máy đã ghép nối, cho mọi phiên ở đó. Máy ấy phải cho phép máy này làm các thao tác nguy hiểm.',
+        ],
+      },
+      {
+        heading: 'Sửa, gỡ bỏ và hoàn tác',
+        points: [
+          '**Sửa** thay đổi văn bản của kỹ năng, **Gỡ bỏ…** bỏ nó đi.',
+          '**Thay đổi gần đây** ở **Kỹ năng** hoàn tác từng thay đổi trong một tuần. Việc hoàn tác không bao giờ ghi đè lên những gì bạn đã sửa sau đó.',
+          'Kỹ năng có dấu **Liên kết** nằm ở một thư mục khác: hãy sửa ở đó. Ở đây bạn có thể sao chép nó hoặc gỡ liên kết.',
+          'Kỹ năng từ claude.ai được thêm và gỡ trên claude.ai; kỹ năng của một plugin đến và đi cùng plugin đó.',
+        ],
+      },
+      {
+        heading: 'Một phiên không dùng kỹ năng mới',
+        points: [
+          'Các phiên do Mother Claude chạy đọc lại kỹ năng sau mỗi thay đổi. Trong terminal, Claude Code tự nhận ra; nếu không, hãy gõ `/reload-skills` ở đó.',
+          'Claude dựa vào phần mô tả của kỹ năng để biết khi nào nó phù hợp. Hãy nói ở đó kỹ năng dùng để làm gì và khi nào nên dùng, hoặc gọi thẳng tên nó.',
+        ],
+      },
+    ],
+  },
   plugins: {
     id: 'plugins',
     title: 'Plugin',

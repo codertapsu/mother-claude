@@ -15,6 +15,7 @@ import runs from './runs.json';
 import sessions from './sessions.json';
 import shared from './shared.json';
 import shell from './shell.json';
+import skills from './skills.json';
 
 /**
  * Vietnamese: English text → Tiếng Việt, one file per area of the app
@@ -37,6 +38,7 @@ export const VI: Dict = {
   ...runs,
   ...permissions,
   ...plugins,
+  ...skills,
   ...sessions,
   ...claudeApi,
   ...chatgpt,

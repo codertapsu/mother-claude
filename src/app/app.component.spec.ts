@@ -97,6 +97,7 @@ describe('AppComponent: the navigation, from the map', () => {
       '/accounts',
       '/backups',
       '/permissions',
+      '/skills',
       '/plugins',
       '/settings',
     ]);
@@ -116,7 +117,7 @@ describe('AppComponent: the navigation, from the map', () => {
       '—',
       ['Connections', 'Computers', 'Phone & devices', 'Browser', 'HTTP API'],
       '—',
-      ['Manage', 'Accounts', 'Backups', 'Permissions', 'Plugins', 'Settings'],
+      ['Manage', 'Accounts', 'Backups', 'Permissions', 'Skills', 'Plugins', 'Settings'],
     ]);
     for (const group of nav.querySelectorAll('.nav-group')) {
       expect(group.getAttribute('role')).toBe('group');

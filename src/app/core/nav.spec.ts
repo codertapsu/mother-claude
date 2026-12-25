@@ -92,7 +92,7 @@ describe('the map (core/nav.ts)', () => {
         'Connections',
         ['Computers', 'Phone & devices', 'Sessions started elsewhere', 'Browser', 'HTTP API'],
       ],
-      ['Manage', ['Accounts', 'Backups', 'Permissions', 'Plugins', 'Settings']],
+      ['Manage', ['Accounts', 'Backups', 'Permissions', 'Skills', 'Plugins', 'Settings']],
     ]);
     // ChatGPT joins the work where there is one to use, on a phone too.
     const has = { chatgpt: true };
@@ -155,6 +155,7 @@ describe('the map (core/nav.ts)', () => {
       ['Accounts', '/accounts'],
       ['Backups', '/backups'],
       ['Permissions', '/permissions'],
+      ['Skills', '/skills'],
       ['Plugins', '/plugins'],
       ['Settings', '/settings'],
     ]);
@@ -171,6 +172,7 @@ describe('the map (core/nav.ts)', () => {
       'accounts',
       'backups',
       'permissions',
+      'skills',
       'plugins',
       'settings',
     ]);
@@ -187,6 +189,7 @@ describe('the map (core/nav.ts)', () => {
         ['http-api', 'code'],
         ['backups', 'cloud'],
         ['permissions', 'shield'],
+        ['skills', 'book'],
         ['plugins', 'puzzle'],
       ]),
     );
@@ -243,6 +246,7 @@ describe('the map (core/nav.ts)', () => {
       'http-api',
       'backups',
       'permissions',
+      'skills',
       'plugins',
       'settings',
     ]) {
@@ -265,6 +269,7 @@ describe('the map (core/nav.ts)', () => {
       'Accounts',
       'Backups',
       'Permissions',
+      'Skills',
       'Plugins',
       'Settings',
       'Help',
@@ -277,6 +282,7 @@ describe('the map (core/nav.ts)', () => {
       'accounts',
       'backups',
       'permissions',
+      'skills',
       'plugins',
       'settings',
       'help',

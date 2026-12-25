@@ -253,6 +253,16 @@ export const PLACES: readonly NavPlace[] = [
     help: 'permissions',
     sections: ['permissions'],
   },
+  // Skills: for one session, a project, every session (docs/SKILLS.md).
+  {
+    id: 'skills',
+    path: '/skills',
+    label: 'Skills',
+    icon: 'book',
+    group: 'manage',
+    help: 'skills',
+    sections: ['skills'],
+  },
   // Claude Code's plugins (docs/PLUGINS.md); a phone reads them.
   {
     id: 'plugins',
