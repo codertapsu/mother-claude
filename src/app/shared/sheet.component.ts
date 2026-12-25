@@ -172,14 +172,23 @@ export class SheetComponent {
         this.returnFocus = null;
       }
     });
-    // A click on the dialog box itself (not its panel) is a backdrop click.
+    // A click on the dialog box itself (not its panel) is a backdrop click —
+    // one that began there: letting go of a text being selected outside the
+    // panel is none.
     effect((onCleanup) => {
       const el = this.dlg().nativeElement;
+      let began: EventTarget | null = el;
+      const onDown = (e: PointerEvent) => (began = e.target);
       const onClick = (e: MouseEvent) => {
-        if (e.target === el) this.closed.emit();
+        if (e.target === el && began === el) this.closed.emit();
+        began = el;
       };
+      el.addEventListener('pointerdown', onDown);
       el.addEventListener('click', onClick);
-      onCleanup(() => el.removeEventListener('click', onClick));
+      onCleanup(() => {
+        el.removeEventListener('pointerdown', onDown);
+        el.removeEventListener('click', onClick);
+      });
     });
     inject(DestroyRef).onDestroy(() => {
       const el = this.dlg().nativeElement;
@@ -188,6 +197,8 @@ export class SheetComponent {
   }
 
   protected onCancel(e: Event): void {
+    // A file field inside says `cancel` too, when nothing was chosen.
+    if (e.target !== e.currentTarget) return;
     // Escape: let the parent decide (it owns `open`).
     e.preventDefault();
     this.closed.emit();
