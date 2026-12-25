@@ -69,7 +69,8 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A call that takes longer than this is answered as an event stream, for a
 /// client that takes one: Claude Code gives a request up that got no answer
 /// at all within 60 s, whatever its tool may take (verified on CLI 2.1.358),
-/// and with it goes what the tool was doing for it.
+/// and with it goes what the tool was doing for it. As often such a call
+/// tells its progress from then on.
 pub const STREAM_AFTER: Duration = Duration::from_secs(20);
 /// How often such a stream says that it is alive.
 const STREAM_ALIVE: Duration = Duration::from_secs(15);
@@ -524,6 +525,7 @@ async fn post_mcp(
     };
     drop(body);
     let after = Duration::from_millis(state.mcp.stream_after.load(Ordering::Relaxed));
+    let tokens = progress_tokens(&parsed);
     let mut exchange = Exchange::new(state, ctx, &headers);
     // (On the heap: what takes long goes on in the answer's body.)
     let mut answer = Box::pin(async move {
@@ -548,7 +550,7 @@ async fn post_mcp(
     match in_time {
         Some((Some(v), client)) => json_response(StatusCode::OK, &v, client.as_deref()),
         Some((None, _)) => accepted(),
-        None => streamed(answer),
+        None => streamed(answer, tokens, after),
     }
 }
 
@@ -559,16 +561,59 @@ fn takes_stream(headers: &HeaderMap) -> bool {
         .any(|v| v.to_ascii_lowercase().contains("text/event-stream"))
 }
 
+/// The progress tokens of a body's requests (`_meta.progressToken`).
+fn progress_tokens(body: &Body) -> Vec<Value> {
+    let messages = match body {
+        Body::Single(m) => std::slice::from_ref(m),
+        Body::Batch(all) => all,
+    };
+    let tokens = messages.iter().filter_map(|m| match m {
+        Message::Request { params, .. } => params.pointer("/_meta/progressToken"),
+        _ => None,
+    });
+    tokens
+        .filter(|t| t.is_string() || t.is_number())
+        .cloned()
+        .collect()
+}
+
 /// An answer that takes long, as an event stream: open at once, a sign of
-/// life now and then, and what it comes to as its one event. The work ends
-/// with it when the client goes, as it does with a plain answer.
+/// life now and then, and what it comes to as its last event. Before that,
+/// each time `every` has passed, a progress notification for each of the
+/// `tokens`: Claude Code gives a call up that it hears neither an answer nor
+/// progress of for 5 minutes, and a comment is no progress (verified on CLI
+/// 2.1.358). The work ends with the stream when the client goes, as it does
+/// with a plain answer.
 fn streamed(
     answer: impl Future<Output = (Option<Value>, Option<String>)> + Send + 'static,
+    tokens: Vec<Value>,
+    every: Duration,
 ) -> Response {
-    let events = futures_util::stream::once(answer).filter_map(|(reply, _)| async move {
-        let event = |v: Value| Event::default().event("message").data(v.to_string());
-        reply.map(|v| Ok::<_, Infallible>(event(v)))
+    use futures_util::stream;
+    fn event(v: Value) -> Option<Event> {
+        Some(Event::default().event("message").data(v.to_string()))
+    }
+    // (`None`: the answer is there, and so nothing works any more.)
+    let answer = stream::once(answer)
+        .flat_map(|(reply, _)| stream::iter(reply.and_then(event).map(Some)))
+        .chain(stream::once(async { None }));
+    let working = stream::unfold(0u64, move |n| async move {
+        tokio::time::sleep(every).await;
+        Some((n + 1, n + 1))
     });
+    let working = working.flat_map(move |n| {
+        let told = |t: &Value| {
+            event(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": { "progressToken": t, "progress": n },
+            }))
+        };
+        stream::iter(tokens.iter().map(told).collect::<Vec<_>>())
+    });
+    let events = stream::select(answer, working)
+        .take_while(|e| std::future::ready(e.is_some()))
+        .filter_map(|e| std::future::ready(e.map(Ok::<_, Infallible>)));
     let alive = KeepAlive::new().interval(STREAM_ALIVE).text("working");
     let mut resp = Sse::new(events).keep_alive(alive).into_response();
     no_store(&mut resp);

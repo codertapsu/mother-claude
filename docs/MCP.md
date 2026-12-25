@@ -24,13 +24,15 @@ helper, the token file), `api.rs` (the dashboard's panel), `session_tool.rs`
   server opens no stream of its own.
 * **A call that takes longer than 20 s** is answered as an event stream
   (`text/event-stream`), for a client whose `Accept` takes one: open at once, a
-  comment every 15 s, and the answer as its one `message` event
-  (`mcp::server::streamed`). Claude Code gives a request up that got no answer at
-  all within 60 s ("The operation timed out."), whatever its tool may take, and
-  what the tool was doing for it ends with it; once an answer has begun it waits
-  for as long as the tool needs (both verified on CLI 2.1.358 with a tool of
-  75 s). A picture, a question to another session and a run on another computer
-  often take longer.
+  comment every 15 s, for a call that named a progress token
+  (`_meta.progressToken`, as Claude Code's do) a `notifications/progress` every
+  20 s, and the answer as its last `message` event (`mcp::server::streamed`).
+  Claude Code gives a request up that got no answer at all within 60 s ("The
+  operation timed out."), whatever its tool may take, and one it hears neither an
+  answer nor progress of for 5 minutes ("sent no response or progress for 300s"),
+  a comment not counting; what the tool was doing for it ends with it (both
+  verified on CLI 2.1.358). A picture, a question to another session and a run on
+  another computer often take longer.
 * Methods: `initialize`, `ping`, `tools/list` (one page; any cursor is
   -32602), `tools/call`; `notifications/cancelled` stops an in-flight call of
   the same client. Anything else is -32601 (Claude Code's `server/discover`

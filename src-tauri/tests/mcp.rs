@@ -887,6 +887,30 @@ async fn a_long_call_is_answered_in_time_as_a_stream() {
     assert_eq!((&v["id"], word(&v)), (&json!(5), json!("Here\nit is.")));
     assert!(f.st.mcp.recent_calls()[0].ok);
 
+    // One that named a progress token tells its progress meanwhile, or
+    // Claude Code would give it up after 5 minutes.
+    let call = json!({
+        "name": "slow", "arguments": { "ms": 700 }, "_meta": { "progressToken": 7 },
+    });
+    let r = f
+        .post(&rpc(json!(6), "tools/call", call))
+        .header("accept", both);
+    let said = r.send().await.unwrap().text().await.unwrap();
+    let data = said.lines().filter_map(|l| l.strip_prefix("data: "));
+    let mut told: Vec<Value> = data.map(|d| serde_json::from_str(d).unwrap()).collect();
+    let last = told.pop().unwrap();
+    assert_eq!(
+        (&last["id"], word(&last)),
+        (&json!(6), json!("Here\nit is."))
+    );
+    assert!((2..=6).contains(&told.len()), "{said}");
+    for (i, v) in told.iter().enumerate() {
+        assert_eq!(v["method"], "notifications/progress");
+        assert!(v.get("id").is_none());
+        let params = json!({ "progressToken": 7, "progress": i + 1 });
+        assert_eq!(v["params"], params);
+    }
+
     // A quick one is what it was, and so is any for a client that takes no
     // stream.
     for (ms, accept) in [(0, both), (400, "application/json")] {

@@ -1208,7 +1208,7 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   this machine's, `503` while Settings › Claude Code tools is off. JSON-RPC,
   JSON answers, but an event stream for a call that takes longer than 20 s
   (`server::streamed`: Claude Code gives up what got no answer at all within
-  60 s). Tools register in `mcp::registry()` (`mcp/mod.rs`
+  60 s, and what it hears no progress of for 5 minutes). Tools register in `mcp::registry()` (`mcp/mod.rs`
   is the contract); a tool's failure is an `isError` result, never a
   protocol error, and a tool never panics (release builds abort).
 - **Principal `Mcp`**: the per-launch `mcm_…` token in `<app data>/mcp.token`
