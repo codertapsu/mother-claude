@@ -222,8 +222,8 @@ fn in_own_skills(raw: &str, skills: &[PathBuf], env: &DangerEnv) -> bool {
     own(&lexical) && own(&resolved)
 }
 
-/// Programs that only show a file.
-const SHOW: [&str; 16] = [
+/// Programs that only show a file, whatever else they are told.
+const SHOW: [&str; 15] = [
     "cat",
     "head",
     "tail",
@@ -232,7 +232,6 @@ const SHOW: [&str; 16] = [
     "file",
     "stat",
     "grep",
-    "rg",
     "nl",
     "type",
     "dir",
@@ -260,9 +259,10 @@ const RUN: [&str; 13] = [
 
 /// Whether all that is wrong with a command is that it names a file of its
 /// session's own skills, to show it or to run it: one plain command (no
-/// second one, no redirection), the script straight behind the program that
-/// runs it, and nothing else of Mother Claude's in it. What such a script
-/// does, the person was shown before the session got it.
+/// second one, no redirection, nothing a shell fills in), a program by its
+/// bare name, the script straight behind the one that runs it, and nothing
+/// else of Mother Claude's in it. What such a script does, the person was
+/// shown before the session got it.
 fn uses_own_skill(command: &str, skills: &[PathBuf], env: &DangerEnv, windows: bool) -> bool {
     let command = command.trim();
     // PowerShell starts a quoted path with `&`.
@@ -270,8 +270,15 @@ fn uses_own_skill(command: &str, skills: &[PathBuf], env: &DangerEnv, windows: b
         true => command.strip_prefix("& ").unwrap_or(command),
         false => command,
     };
-    let more = |c: char| ";|&<>$`(){}\n\r*?".contains(c);
-    if skills.is_empty() || command.contains(more) || command.contains("..") {
+    // What a shell would not take as it stands (PowerShell: a list's comma, a
+    // curly quote, a splat, a variable of cmd.exe) — and white space that is
+    // none to a shell: what is before it and behind it is one word there.
+    let filled = |c: char| {
+        ";|&<>$`(){}[]*?!".contains(c)
+            || (c != ' ' && c != '\t' && (c.is_whitespace() || c.is_control()))
+            || (windows && (",@%^".contains(c) || ('\u{2018}'..='\u{201f}').contains(&c)))
+    };
+    if skills.is_empty() || command.contains(filled) || command.contains("..") {
         return false;
     }
     let Some(words) = words(command, windows) else {
@@ -281,18 +288,25 @@ fn uses_own_skill(command: &str, skills: &[PathBuf], env: &DangerEnv, windows: b
     let Some((program, rest)) = words.split_first() else {
         return false;
     };
-    let name = command_text(program, windows);
-    let name = name.rsplit('/').next().unwrap_or(&name);
-    let name = name.strip_suffix(".exe").unwrap_or(name);
+    // Its bare name: neither a file of that name somewhere, nor a variable set
+    // for the command behind it (`A=/cat cp …`).
+    let bare = !program.contains(['/', '\\', '=', ':']);
+    let name = program.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
     let version = |c: char| c.is_ascii_digit() || c == '.';
-    let runs = RUN.contains(&name) || RUN.contains(&name.trim_end_matches(version));
+    let kind = name.trim_end_matches(version);
+    let runs = RUN.contains(&name) || RUN.contains(&kind);
+    let run = |w: &String| match kind {
+        "bun" | "deno" => w == "run",
+        "pwsh" | "powershell" => w.eq_ignore_ascii_case("-file"),
+        _ => false,
+    };
     let script = match rest {
-        [run, script, ..] if matches!(run.to_ascii_lowercase().as_str(), "run" | "-file") => {
-            Some(script)
-        }
+        [first, second, ..] if run(first) => Some(second),
         rest => rest.first(),
     };
-    if !(own(program) || SHOW.contains(&name) || (runs && script.is_some_and(own))) {
+    let fine = bare && (SHOW.contains(&name) || (runs && script.is_some_and(own)));
+    if !(own(program) || fine) {
         return false;
     }
     let others: Vec<&str> = words
@@ -304,20 +318,33 @@ fn uses_own_skill(command: &str, skills: &[PathBuf], env: &DangerEnv, windows: b
 }
 
 /// The words of a plain command, without their quotes; `None` when a quote
-/// never closes. On Windows a `\` is part of a path.
+/// never closes. On Windows a `\` is part of a path, and two shells may read
+/// the command: `None` too where they part it otherwise — a quote within a
+/// word (PowerShell ends the word there), a `\` before a quote (Git Bash takes
+/// the quote for a letter).
 fn words(command: &str, windows: bool) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     let (mut word, mut quote) = (None::<String>, None);
-    let mut chars = command.chars();
+    let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
         match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
+            (Some(q), c) if c == q => {
+                if windows && chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                    return None;
+                }
+                quote = None;
+            }
+            (None, '"' | '\'') if windows && word.is_some() => return None,
             (None, '"' | '\'') => {
                 quote = Some(c);
                 word.get_or_insert_default();
             }
-            (q, '\\') if !windows && q != Some('\'') => {
-                word.get_or_insert_default().push(chars.next()?);
+            (_, '\\') if windows && matches!(chars.peek(), Some('"' | '\'')) => return None,
+            (None, '\\') if !windows => word.get_or_insert_default().push(chars.next()?),
+            // Within these quotes it stands for itself before most letters.
+            (Some('"'), '\\') if !windows => {
+                let kept = chars.next_if(|c| "\"\\$`".contains(*c)).unwrap_or('\\');
+                word.get_or_insert_default().push(kept);
             }
             (None, c) if c.is_whitespace() => out.extend(word.take()),
             (_, c) => word.get_or_insert_default().push(c),
@@ -419,7 +446,7 @@ pub fn sensitive_folder(raw: &str, env: &DangerEnv) -> Option<String> {
 /// Mac's, Windows'): in lower case, with the letters such a disk takes for
 /// two or for another one, without the marks a Mac's older one passes over
 /// and without the ending Windows drops (`.claude.`, `.claude::$DATA`).
-fn as_read(name: &str) -> String {
+pub(crate) fn as_read(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars() {
         match c {
@@ -1228,8 +1255,44 @@ mod tests {
             format!("rm -rf '{}'", own("")),
             format!("cat '{}", own("SKILL.md")),
             format!("python3 '{script}' --out='{}'", own("SKILL.md")),
+            // Another program than it reads like, or one that runs a file.
+            format!("A=/cat cp evil.md '{}'", own("SKILL.md")),
+            format!("./cat '{}'", own("SKILL.md")),
+            format!("/tmp/cat '{}'", own("SKILL.md")),
+            format!("bash run '{}'", own("SKILL.md")),
+            format!("python3 run '{script}'"),
+            format!("bun run run '{script}'"),
+            format!("rg --pre ./x.sh . '{}'", own("")),
+            // What a shell makes of it.
+            format!("cat '{}'/.[.]/.[.]/devices.json", own("")),
+            format!("cat '{}'/{{a,b}}", own("")),
+            format!("cat '{}' !$", own("SKILL.md")),
+            // One word to a shell, where a no-break space stands.
+            format!("cat\u{a0}/tmp/x '{}'", own("SKILL.md")),
+            format!("cat\u{2003}'{}'", own("SKILL.md")),
         ] {
             assert!(run(command.clone()).is_some(), "{command}");
+        }
+        // As PowerShell reads it.
+        let windows = |command: String| {
+            let skills = own_skills(one, &e);
+            uses_own_skill(&command, &skills, &e, true)
+        };
+        assert!(windows(format!("gc '{}'", own("SKILL.md"))));
+        assert!(windows(format!("pwsh -File '{script}' in.pdf")));
+        assert!(windows(format!("python \"{script}\" --page 3")));
+        for command in [
+            // Two words to PowerShell, or a quote that Git Bash reads as a
+            // letter: the rest is another file.
+            format!("python '{script}'{devices}"),
+            format!("cat \"{}\\\"\" {devices} \\\"", own("SKILL.md")),
+            format!("cat x\"{}\"", own("SKILL.md")),
+            format!("gc '{}','{devices}'", own("SKILL.md")),
+            format!("gc \u{201c}{}\u{201d}", own("SKILL.md")),
+            format!("gc '{}' @x", own("SKILL.md")),
+            format!("python -File '{script}'"),
+        ] {
+            assert!(!windows(command.clone()), "{command}");
         }
         // For another session they are somebody else's.
         let mut i = item("Read", json!({ "file_path": own("SKILL.md") }));
