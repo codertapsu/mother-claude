@@ -511,6 +511,9 @@ pub struct OwnedLive {
     pub plugin_errors: Vec<String>,
     /// `plugins` says what it loaded: a turn started or a reload answered.
     pub plugins_known: bool,
+    /// It was given the folder of its own skills (`claude::skills::live`), at
+    /// its launch or since.
+    pub skills_pack: bool,
 }
 
 /// Mother Claude's setting changes on an owned session, counted, so a
@@ -1120,6 +1123,33 @@ impl ControlRegistry {
             (None, Some(resume)) if !opts.fork => resume.clone(),
             _ => Uuid::new_v4().to_string(),
         };
+        // A fork takes its session's own skills along (docs/SKILLS.md).
+        let source = opts.resume.clone().filter(|r| opts.fork && *r != id);
+        let Some(source) = source else {
+            return self.launch(state, id, opts).await;
+        };
+        let (st, to) = (state.clone(), id.clone());
+        let carried = tokio::task::spawn_blocking(move || {
+            crate::claude::skills::live::carry(&st, &source, &to)
+        });
+        let copied = match carried.await {
+            Ok(Ok(copied)) => copied,
+            Ok(Err(e)) => {
+                tracing::warn!(session = %id, error = %e, "a fork starts without its session's own skills");
+                crate::claude::skills::live::drop_copy(state, &id);
+                false
+            }
+            Err(_) => false,
+        };
+        let launched = self.launch(state, id.clone(), opts).await;
+        if launched.is_err() && copied && !self.controls(&id) {
+            crate::claude::skills::live::drop_copy(state, &id);
+        }
+        launched
+    }
+
+    /// [`Self::spawn`], once its id is known.
+    async fn launch(&self, state: &AppState, id: String, opts: SpawnOptions) -> Result<String> {
         let permission_mode = opts
             .permission_mode
             .clone()
@@ -1150,6 +1180,10 @@ impl ControlRegistry {
         // Mother Claude's tools (docs/MCP.md): its plugin, given inline to a
         // Path B session.
         let plugin_dir = crate::mcp::plugin::owned_plugin_dir();
+        // Its own skills (docs/SKILLS.md): a fork's are a copy of its
+        // session's.
+        let skills_dir = crate::claude::skills::live::launch_dir(state, &id);
+        let plugin_dirs = [plugin_dir.as_deref(), skills_dir.as_deref()];
         let mut driver = Driver::Stream;
         let mut child = match entry {
             Some(entry) => {
@@ -1171,13 +1205,13 @@ impl ControlRegistry {
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "sidecar failed to start; using Path B");
-                        headless_command(&id, &opts, &permission_mode, plugin_dir.as_deref())
+                        headless_command(&id, &opts, &permission_mode, &plugin_dirs)
                             .spawn()
                             .context("failed to spawn claude (Path B fallback)")?
                     }
                 }
             }
-            None => headless_command(&id, &opts, &permission_mode, plugin_dir.as_deref())
+            None => headless_command(&id, &opts, &permission_mode, &plugin_dirs)
                 .spawn()
                 .with_context(|| format!("failed to spawn `{}`", crate::claude::claude_bin()))?,
         };
@@ -1222,6 +1256,7 @@ impl ControlRegistry {
                 effort: opts.effort.clone(),
                 thinking: OwnedThinking::from_option(opts.thinking.as_deref()),
                 bypass_available: opts.allow_bypass,
+                skills_pack: skills_dir.is_some() && driver == Driver::Stream,
                 activity: Activity {
                     since: Some(started_at),
                     ..Activity::new(ActivityKind::Starting, "Starting")
@@ -2631,6 +2666,10 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
     );
     // A pause waiting for a safe moment takes the turn's end.
     crate::claude::usage_guard::poke(state, &h.id);
+    // So do skills added to this session meanwhile.
+    if !still_busy {
+        crate::claude::skills::live::turn_ended(state, &h.id);
+    }
 }
 
 // ───────────────────────── CLI → host control requests ─────────────────────────
@@ -3011,7 +3050,7 @@ fn headless_command(
     id: &str,
     opts: &SpawnOptions,
     permission_mode: &str,
-    plugin_dir: Option<&str>,
+    plugin_dirs: &[Option<&str>],
 ) -> tokio::process::Command {
     let mut c = crate::proc::command(crate::claude::claude_bin());
     c.args(headless_args(id, opts, permission_mode));
@@ -3033,8 +3072,8 @@ fn headless_command(
     // Mother Claude's tools (docs/MCP.md): the plugin loaded inline, so its
     // MCP server is the session's under the names every session sees (an
     // installed copy is shadowed, never loaded twice), and the session's id
-    // for the plugin's headers helper.
-    if let Some(dir) = plugin_dir {
+    // for the plugin's headers helper. Then the folder of its own skills.
+    for dir in plugin_dirs.iter().flatten() {
         c.arg("--plugin-dir").arg(dir);
     }
     c.env(crate::mcp::plugin::SESSION_ENV, id);

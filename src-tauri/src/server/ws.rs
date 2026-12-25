@@ -210,6 +210,10 @@ pub enum ServerEvent {
     /// `{t:"usageGuard"}` — refetch `GET /api/usage-guard`
     /// (`claude::usage_guard`).
     UsageGuard,
+    /// A skill was added, changed, moved or removed, or a session got its
+    /// own (everyone): `{t:"skills"}` — refetch `GET /api/skills` or a
+    /// session's (`claude::skills`, docs/SKILLS.md).
+    Skills,
     /// The pinned sessions changed (everyone): `{t:"pins"}` — refetch `GET
     /// /api/pins` (`server::pins`).
     Pins,
@@ -275,6 +279,7 @@ impl ServerEvent {
             | ServerEvent::Permissions
             | ServerEvent::UsageGuard
             | ServerEvent::Pins
+            | ServerEvent::Skills
             | ServerEvent::Restarts
             | ServerEvent::Schedules { .. } => Audience::All,
             ServerEvent::Teams(_) | ServerEvent::Machines { .. } | ServerEvent::Move { .. } => {

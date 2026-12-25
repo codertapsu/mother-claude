@@ -184,6 +184,16 @@ fn remove_any(path: &Path) -> io::Result<()> {
 /// another volume. `Err`: it is where it was. `Ok(Some(_))`: it is there, and
 /// this kept some of it from being removed here.
 pub(crate) fn take(from: &Path, to: &Path) -> io::Result<Option<io::Error>> {
+    let left = carry_off(from, to)?;
+    if left.is_none() && kind_of(to)?.is_some_and(|k| k.is_dir()) {
+        tidy(from);
+    }
+    Ok(left)
+}
+
+/// [`take`] for anything (a skill's folder, `claude::skills`): the folder it
+/// was in stays, even empty.
+pub(crate) fn carry_off(from: &Path, to: &Path) -> io::Result<Option<io::Error>> {
     if let Some(parent) = to.parent() {
         make_private(parent)?;
     }
@@ -195,9 +205,6 @@ pub(crate) fn take(from: &Path, to: &Path) -> io::Result<Option<io::Error>> {
         if let Err(e) = remove_any(from) {
             return Ok(Some(e));
         }
-    }
-    if kind_of(to)?.is_some_and(|k| k.is_dir()) {
-        tidy(from);
     }
     Ok(None)
 }

@@ -591,6 +591,9 @@ pub struct TakeInputs<'a> {
     pub attributed: &'a dyn Fn(&str) -> Option<String>,
     /// Where Claude Code's temporary files are ([`temp::roots`]).
     pub temp: &'a [PathBuf],
+    /// The folder of a conversation's own skills, if it has one
+    /// (`claude::skills`): it goes with the temporary files.
+    pub skills: &'a dyn Fn(&str) -> Option<PathBuf>,
     /// Whether another directory has the conversation too: its temporary
     /// files then stay (`Err`: it could not be looked at, so it may).
     pub elsewhere: &'a dyn Fn(&str) -> std::io::Result<bool>,
@@ -744,8 +747,9 @@ fn take_one(
     Ok(Taken::Gone)
 }
 
-/// Take Claude Code's temporary files of a conversation that went, a folder
-/// whole: into the undo directory, or gone at once without undo. What cannot
+/// Take Claude Code's temporary files of a conversation that went, and its
+/// own skills, a folder whole: into the undo directory, or gone at once
+/// without undo. What cannot
 /// go is told; the conversation is gone all the same.
 fn take_temp(
     inp: &TakeInputs<'_>,
@@ -758,19 +762,21 @@ fn take_temp(
     let mut stays = |place: String, e: String| {
         tracing::warn!(session = id, error = %e, "a deleted conversation's temporary files stay");
         warnings.push(format!(
-            "Claude Code's temporary files of a deleted conversation (copies of its pictures \
-             among them) could not all be removed{place} ({e})."
+            "What was kept beside a deleted conversation (Claude Code's temporary files with \
+             copies of its pictures, its own skills) could not all be removed{place} ({e})."
         ));
     };
-    let found = match (inp.elsewhere)(id) {
-        Ok(true) => Ok(Vec::new()),
-        Ok(false) => temp::of(inp.temp, id),
-        Err(e) => Err(e),
+    let own = (inp.skills)(id).filter(|d| d.is_dir());
+    let (found, own) = match (inp.elsewhere)(id) {
+        Ok(true) => (Ok(Vec::new()), None),
+        Ok(false) => (temp::of(inp.temp, id), own),
+        Err(e) => (Err(e), None),
     };
-    let found = found.unwrap_or_else(|e| {
+    let mut found = found.unwrap_or_else(|e| {
         stays(String::new(), e.to_string());
         Vec::new()
     });
+    found.extend(own);
     for path in found {
         let (files, bytes) = temp::size_of(&path);
         let left = if inp.keep_undo {
@@ -1010,6 +1016,7 @@ async fn run_locked(
             may_go: &may_go,
             attributed: &attributed,
             temp: &st.claude_temp.roots(&homes),
+            skills: &|id| crate::claude::skills::live::home_of(&st, id),
             elsewhere: &elsewhere,
             progress: &progress,
         })

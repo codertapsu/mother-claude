@@ -153,6 +153,9 @@ pub struct Inner {
     pub usage_guard: crate::claude::usage_guard::UsageGuard,
     /// The sessions pinned to the top of the list (`server/pins.rs`).
     pub pins: crate::server::pins::Pins,
+    /// Skills read and not added yet, and the sessions whose own ones wait
+    /// (`claude::skills`).
+    pub skills: crate::claude::skills::Skills,
     /// The sessions a restart stopped (`claude/restarts.rs`): they stay in
     /// the list until continued or dismissed.
     pub restarts: crate::claude::restarts::Restarts,
@@ -274,6 +277,7 @@ impl Inner {
             model_list: Default::default(),
             usage_guard: crate::claude::usage_guard::UsageGuard::load(data_dir),
             pins: crate::server::pins::Pins::load(data_dir),
+            skills: Default::default(),
             restarts: crate::claude::restarts::Restarts::load(data_dir),
             quit: crate::quit::QuitGuard::load(data_dir),
             schedules: crate::claude::schedule::Schedules::load(data_dir),

@@ -16,6 +16,7 @@ MOTHER_CLAUDE_CLI). It speaks the stream-json control protocol the way CLI
 * Otherwise it answers control requests and runs one scripted turn per user
   message, chosen by the message text (see `run_turn`).
 """
+import glob
 import hashlib
 import json
 import os
@@ -438,13 +439,41 @@ MCP = {"gh": "connected", "figma-mcp-node": "failed"}
 PLUGINS = [{"name": "figma", "path": "/fake/plugins/figma", "source": "figma@claude-plugins-official",
             "version": "2.2.157"}]
 # Claude Code loads no plugin where the session runs (a `fake-no-plugins`
-# file there), as in bare mode or under a policy; else Mother Claude's own
-# copy given inline (`--plugin-dir`) loads, named after its folder.
+# file there), as in bare mode or under a policy; else each folder given
+# inline (`--plugin-dir`: Mother Claude's own copy, a session's own skills)
+# loads, named after it.
 NO_PLUGINS = os.path.exists(os.path.join(os.getcwd(), "fake-no-plugins"))
-if arg("--plugin-dir") and not NO_PLUGINS:
-    _inline = arg("--plugin-dir").rstrip("/\\")
-    PLUGINS.append({"name": os.path.basename(_inline), "path": _inline,
-                    "source": os.path.basename(_inline) + "@inline"})
+
+
+def load_inline(path):
+    """One folder, once however often it is given."""
+    path = path.rstrip("/\\")
+    if not any(p["path"] == path for p in PLUGINS):
+        PLUGINS.append({"name": os.path.basename(path), "path": path,
+                        "source": os.path.basename(path) + "@inline"})
+
+
+if not NO_PLUGINS:
+    for _i, _arg in enumerate(ARGS[:-1]):
+        if _arg == "--plugin-dir":
+            load_inline(ARGS[_i + 1])
+
+
+# What the skills of those folders were when they were last read: Claude Code
+# reads them at its start and when it is asked to.
+SKILLS = []
+
+
+def read_skills():
+    SKILLS[:] = [
+        {"name": p["name"] + ":" + os.path.basename(os.path.dirname(md)),
+         "description": "", "argumentHint": ""}
+        for p in PLUGINS if p["source"].endswith("@inline")
+        for md in sorted(glob.glob(os.path.join(p["path"], "skills", "*", "SKILL.md")))
+    ]
+
+
+read_skills()
 
 
 def mcp_servers():
@@ -538,7 +567,7 @@ def handle_host_request(obj):
             "commands": [
                 {"name": "compact", "description": "Compact the conversation", "argumentHint": "[instructions]"},
                 {"name": "review", "description": "Review changes", "argumentHint": ""},
-            ],
+            ] + SKILLS,
             "models": models_listed(),
             "agents": [{"name": "Explore", "description": "Search"}],
             "current_permission_mode": STATE["mode"],
@@ -656,12 +685,18 @@ def handle_host_request(obj):
                                           "lsp_tool_change": False}})
             else:
                 for path in added:
-                    PLUGINS.append({"name": os.path.basename(path), "path": path,
-                                    "source": os.path.basename(path) + "@inline"})
+                    load_inline(path)
                     if impact:
                         MCP["extra"] = "connected"
-                ok(rid, {"commands": [{"name": "review"}], "agents": [], "plugins": PLUGINS,
+                read_skills()
+                ok(rid, {"commands": [{"name": "review"}] + SKILLS, "agents": [], "plugins": PLUGINS,
                          "mcpServers": mcp_servers(), "error_count": 0})
+    elif sub == "reload_skills":
+        # At any time, a turn running or not (as 2.1.358).
+        log({"reloadSkills": True})
+        read_skills()
+        ok(rid, {"skills": SKILLS})
+        sys_msg("commands_changed", commands=[{"name": "review"}] + SKILLS)
     elif sub == "cancel_async_message":
         target = req.get("message_uuid")
         found = any(m.get("uuid") == target for m in HELD)

@@ -1022,7 +1022,7 @@ pub(crate) async fn live_elsewhere(state: &AppState, id: &str) -> bool {
 /// Whether a conversation is an API server's client's
 /// (`bridge::claude_api`), also between its requests, when no process has it
 /// open: that client goes on in it, and may delete it for good.
-async fn is_an_api_clients(state: &AppState, id: &str) -> bool {
+pub(crate) async fn is_an_api_clients(state: &AppState, id: &str) -> bool {
     let (st, id) = (state.clone(), id.to_string());
     tokio::task::spawn_blocking(move || crate::bridge::claude_api::admin::find(&st, &id).is_some())
         .await
@@ -1753,7 +1753,16 @@ pub(crate) fn plugin_error_text(e: &Value) -> Option<String> {
 /// its last turn's start or its last reload): `None` when Mother Claude
 /// holds no process for it.
 pub fn session_plugins(state: &AppState, id: &str) -> Option<Value> {
-    live_state(state, id).map(|l| {
+    // The folder of its own skills is no plugin to anybody but Claude Code.
+    let own = crate::claude::skills::live::home_of(state, id);
+    let is_own = |p: &Value| {
+        let path = p.get("path").and_then(Value::as_str).map(Path::new);
+        path.zip(own.as_deref())
+            .is_some_and(|(p, own)| p.starts_with(own))
+            || p["source"] == "session@inline"
+    };
+    live_state(state, id).map(|mut l| {
+        l.plugins.retain(|p| !is_own(p));
         json!({
             "plugins": l.plugins,
             "errors": l.plugin_errors,
@@ -1790,9 +1799,13 @@ pub async fn reload_plugins(
         .unwrap_or_default();
     let held = resp.get("held").and_then(Value::as_bool).unwrap_or(false);
     if !held {
+        let commands = control::protocol::commands_from(&resp);
         state.control.update(id, |l| {
             l.plugins = plugins.clone();
             l.plugins_known = true;
+            if !commands.is_empty() {
+                l.commands = commands;
+            }
         });
     }
     let servers = resp
@@ -1827,6 +1840,21 @@ pub async fn reload_plugins(
         "errorCount": resp.get("error_count").and_then(Value::as_u64).unwrap_or(0),
         "commands": resp.get("commands").and_then(Value::as_array).map_or(0, Vec::len),
     }))
+}
+
+/// Makes the session read its skills again — its account's, its project's and
+/// its own, once it was given those (`claude::skills`). At any time: it
+/// changes nothing a turn is doing. One too old to know the request reads its
+/// plugins again instead, which it does between turns.
+pub async fn reload_skills(state: &AppState, id: &str) -> ApiResult<()> {
+    let asked = request_long(state, id, json!({ "subtype": "reload_skills" })).await;
+    match asked {
+        Ok(_) => Ok(()),
+        Err(e) if e.message.contains("Unsupported") => {
+            reload_plugins(state, id, false, None).await.map(|_| ())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// A plugin folder a session may load: an existing folder on this computer

@@ -1505,10 +1505,16 @@ fn delete_with(
         may_go,
         attributed: &|id| (id == SID).then(|| "acc_0123456789ab".to_string()),
         temp,
+        skills: &|id| Some(own_skills(w, id)),
         elsewhere: &|id| find_transcripts(&w.b, id).map(|t| !t.is_empty()),
         progress: &Progress::default(),
     })?;
     Ok((job, r))
+}
+
+/// Where a conversation's own skills are kept (`claude::skills`).
+fn own_skills(w: &World, id: &str) -> PathBuf {
+    w.undo.parent().unwrap().join("skills/sessions").join(id)
 }
 
 /// A folder of Claude Code's temporary files with one conversation in it:
@@ -1631,6 +1637,32 @@ fn its_pictures_go_with_a_conversation() {
     assert!(!own.parent().unwrap().exists(), "nor the empty project");
     assert!(root.is_dir() && !others.exists());
     assert!(!w.undo.join(&job).exists(), "and in no undo folder");
+}
+
+/// So do the skills only this conversation had (`claude::skills`), under the
+/// same rules.
+#[test]
+fn its_own_skills_go_with_a_conversation() {
+    let w = world();
+    for id in [SID, S2] {
+        session(w.a.base(), id, CWD);
+        let dir = own_skills(&w, id).join("session/skills/pdf");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), id).unwrap();
+    }
+    let delete = |undo| delete_with(&w, &[SID], undo, &not_live, &any_may_go, &[]).unwrap();
+    let (job, r) = delete(true);
+    assert_eq!((r.deleted.len(), r.warnings.len()), (1, 0), "{r:?}");
+    assert!(!own_skills(&w, SID).exists());
+    assert!(own_skills(&w, S2).is_dir(), "another one keeps its own");
+    undo(&w.undo, &job).unwrap();
+    let back = own_skills(&w, SID).join("session/skills/pdf/SKILL.md");
+    assert_eq!(std::fs::read_to_string(back).unwrap(), SID);
+
+    // While another directory has the conversation they stay.
+    session(w.b.base(), SID, CWD);
+    delete(false);
+    assert!(own_skills(&w, SID).is_dir());
 }
 
 /// They are one folder for every account: while another directory has the

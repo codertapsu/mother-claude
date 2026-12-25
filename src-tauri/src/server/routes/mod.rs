@@ -26,6 +26,7 @@ pub mod push;
 pub mod remote;
 pub mod restarts;
 pub mod schedules;
+pub mod skills;
 pub mod transfers;
 pub mod uploads;
 pub mod usage;
@@ -91,6 +92,9 @@ pub const API_BODY_MAX: usize = 64 * 1024;
 
 /// `/bridge/start` defaults may carry a long appended system prompt.
 pub const BRIDGE_START_BODY_MAX: usize = 1024 * 1024;
+
+/// A `SKILL.md` written in the app (256 KB, as JSON).
+pub const SKILL_TEXT_BODY_MAX: usize = 1024 * 1024;
 
 /// Move data and deleting may name thousands of conversations (a selection,
 /// §13.6, §14.4).
@@ -316,6 +320,30 @@ pub fn api_router() -> Router<AppState> {
         .route("/plugins/marketplaces", post(plugins::add_marketplace))
         .route("/plugins/marketplaces/{name}", delete(plugins::remove_marketplace))
         .route("/plugins/reload", post(plugins::reload_everywhere))
+        // ── skills: for a session, a project, every session (docs/SKILLS.md) ──
+        .route(
+            "/skills",
+            get(skills::list).post(skills::add),
+        )
+        .route(
+            "/skills/skill",
+            get(skills::one)
+                .put(skills::edit)
+                .layer(DefaultBodyLimit::max(SKILL_TEXT_BODY_MAX)),
+        )
+        .route("/skills/file", get(skills::file))
+        .route("/skills/files", get(skills::files))
+        .route(
+            "/skills/read",
+            post(skills::read).layer(DefaultBodyLimit::max(skills::SKILL_BODY_MAX)),
+        )
+        .route("/skills/read/{read}/{index}", get(skills::read_skill))
+        .route("/skills/read/{read}/{index}/file", get(skills::read_file))
+        .route("/skills/move", post(skills::move_to))
+        .route("/skills/remove", post(skills::remove))
+        .route("/skills/undo", post(skills::undo))
+        .route("/sessions/{id}/skills", get(skills::of_session))
+        .route("/sessions/{id}/skills/load", post(skills::load))
         // ── Claude Code tools: the MCP server's panel (docs/MCP.md) ──
         .route("/mcp", get(crate::mcp::api::get_status))
         .route("/mcp/settings", put(crate::mcp::api::put_settings))

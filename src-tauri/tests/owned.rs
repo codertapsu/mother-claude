@@ -2543,6 +2543,140 @@ async fn an_owned_sessions_mcp_servers_reconnect_and_its_plugins_reload() {
     owned::kill(&f.st, &id).await.unwrap();
 }
 
+/// A session's own skills (docs/SKILLS.md): the first one is loaded with
+/// `reload_plugins` once no turn runs, the next ones with `reload_skills`;
+/// each later process and each fork of it is launched with them, and they are
+/// no plugin on its page.
+#[tokio::test]
+async fn a_session_keeps_its_own_skills_through_restarts_and_forks() {
+    use mother_claude_lib::claude::skills::{self, live, source::Source, Place};
+    let mut f = Fixture::new();
+    let data = kept::tempdir().unwrap();
+    let auth = Auth {
+        config_dir: Some(data.path().to_path_buf()),
+        ..Auth::ephemeral()
+    };
+    let config = ServerConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+    };
+    f.st = Inner::new(ClaudeHome::with_base(f._home.path()), config, auth);
+    let st = f.st.clone();
+    let add = |session: String, name: &'static str| {
+        let st = st.clone();
+        async move {
+            let written = Source::Written {
+                name: name.into(),
+                description: "Take notes".into(),
+                instructions: "Do it.".into(),
+            };
+            let read = skills::source::read(&st, written).await.unwrap();
+            let read = read["read"].as_str().unwrap();
+            let at = Place::Session { session };
+            let done = skills::add(&st, read, 0, name, &at, false).await.unwrap();
+            done.loading.unwrap()
+        }
+    };
+    let commands = |id: &str| -> Vec<String> {
+        let live = owned::live_state(&st, id).unwrap();
+        let own = live.commands.into_iter().map(|c| c.name);
+        own.filter(|c| c.starts_with("/session:")).collect()
+    };
+
+    // Added while a turn runs: loaded as it ends.
+    let id = f.spawn_text("slow").await;
+    wait_for("the slow turn", || {
+        owned::live_state(&st, &id).is_some_and(|l| l.started && l.turn_active)
+    })
+    .await;
+    let how = add(id.clone(), "notes").await;
+    assert_eq!(how, json!({ "state": "afterTurn" }));
+    assert!(
+        f.logged("reload").is_empty(),
+        "nothing is asked of it meanwhile"
+    );
+    let own = skills::of_session(&st, &id).await.unwrap()["own"].clone();
+    assert_eq!(own["skills"][0]["loaded"], false);
+    wait_for("its skill", || commands(&id) == ["/session:notes"]).await;
+    let pack = live::launch_dir(&st, &id).unwrap();
+    assert_eq!(
+        f.logged("reload")[0]["add_plugins"],
+        json!([{ "type": "local", "path": pack }])
+    );
+    let own = skills::of_session(&st, &id).await.unwrap()["own"].clone();
+    assert_eq!(own["loading"], json!({ "state": "loaded" }));
+    assert_eq!(own["skills"][0]["loaded"], true);
+    // Not a plugin to the person who looks at its page.
+    let plugins = owned::session_plugins(&st, &id).unwrap()["plugins"].clone();
+    assert_eq!(plugins.as_array().unwrap().len(), 1, "{plugins}");
+
+    // From then on they come and go at once, also while it works.
+    owned::send(&st, &id, "slow", &[]).await.unwrap();
+    wait_for("another slow turn", || {
+        owned::live_state(&st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    assert_eq!(add(id.clone(), "draft").await, json!({ "state": "loaded" }));
+    wait_for("both", || commands(&id).len() == 2).await;
+    assert_eq!(
+        (f.logged("reload").len(), f.logged("reloadSkills").len()),
+        (1, 1)
+    );
+    let at = Place::Session {
+        session: id.clone(),
+    };
+    skills::remove(&st, &at, "draft").await.unwrap();
+    wait_for("one again", || commands(&id) == ["/session:notes"]).await;
+    wait_turn_done(&st, &id).await;
+
+    // A new process of the same session has them from its start.
+    owned::kill(&st, &id).await.unwrap();
+    wait_for("its end", || owned::live_state(&st, &id).is_none()).await;
+    let go_on = |fork: bool| ContinueRequest {
+        prompt: Some("hello".into()),
+        fork: Some(fork),
+        ..Default::default()
+    };
+    let same = owned::continue_as(&st, MAC, &id, &f.cwd(), go_on(false)).await;
+    assert_eq!(same.unwrap(), id);
+    wait_for("its skill again", || {
+        owned::live_state(&st, &id).is_some_and(|l| l.initialized && l.skills_pack)
+    })
+    .await;
+    assert_eq!(commands(&id), ["/session:notes"]);
+    let given = |line: &Value| -> Vec<String> {
+        let argv: Vec<&str> = line
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let dirs = argv.windows(2).filter(|w| w[0] == "--plugin-dir");
+        dirs.map(|w| w[1].to_string()).collect()
+    };
+    let starts = f.logged("argv");
+    assert_eq!(
+        (given(&starts[0]), given(&starts[1])),
+        (vec![], vec![pack.clone()])
+    );
+    wait_turn_done(&st, &id).await;
+
+    // A fork has a copy: changing one leaves the other as it is.
+    owned::kill(&st, &id).await.unwrap();
+    wait_for("its end", || owned::live_state(&st, &id).is_none()).await;
+    let fork = owned::continue_as(&st, MAC, &id, &f.cwd(), go_on(true))
+        .await
+        .unwrap();
+    wait_turn_done(&st, &fork).await;
+    assert_eq!(commands(&fork), ["/session:notes"]);
+    let copy = live::launch_dir(&st, &fork).unwrap();
+    assert!(copy.contains(&fork) && copy != pack);
+    skills::remove(&st, &at, "notes").await.unwrap();
+    assert_eq!(live::launch_dir(&st, &id), None);
+    assert!(live::launch_dir(&st, &fork).is_some());
+    owned::kill(&st, &fork).await.unwrap();
+}
+
 /// A session an earlier run of Mother Claude started — left running when an
 /// update replaced the app mid-turn — is known by Mother Claude's marker,
 /// and goes on here as the same session: its old process stops, the session

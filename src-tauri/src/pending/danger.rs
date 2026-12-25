@@ -107,6 +107,7 @@ pub fn classify(item: &PendingItem, env: &DangerEnv) -> Option<String> {
     let tool = item.tool_name.as_deref().unwrap_or_default();
     let input = item.input.as_ref();
     let text = |key: &str| input.and_then(|i| i.get(key)).and_then(Value::as_str);
+    let skills = own_skills(&item.session_id, env);
     if WRITE_TOOLS.contains(&tool) {
         for key in ["file_path", "notebook_path", "path"] {
             if let Some(why) = text(key).and_then(|p| sensitive_path(p, env)) {
@@ -116,7 +117,10 @@ pub fn classify(item: &PendingItem, env: &DangerEnv) -> Option<String> {
     }
     if SHELL_TOOLS.contains(&tool) {
         if let Some(why) = text("command").and_then(|c| sensitive_command(c, env)) {
-            return Some(format!("The command {why}."));
+            let own = |c: &str| uses_own_skill(c, &skills, env, cfg!(windows));
+            if !text("command").is_some_and(own) {
+                return Some(format!("The command {why}."));
+            }
         }
     }
     if READ_TOOLS.contains(&tool) {
@@ -132,6 +136,7 @@ pub fn classify(item: &PendingItem, env: &DangerEnv) -> Option<String> {
                 "pattern" => glob_base(p),
                 _ => p,
             });
+            let path = path.filter(|p| !in_own_skills(p, &skills, env));
             if let Some(why) = path.and_then(|p| reads_app_data(p, env)) {
                 return Some(format!("{tool} reads {why}."));
             }
@@ -195,6 +200,131 @@ fn own_work(env: &DangerEnv) -> Vec<PathBuf> {
         dirs.iter().filter_map(of)
     });
     folders.collect()
+}
+
+/// The folder of a session's own skills in Mother Claude's data dir
+/// (`claude::skills::live`), as given and symlink-resolved: what the person
+/// gave it to read and to run.
+fn own_skills(session: &str, env: &DangerEnv) -> Vec<PathBuf> {
+    let of = |d: PathBuf| crate::claude::skills::live::skills_of(&d, session);
+    app_dir_forms(env).into_iter().filter_map(of).collect()
+}
+
+/// `raw` is a file of the session's own skills, wherever it leads; never one
+/// that climbs out of a folder on its way.
+fn in_own_skills(raw: &str, skills: &[PathBuf], env: &DangerEnv) -> bool {
+    if raw.trim().is_empty() || raw.contains("..") {
+        return false;
+    }
+    let lexical = lexical_path(raw, env);
+    let resolved = resolve_existing(&lexical);
+    let own = |p: &PathBuf| skills.iter().any(|s| p.starts_with(s));
+    own(&lexical) && own(&resolved)
+}
+
+/// Programs that only show a file.
+const SHOW: [&str; 16] = [
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "ls",
+    "file",
+    "stat",
+    "grep",
+    "rg",
+    "nl",
+    "type",
+    "dir",
+    "get-content",
+    "gc",
+    "get-childitem",
+    "gci",
+];
+/// Programs that run the script they are given.
+const RUN: [&str; 13] = [
+    "python",
+    "python3",
+    "py",
+    "node",
+    "bash",
+    "sh",
+    "zsh",
+    "ruby",
+    "perl",
+    "bun",
+    "deno",
+    "pwsh",
+    "powershell",
+];
+
+/// Whether all that is wrong with a command is that it names a file of its
+/// session's own skills, to show it or to run it: one plain command (no
+/// second one, no redirection), the script straight behind the program that
+/// runs it, and nothing else of Mother Claude's in it. What such a script
+/// does, the person was shown before the session got it.
+fn uses_own_skill(command: &str, skills: &[PathBuf], env: &DangerEnv, windows: bool) -> bool {
+    let command = command.trim();
+    // PowerShell starts a quoted path with `&`.
+    let command = match windows {
+        true => command.strip_prefix("& ").unwrap_or(command),
+        false => command,
+    };
+    let more = |c: char| ";|&<>$`(){}\n\r*?".contains(c);
+    if skills.is_empty() || command.contains(more) || command.contains("..") {
+        return false;
+    }
+    let Some(words) = words(command, windows) else {
+        return false;
+    };
+    let own = |w: &String| Path::new(w).is_absolute() && in_own_skills(w, skills, env);
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    let name = command_text(program, windows);
+    let name = name.rsplit('/').next().unwrap_or(&name);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    let version = |c: char| c.is_ascii_digit() || c == '.';
+    let runs = RUN.contains(&name) || RUN.contains(&name.trim_end_matches(version));
+    let script = match rest {
+        [run, script, ..] if matches!(run.to_ascii_lowercase().as_str(), "run" | "-file") => {
+            Some(script)
+        }
+        rest => rest.first(),
+    };
+    if !(own(program) || SHOW.contains(&name) || (runs && script.is_some_and(own))) {
+        return false;
+    }
+    let others: Vec<&str> = words
+        .iter()
+        .filter(|w| !own(w))
+        .map(String::as_str)
+        .collect();
+    sensitive_command_on(&others.join(" "), env, windows).is_none()
+}
+
+/// The words of a plain command, without their quotes; `None` when a quote
+/// never closes. On Windows a `\` is part of a path.
+fn words(command: &str, windows: bool) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let (mut word, mut quote) = (None::<String>, None);
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (q, '\\') if !windows && q != Some('\'') => {
+                word.get_or_insert_default().push(chars.next()?);
+            }
+            (None, c) if c.is_whitespace() => out.extend(word.take()),
+            (_, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    quote.is_none().then_some(out)
 }
 
 /// `path` is Mother Claude's own data (tokens, keys, devices).
@@ -324,7 +454,11 @@ fn sensitive_resolved(path: &Path, env: &DangerEnv) -> Option<String> {
     let has_pair = |a: &str, b: &str| comps.windows(2).any(|w| w[0] == a && w[1] == b);
 
     if is_app_data(path, env) {
-        return Some("Mother Claude's own data (devices, hook credentials)".into());
+        let kept = |d: PathBuf| path.starts_with(crate::claude::skills::live::kept_in(&d));
+        return Some(match app_dir_forms(env).into_iter().any(kept) {
+            true => "the skills kept for one session: what Claude is told to do there".into(),
+            false => "Mother Claude's own data (devices, hook credentials)".into(),
+        });
     }
     for dir in env.config_dirs.iter().filter(|d| config_dir_ok(d, env)) {
         if path.starts_with(dir) || path.starts_with(resolve_existing(dir)) {
@@ -1035,6 +1169,72 @@ mod tests {
         assert!(sensitive_path(&picture, &e).is_some());
         let out = at(&data.join("pictures/../devices.json"));
         assert!(reads_app_data(&out, &e).is_some());
+    }
+
+    #[test]
+    fn a_session_reads_and_runs_its_own_skills_and_changes_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = crate::claude::paths::canonicalize(dir.path()).unwrap();
+        let e = env(&tmp);
+        let data = e.app_dirs[0].clone();
+        let one = "e2b6972f-7126-4f6e-a490-5ce75cb6a9f9";
+        let two = "0a1b2c3d-7126-4f6e-a490-5ce75cb6a9f9";
+        let of = |id: &str| data.join(format!("skills/sessions/{id}/session/skills/pdf"));
+        std::fs::create_dir_all(of(one).join("scripts")).unwrap();
+        let own = |rest: &str| of(one).join(rest).to_string_lossy().into_owned();
+        let other = of(two).join("SKILL.md").to_string_lossy().into_owned();
+        let devices = data.join("devices.json").to_string_lossy().into_owned();
+        let ask = |tool: &str, input: Value| {
+            let mut i = item(tool, input);
+            i.session_id = one.into();
+            classify(&i, &e)
+        };
+        let read = |path: &str| ask("Read", json!({ "file_path": path }));
+        assert_eq!(read(&own("SKILL.md")), None);
+        assert_eq!(
+            ask("Grep", json!({ "pattern": "x", "path": own("") })),
+            None
+        );
+        assert_eq!(ask("Glob", json!({ "pattern": own("**/*.md") })), None);
+        for path in [&other, &devices, &own("../../../../../../devices.json")] {
+            assert!(read(path).is_some(), "{path}");
+        }
+        // Changing them is changing what Claude is told to do.
+        let write = ask("Write", json!({ "file_path": own("SKILL.md") })).unwrap();
+        assert!(write.contains("the skills kept for one session"), "{write}");
+
+        let script = own("scripts/fill.py");
+        let run = |command: String| ask("Bash", json!({ "command": command }));
+        for command in [
+            format!("python3 \"{script}\" in.pdf \"{}\"", own("a.json")),
+            format!("python3.13 '{script}'"),
+            format!("cat '{}'", own("reference.md")),
+            format!("'{script}' --out out.pdf"),
+        ] {
+            assert_eq!(run(command.clone()), None, "{command}");
+        }
+        #[cfg(unix)]
+        assert_eq!(run(format!("bash {}", script.replace(' ', "\\ "))), None);
+        for command in [
+            format!("python3 -c 'x' '{script}'"),
+            format!("python3 other.py '{script}'"),
+            format!("cp evil.md '{}'", own("SKILL.md")),
+            format!("cat a.md > '{}'", own("SKILL.md")),
+            format!("cat '{}' | sh", own("SKILL.md")),
+            format!("cat '{other}'"),
+            format!("cat '{}' '{devices}'", own("SKILL.md")),
+            format!("cat '{}/../../../../../../../devices.json'", own("")),
+            format!("cat '{}' ~/.ssh/id_rsa", own("SKILL.md")),
+            format!("rm -rf '{}'", own("")),
+            format!("cat '{}", own("SKILL.md")),
+            format!("python3 '{script}' --out='{}'", own("SKILL.md")),
+        ] {
+            assert!(run(command.clone()).is_some(), "{command}");
+        }
+        // For another session they are somebody else's.
+        let mut i = item("Read", json!({ "file_path": own("SKILL.md") }));
+        i.session_id = two.into();
+        assert!(classify(&i, &e).is_some());
     }
 
     #[test]
