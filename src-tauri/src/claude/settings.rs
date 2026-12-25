@@ -9,15 +9,28 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::home::ClaudeHome;
+use super::model_list::{Catalog, Model};
+use crate::state::AppState;
 
 /// One selectable model for the launch forms.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
+    /// What a session is started with: a model's full id, or a name that
+    /// always means the newest of its kind (`opus`).
     pub value: String,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Such a name: the model it means now, where Claude Code said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newest: Option<String>,
+    /// The efforts it takes, where Claude Code said (none: it has no levels).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    /// An older generation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub older: bool,
 }
 
 /// What the spawn/continue forms should offer and pre-select.
@@ -32,8 +45,14 @@ pub struct LaunchDefaults {
     /// new sessions; absent or `true` leaves it on for supported models. A
     /// machine default only — never a session's live state.
     pub always_thinking_enabled: Option<bool>,
-    /// Models to offer: built-in aliases + account extras + the current pick.
+    /// Models to offer: the ones Claude Code lists for the account + the
+    /// current pick; without a list, built-in aliases + account extras + the
+    /// current pick.
     pub models: Vec<ModelOption>,
+    /// Claude Code listed them itself (`super::model_list`).
+    pub models_read: bool,
+    /// The model it runs when neither a session nor its settings name one.
+    pub usual: Option<String>,
 }
 
 /// The fields of the user's settings.json that are read.
@@ -112,17 +131,21 @@ fn parse_model_cache(text: &str) -> Vec<ModelOption> {
                     .get("description")
                     .and_then(|s| s.as_str())
                     .map(String::from),
+                ..Default::default()
             });
         }
     }
     out
 }
 
+/// The names every Claude Code takes, for when it could not say what it
+/// offers: no model by its id, which would be a guess.
 fn builtin_models() -> Vec<ModelOption> {
     let opt = |value: &str, label: &str, description: &str| ModelOption {
         value: value.into(),
         label: label.into(),
         description: Some(description.into()),
+        ..Default::default()
     };
     vec![
         opt(
@@ -136,10 +159,46 @@ fn builtin_models() -> Vec<ModelOption> {
     ]
 }
 
-/// Merge built-ins + account cache + the current selection, deduped by value
-/// (first occurrence wins, so account labels override nothing built-in).
-fn merge_models(current: &Option<String>, cached: Vec<ModelOption>) -> Vec<ModelOption> {
-    let mut out = builtin_models();
+/// What Claude Code lists: the names that mean the newest of their kind,
+/// then each model by its full id, the older ones last.
+fn listed_models(list: &Catalog) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    for (name, id) in &list.newest {
+        let now = list.model(id);
+        out.push(ModelOption {
+            value: name.clone(),
+            // "opus" → "Opus".
+            label: match name.split_at_checked(1) {
+                Some((first, rest)) => first.to_uppercase() + rest,
+                None => name.clone(),
+            },
+            description: now.map(|m| m.description.clone()).filter(|d| !d.is_empty()),
+            newest: Some(id.clone()),
+            efforts: now.map(|m| m.efforts.clone()),
+            older: false,
+        });
+    }
+    let (older, current): (Vec<&Model>, Vec<&Model>) = list.models.iter().partition(|m| m.older);
+    for m in current.into_iter().chain(older) {
+        out.push(ModelOption {
+            value: m.id.clone(),
+            label: m.name.clone(),
+            description: Some(m.description.clone()).filter(|d| !d.is_empty()),
+            newest: None,
+            efforts: Some(m.efforts.clone()),
+            older: m.older,
+        });
+    }
+    out
+}
+
+/// Merge what is offered + account cache + the current selection, deduped by
+/// value (first occurrence wins, so account labels override nothing offered).
+fn merge_models(
+    mut out: Vec<ModelOption>,
+    current: &Option<String>,
+    cached: Vec<ModelOption>,
+) -> Vec<ModelOption> {
     for m in cached {
         if !out.iter().any(|o| o.value == m.value) {
             out.push(m);
@@ -151,14 +210,25 @@ fn merge_models(current: &Option<String>, cached: Vec<ModelOption>) -> Vec<Model
                 value: cur.clone(),
                 label: cur.clone(),
                 description: Some("Current selection".into()),
+                ..Default::default()
             });
         }
     }
     out
 }
 
-/// Read the launch defaults, tolerantly, from the user's Claude config.
-pub fn read_launch_defaults(home: &ClaudeHome) -> LaunchDefaults {
+/// What the launch forms offer under `account`: its settings, and the models
+/// Claude Code lists for it ([`super::model_list::list`]: asked now if nobody
+/// knows them yet).
+pub async fn launch_defaults(state: &AppState, account: &str) -> LaunchDefaults {
+    let list = super::model_list::list(state, account).await;
+    let home = state.accounts.home(account);
+    read_launch_defaults(&home.unwrap_or_else(|| state.home.clone()), list.as_ref())
+}
+
+/// Read the launch defaults, tolerantly, from the user's Claude config, with
+/// the models Claude Code listed (`list`), if it did.
+pub fn read_launch_defaults(home: &ClaudeHome, list: Option<&Catalog>) -> LaunchDefaults {
     let UserSettings {
         model,
         effort,
@@ -166,15 +236,23 @@ pub fn read_launch_defaults(home: &ClaudeHome) -> LaunchDefaults {
     } = std::fs::read_to_string(home.user_settings())
         .map(|t| parse_settings(&t))
         .unwrap_or_default();
-    let cached = std::fs::read_to_string(home.claude_json())
-        .map(|t| parse_model_cache(&t))
-        .unwrap_or_default();
-    let models = merge_models(&model, cached);
+    let models = match list {
+        // (The account's extras are in it already.)
+        Some(list) => merge_models(listed_models(list), &model, Vec::new()),
+        None => {
+            let cached = std::fs::read_to_string(home.claude_json())
+                .map(|t| parse_model_cache(&t))
+                .unwrap_or_default();
+            merge_models(builtin_models(), &model, cached)
+        }
+    };
     LaunchDefaults {
         model,
         effort,
         always_thinking_enabled,
         models,
+        models_read: list.is_some(),
+        usual: list.and_then(|l| l.usual.clone()),
     }
 }
 
@@ -287,15 +365,64 @@ mod tests {
         let cached = vec![ModelOption {
             value: "claude-fable-5[1m]".into(),
             label: "Fable · 1M".into(),
-            description: None,
+            ..Default::default()
         }];
-        let models = merge_models(&Some("my-custom-model".into()), cached);
+        let models = merge_models(builtin_models(), &Some("my-custom-model".into()), cached);
         let values: Vec<&str> = models.iter().map(|m| m.value.as_str()).collect();
         assert!(values.contains(&"fable"));
         assert!(values.contains(&"claude-fable-5[1m]"));
         assert!(values.contains(&"my-custom-model"));
         // no duplicate when current is already offered
-        let models = merge_models(&Some("opus".into()), Vec::new());
+        let models = merge_models(builtin_models(), &Some("opus".into()), Vec::new());
         assert_eq!(models.iter().filter(|m| m.value == "opus").count(), 1);
+    }
+
+    #[test]
+    fn what_claude_code_lists_is_offered_by_its_full_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::with_base(dir.path());
+        std::fs::write(home.user_settings(), r#"{"model":"claude-opus-4-1"}"#).unwrap();
+        let list = Catalog::parse(
+            &serde_json::json!({ "models": [
+                { "value": "default", "resolvedModel": "claude-opus-5-6", "displayName": "Default" },
+                { "value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6",
+                  "description": "For complex work", "supportedEffortLevels": ["low", "high"] },
+                { "value": "claude-opus-4-6", "displayName": "Opus 4.6", "overflow": true },
+                { "value": "claude-haiku-5-5", "displayName": "Haiku 5.5" }
+            ] }),
+            1,
+        );
+        let d = read_launch_defaults(&home, list.as_ref());
+        let shown: Vec<(&str, &str, bool)> = d
+            .models
+            .iter()
+            .map(|m| (m.value.as_str(), m.label.as_str(), m.older))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("opus", "Opus", false),
+                ("haiku", "Haiku", false),
+                ("claude-opus-5-6", "Opus 5.6", false),
+                ("claude-haiku-5-5", "Haiku 5.5", false),
+                ("claude-opus-4-6", "Opus 4.6", true),
+                // What the settings name stays choosable, listed or not.
+                ("claude-opus-4-1", "claude-opus-4-1", false),
+            ]
+        );
+        assert_eq!(d.models[0].newest.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(
+            d.models[0].efforts.as_deref(),
+            Some(&["low".to_string(), "high".into()][..])
+        );
+        assert_eq!(d.models[1].efforts.as_deref(), Some(&[][..]), "no levels");
+        assert_eq!(d.models[5].efforts, None, "nobody said");
+        assert!(d.models_read);
+        assert_eq!(d.usual.as_deref(), Some("claude-opus-5-6"));
+        // Without a list only the names every version takes, never an id.
+        let d = read_launch_defaults(&ClaudeHome::with_base(dir.path().join("none")), None);
+        let names: Vec<&str> = d.models.iter().map(|m| m.value.as_str()).collect();
+        assert_eq!(names, ["fable", "opus", "sonnet", "haiku"]);
+        assert!(!d.models_read && d.usual.is_none());
     }
 }

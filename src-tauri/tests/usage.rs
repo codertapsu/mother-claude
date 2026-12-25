@@ -200,3 +200,50 @@ async fn live_helper_reads_the_plan_usage() {
     // It leaves nothing behind in its directory.
     assert!(std::fs::read_dir(&helper).unwrap().next().is_none());
 }
+
+/// The models the INSTALLED CLI lists as it starts are the ones the forms
+/// offer (`initialize` alone, no message: $0). Run with `cargo test --test
+/// usage -- --ignored live_`.
+#[tokio::test]
+#[ignore]
+async fn live_the_installed_cli_names_its_models() {
+    use mother_claude_lib::claude::launch_defaults;
+    let dir = kept::tempdir().unwrap();
+    let mut auth = Auth::ephemeral();
+    auth.config_dir = Some(dir.path().join("app-data"));
+    let st = Inner::new(
+        ClaudeHome::with_base(dir.path().join("home")),
+        ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+        },
+        auth,
+    );
+    let started = std::time::Instant::now();
+    assert!(!launch_defaults(&st, "default").await.models_read);
+    st.model_list.enable_for_real();
+    let d = launch_defaults(&st, "default").await;
+    eprintln!("read in {} ms", started.elapsed().as_millis());
+    assert!(d.models_read);
+    let ids: Vec<&str> = d
+        .models
+        .iter()
+        .filter(|m| m.newest.is_none())
+        .map(|m| m.value.as_str())
+        .collect();
+    for m in &d.models {
+        eprintln!(
+            "{} ({}) newest: {:?} older: {} efforts: {:?}",
+            m.value, m.label, m.newest, m.older, m.efforts
+        );
+    }
+    assert!(ids.iter().filter(|id| id.starts_with("claude-")).count() >= 3);
+    for m in d.models.iter().filter_map(|m| m.newest.as_deref()) {
+        assert!(ids.contains(&m), "{m} is on the list itself");
+    }
+    assert!(ids.contains(&d.usual.as_deref().expect("a usual model")));
+    // Kept: another form asks nobody.
+    let again = std::time::Instant::now();
+    assert_eq!(launch_defaults(&st, "default").await.models, d.models);
+    assert!(again.elapsed() < std::time::Duration::from_millis(100));
+}

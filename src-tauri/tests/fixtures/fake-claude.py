@@ -502,6 +502,31 @@ def err(rid, msg, code=None):
     out({"type": "control_response", "response": r})
 
 
+def models_listed():
+    """The models the account may choose, in the CLI's words (2.1.358): Fable
+    only for an account of its own whose sign-in starts with "max"."""
+    levels = ["low", "medium", "high", "xhigh", "max"]
+    opus = {"resolvedModel": "claude-opus-5-5", "supportsEffort": True,
+            "supportsAdaptiveThinking": True, "supportedEffortLevels": levels}
+    out = [
+        {"value": "default", "displayName": "Default (recommended)",
+         "description": "Opus 5.5 · For complex work", **opus},
+        {"value": "haiku", "resolvedModel": "claude-haiku-4-5-20251001", "displayName": "Haiku"},
+        {"value": "opus", "displayName": "Opus", "description": "For complex work", **opus},
+    ]
+    try:
+        with open(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), SIGNED_IN),
+                  encoding="utf-8") as f:
+            if f.read().startswith("max"):
+                out.append({"value": "claude-fable-5-2", "displayName": "Fable 5.2",
+                            "supportedEffortLevels": levels})
+    except OSError:
+        pass
+    out.append({"value": "claude-opus-4-6", "displayName": "Opus 4.6", "overflow": True,
+                "supportedEffortLevels": levels[:3]})
+    return out
+
+
 def handle_host_request(obj):
     rid = obj.get("request_id")
     req = obj.get("request") or {}
@@ -514,11 +539,7 @@ def handle_host_request(obj):
                 {"name": "compact", "description": "Compact the conversation", "argumentHint": "[instructions]"},
                 {"name": "review", "description": "Review changes", "argumentHint": ""},
             ],
-            "models": [
-                {"value": "haiku", "resolvedModel": "claude-haiku-4-5-20251001", "displayName": "Haiku"},
-                {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus",
-                 "supportsEffort": True, "supportsAdaptiveThinking": True},
-            ],
+            "models": models_listed(),
             "agents": [{"name": "Explore", "description": "Search"}],
             "current_permission_mode": STATE["mode"],
             "fast_mode_state": "off",

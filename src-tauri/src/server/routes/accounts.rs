@@ -346,6 +346,7 @@ pub async fn remove(
         main.update_saved(forget);
     }
     state.index.forget_checkpoint(&id);
+    state.model_list.forget(&id);
     audit(
         &state,
         &ctx,

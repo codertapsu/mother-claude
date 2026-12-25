@@ -145,6 +145,9 @@ pub struct Inner {
     /// The claude.ai plan's usage limits and their refresh scheduler
     /// (`claude/usage.rs`).
     pub usage: UsageStore,
+    /// The models each account can choose, as Claude Code lists them
+    /// (`claude/model_list.rs`).
+    pub model_list: crate::claude::model_list::Models,
     /// Pausing work near a plan limit, and resuming it after the reset
     /// (`claude/usage_guard.rs`, Settings › Usage limits).
     pub usage_guard: crate::claude::usage_guard::UsageGuard,
@@ -268,6 +271,7 @@ impl Inner {
             tmux: TmuxState::new(),
             push: PushService::new(data_dir),
             usage: UsageStore::new(data_dir),
+            model_list: Default::default(),
             usage_guard: crate::claude::usage_guard::UsageGuard::load(data_dir),
             pins: crate::server::pins::Pins::load(data_dir),
             restarts: crate::claude::restarts::Restarts::load(data_dir),

@@ -2798,3 +2798,97 @@ async fn folder_pairs_place_a_pulled_session_in_the_folder_here() {
         "{notices:?}"
     );
 }
+
+/// The forms offer the models Claude Code lists for each account: the helper
+/// asks it (no message, so no tokens) where no session of that account named
+/// them, and again once somebody else signs in.
+#[tokio::test]
+async fn each_account_offers_the_models_claude_code_lists_for_it() {
+    let f = boot_inside().await;
+    let phone = f.phone();
+    let offered = |v: &Value| -> Vec<String> {
+        let models = v["models"].as_array().unwrap().iter();
+        models
+            .map(|m| m["value"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // No test asks the installed Claude Code: the names every version takes.
+    let (s, v) = f.call("GET", "/defaults", &phone, None).await;
+    assert_eq!(
+        (s, &v["modelsRead"]),
+        (StatusCode::OK, &json!(false)),
+        "{v}"
+    );
+    assert_eq!(offered(&v), ["fable", "opus", "sonnet", "haiku"]);
+
+    // (Here "the installed one" is the fake.)
+    f.st.model_list.enable_for_real();
+    let (_, v) = f.call("GET", "/defaults", &phone, None).await;
+    assert_eq!(v["modelsRead"], true, "{v}");
+    assert_eq!(v["usual"], "claude-opus-5-5");
+    let own = [
+        "opus",
+        "haiku",
+        "claude-opus-5-5",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-6",
+    ];
+    assert_eq!(offered(&v), own);
+    assert_eq!(v["models"][0]["newest"], "claude-opus-5-5");
+    assert_eq!(v["models"][2]["efforts"].as_array().unwrap().len(), 5);
+    assert_eq!(v["models"][4]["older"], true);
+    assert_eq!(v["efforts"].as_array().unwrap().len(), 5, "as before");
+
+    // An account of its own: nobody signed in, nothing to ask.
+    let (id, dir) = f.directory_account("Work").await;
+    let path = format!("/defaults?account={id}");
+    let (_, v) = f.call("GET", &path, &phone, None).await;
+    assert_eq!(
+        (&v["account"], &v["modelsRead"]),
+        (&json!(id), &json!(false))
+    );
+    let signs_in = |email: &'static str| {
+        std::fs::write(dir.join(".fake-signed-in"), email).unwrap();
+        let st = f.st.clone();
+        let id = id.clone();
+        async move {
+            use mother_claude_lib::claude::accounts::status;
+            assert!(status::refresh(&st, &id).await.unwrap().logged_in);
+        }
+    };
+    signs_in("pro@example.test").await;
+    let (_, v) = f.call("GET", &path, &phone, None).await;
+    assert_eq!(offered(&v), own, "{v}");
+    // Somebody else's plan has other models.
+    signs_in("max@example.test").await;
+    let (_, v) = f.call("GET", &path, &phone, None).await;
+    assert!(offered(&v).contains(&"claude-fable-5-2".to_string()), "{v}");
+    let (_, v) = f.call("GET", "/defaults", &phone, None).await;
+    assert_eq!(offered(&v), own, "the Default's are its own");
+    let (s, v) = f
+        .call("GET", "/defaults?account=acc_none", &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+
+    // A client of the API sees the same ones, by the ids the API uses, and a
+    // name for the newest is that model.
+    let api = |path: &str| {
+        let url = format!("{}/v1{path}", f.base);
+        let req = reqwest::Client::new().get(url).bearer_auth(f.desktop());
+        async move { req.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let v = api("/models").await;
+    assert_eq!(v["source"], "claude-code", "{v}");
+    assert_eq!(v["data"][0]["value"], "default");
+    let v = api("/models?format=anthropic").await;
+    let ids: Vec<&str> = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, own[2..], "{v}");
+    assert_eq!(v["data"][0]["display_name"], "Opus");
+    assert_eq!(api("/models/opus").await["id"], "claude-opus-5-5");
+    assert_eq!(api("/models/none").await["type"], "error");
+}

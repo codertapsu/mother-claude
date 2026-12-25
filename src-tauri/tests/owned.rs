@@ -333,6 +333,28 @@ async fn spawn_line_env_initialize_and_stream() {
     assert!(!s.owned && !s.live);
 }
 
+/// A session names its account's models as it starts: the forms offer them,
+/// and no other process is asked.
+#[tokio::test]
+async fn a_session_names_its_accounts_models_as_it_starts() {
+    let f = Fixture::new();
+    assert!(f.st.model_list.known("default").is_none());
+    f.spawn_text("hello").await;
+    let known = || f.st.model_list.known("default");
+    wait_for("the models", || known().is_some()).await;
+    let list = known().unwrap();
+    assert_eq!(list.usual.as_deref(), Some("claude-opus-5-5"));
+    let ids: Vec<&str> = list.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "claude-opus-5-5",
+            "claude-haiku-4-5-20251001",
+            "claude-opus-4-6"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn approvals_questions_and_plans_round_trip() {
     let f = Fixture::new();

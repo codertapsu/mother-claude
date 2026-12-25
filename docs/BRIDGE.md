@@ -541,7 +541,7 @@ curl -sS http://127.0.0.1:5612/threads/$THREAD/run \
 | Field | Notes |
 |---|---|
 | `cwd` | Working directory. Must exist on this machine. |
-| `model` | `haiku`, `sonnet`, `opus`, `default`, or a full model id. `GET /models` lists them. |
+| `model` | `haiku`, `sonnet`, `opus`, `default`, or a full model id. `GET /models` lists them as Claude Code does for the server's account (`source`: `session`, from an open conversation; `claude-code`, as it last said when it started; `settings`, only the names every version takes, when it could not say). |
 | `effort` | `low` · `medium` · `high` · `xhigh` · `max` |
 | `thinking` | `on` · `off`. Omit to inherit your own Claude settings. |
 | `permission_mode` | `default` · `plan` · `acceptEdits` · `dontAsk` · `auto` · `bypassPermissions` |

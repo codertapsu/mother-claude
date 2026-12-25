@@ -55,8 +55,8 @@ key.
 |---|---|---|
 | `POST /v1/messages` | yes — JSON or `stream: true` (SSE) | Claude Code answers ([what differs](#what-differs)) |
 | `POST /v1/messages/count_tokens` | yes | an estimate here: `x-mother-claude-estimate: true` |
-| `GET /v1/models` | yes, with an `anthropic-version` header (or `?format=anthropic`) | without it, the bridge's own list (`value`, `displayName`, …) |
-| `GET /v1/models/{model_id}` | yes | `created_at` is not known here: the Unix epoch stands in |
+| `GET /v1/models` | yes, with an `anthropic-version` header (or `?format=anthropic`) | the models Claude Code offers the server's account, by their ids, also while no conversation is open; without the header, the bridge's own list (`value`, `displayName`, …) |
+| `GET /v1/models/{model_id}` | yes; a name (`opus`) is the model it means now | `created_at` is not known here: the Unix epoch stands in |
 | `GET /v1/conversations`, `GET`/`DELETE /v1/conversations/{id}` | Mother Claude's own | [Conversations](#conversations) |
 
 The base URL is the server's own port (`http://127.0.0.1:5612` for the main

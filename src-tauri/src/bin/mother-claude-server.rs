@@ -110,6 +110,8 @@ fn serve() -> Outcome {
             server::auth::Auth::load_or_create(),
         );
         headless::watch(st.clone());
+        // (`/v1/models` names the models Claude Code lists.)
+        st.model_list.enable_for_real();
         st.claude_temp.enable_for_real();
         tokio::spawn(claude::temp::mind(st.clone()));
         let exit_state = st.clone();

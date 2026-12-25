@@ -792,16 +792,38 @@ pub async fn project_list(state: &AppState) -> Vec<ProjectInfo> {
 
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Launch defaults + available choices for the spawn/continue forms.
-pub async fn defaults(Authed(_ctx): Authed, State(state): State<AppState>) -> impl IntoResponse {
-    let d = claude::read_launch_defaults(&state.home);
-    Json(json!({
+#[derive(Debug, Default, Deserialize)]
+pub struct DefaultsQuery {
+    /// Whose (default: the Default account's).
+    pub account: Option<String>,
+}
+
+/// Launch defaults + available choices for the spawn/continue forms: an
+/// account's settings, and the models Claude Code lists for it (`models`;
+/// `modelsRead: false`: it could not say, so the names every version takes).
+pub async fn defaults(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Query(q): Query<DefaultsQuery>,
+) -> ApiResult<Json<Value>> {
+    let account = given(&q.account).unwrap_or(claude::accounts::DEFAULT_ID);
+    if state.accounts.get(account).is_none() {
+        return Err(ApiError::not_found(
+            "account_not_found",
+            format!("No account {account:?}."),
+        ));
+    }
+    let d = claude::launch_defaults(&state, account).await;
+    Ok(Json(json!({
+        "account": account,
         "model": d.model,
         "effort": d.effort,
         "alwaysThinkingEnabled": d.always_thinking_enabled,
         "models": d.models,
+        "modelsRead": d.models_read,
+        "usual": d.usual,
         "efforts": EFFORT_LEVELS,
-    }))
+    })))
 }
 
 /// `GET /api/inbox` → `{items}`: every pending item across sessions in full —

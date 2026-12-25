@@ -188,8 +188,10 @@ pub async fn metadata(State(state): State<AppState>, mount: MountPolicy) -> Resp
 
 /// The models this server's account can select: a live conversation's
 /// rich `ModelInfo` list (effort support and all) when one runs; else the
-/// user's own saved Claude settings, which cost nothing to read. With where
-/// it came from, and the settings' selection when they answered.
+/// same list as Claude Code last named it as it started
+/// (`claude::model_list`: no message, no tokens); else, when it could not
+/// say, the user's own saved Claude settings. With where it came from, and
+/// the settings' selection when no conversation answered.
 pub async fn model_list_from(state: &AppState, mount: &MountPolicy) -> (Vec<Value>, Value) {
     // A live conversation this server shows (one of its account's, when it
     // runs as one only).
@@ -217,26 +219,29 @@ pub async fn model_list_from(state: &AppState, mount: &MountPolicy) -> (Vec<Valu
         }
     }
 
-    let home = mount
-        .only_account()
-        .and_then(|a| state.accounts.home(a))
-        .unwrap_or_else(|| state.home.clone());
-    let defaults = crate::claude::read_launch_defaults(&home);
-    let data: Vec<Value> = defaults
-        .models
-        .iter()
-        .map(|m| {
-            json!({
-                "value": m.value,
-                "displayName": m.label,
-                "description": m.description,
-            })
-        })
-        .collect();
+    use crate::claude::accounts::DEFAULT_ID;
+    let account = mount.only_account().unwrap_or(DEFAULT_ID);
+    let list = crate::claude::model_list::list(state, account).await;
+    let home = state.accounts.home(account);
+    let home = home.unwrap_or_else(|| state.home.clone());
+    let defaults = crate::claude::read_launch_defaults(&home, list.as_ref());
+    let (source, data) = match list {
+        Some(list) => ("claude-code", list.raw),
+        None => {
+            let named = |m: &crate::claude::ModelOption| {
+                json!({
+                    "value": m.value,
+                    "displayName": m.label,
+                    "description": m.description,
+                })
+            };
+            ("settings", defaults.models.iter().map(named).collect())
+        }
+    };
     (
         data,
         json!({
-            "source": "settings",
+            "source": source,
             "selected": defaults.model,
             "effort": defaults.effort,
             "efforts": super::threads::EFFORT_LEVELS,

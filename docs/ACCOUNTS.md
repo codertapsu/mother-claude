@@ -574,7 +574,9 @@ per entry. The helper runs with the account's environment in
 `<app data dir>/usage-helper/<acc_…>/`. A `rate_limit_event` from an owned
 session updates that session's account. The `.claude.json` cache fallback is
 read from the account's directory and only when its `oauthAccount.accountUuid`
-matches the account's `accountUuid`. Limit-hit triggers are per account, and a
+matches the account's `accountUuid`. The helper also says which models the
+account can choose (`claude/model_list.rs`, [ROUTING.md](ROUTING.md)); a list
+goes with who was signed in, so another sign-in asks anew. Limit-hit triggers are per account, and a
 hit raises the "continue on …" offer for sessions of that account (§6.2).
 
 ### 5.7 The hooks plugin per directory account (`claude/hooks.rs`)
@@ -1554,8 +1556,8 @@ says so and cannot start (`account_not_found`) until another is chosen.
   the token accounts), keeps only that account's conversations; `/auth` adds
   `account: {id, name}`, and `/auth/login` signs the account in (a token
   account: `422 login_failed`, it gets a new token on the desktop);
-  `/metadata`'s `claude_home` is the account's directory; `/models` reads the
-  account's settings. `/messages` and `/files` use `ANTHROPIC_API_KEY` on every
+  `/metadata`'s `claude_home` is the account's directory; `/models` lists the
+  account's models. `/messages` and `/files` use `ANTHROPIC_API_KEY` on every
   server. The `server` object of `/metadata` and `/capabilities` is left out
   while only the Default account and only the main server exist (rule 9).
 - A removed server's conversations stay, as the main server's. Autostart with

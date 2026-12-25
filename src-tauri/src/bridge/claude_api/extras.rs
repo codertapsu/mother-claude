@@ -166,7 +166,10 @@ pub fn api_models(list: &[Value]) -> Vec<Value> {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(value);
-        if out.iter().any(|o| o["id"] == id) {
+        let place = out.iter().position(|o| o["id"] == id);
+        // (The recommended one comes first, as "Default": its own entry
+        // names it.)
+        if place.is_some_and(|i| out[i]["value"] != "default") {
             continue;
         }
         let mut entry = json!({
@@ -183,9 +186,23 @@ pub fn api_models(list: &[Value]) -> Vec<Value> {
                 }
             }
         }
-        out.push(entry);
+        match place {
+            Some(i) => out[i] = entry,
+            None => out.push(entry),
+        }
     }
     out
+}
+
+/// The id of the model a name means now ("opus", "default"): Claude Code
+/// takes those too.
+fn meant_by(list: &[Value], name: &str) -> Option<String> {
+    let c = crate::claude::model_list::Catalog::parse(&json!({ "models": list }), 0)?;
+    if name == "default" {
+        return c.usual;
+    }
+    let newest = c.newest.into_iter().find(|(n, _)| n == name);
+    newest.map(|(_, id)| id)
 }
 
 /// A list of models in the API's page shape: `limit` (1–1000, default 20),
@@ -229,11 +246,9 @@ pub async fn model(
 ) -> Response {
     let rid = wire::request_id();
     let list = crate::bridge::routes::meta::model_list(&state, &mount).await;
-    let models = api_models(&list);
-    match models
-        .into_iter()
-        .find(|m| m["id"] == model_id.as_str() || m["value"] == model_id.as_str())
-    {
+    let id = meant_by(&list, &model_id).unwrap_or_else(|| model_id.clone());
+    let mut models = api_models(&list).into_iter();
+    match models.find(|m| m["id"] == id.as_str()) {
         Some(m) => ok(&rid, m, &[]),
         None => ApiError::not_found(format!("model: {model_id}")).respond(&rid),
     }
@@ -583,9 +598,19 @@ mod tests {
         let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["claude-opus-5-5", "haiku"]);
         assert_eq!(models[0]["type"], "model");
-        assert_eq!(models[0]["display_name"], "Default");
+        assert_eq!(models[0]["display_name"], "Opus", "its own name");
         assert_eq!(models[0]["created_at"], "1970-01-01T00:00:00Z");
         assert_eq!(models[1]["supportsEffort"], false);
+        // A name is the model it means now, listed under it or not.
+        for name in ["opus", "default"] {
+            assert_eq!(meant_by(&list, name).as_deref(), Some("claude-opus-5-5"));
+        }
+        assert_eq!(meant_by(&list, "claude-opus-5-5"), None, "an id is itself");
+        let alone = [json!({ "value": "claude-fable-5-2", "displayName": "Fable 5.2" })];
+        assert_eq!(
+            meant_by(&alone, "fable").as_deref(),
+            Some("claude-fable-5-2")
+        );
     }
 
     #[test]

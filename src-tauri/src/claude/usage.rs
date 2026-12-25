@@ -1267,7 +1267,7 @@ async fn step(state: &AppState) {
 /// The sign-in a step of `account` goes by: the Default's from startup,
 /// another's from its last check (none yet: signed out, re-checked when it
 /// arrives).
-async fn auth_of(state: &AppState, account: &str) -> crate::claude::AuthStatus {
+pub(super) async fn auth_of(state: &AppState, account: &str) -> crate::claude::AuthStatus {
     if account == DEFAULT_ID {
         return state.claude_auth.read().await.clone();
     }
@@ -1470,18 +1470,25 @@ async fn read_once(
     if !allow_helper {
         return Ok(None);
     }
+    let said = ask_helper(state, account, true).await?;
+    tracing::debug!(account, "plan usage read through the helper");
+    parse_get_usage(&said.usage).map(Some)
+}
+
+/// The helper of `account`, once: in a directory of its own, with the
+/// account's environment (its config directory or its token). What it says
+/// of the account's models as it starts is kept (`super::model_list`).
+async fn ask_helper(state: &AppState, account: &str, usage: bool) -> Result<Said, String> {
     let base = state
         .usage
         .helper_dir
         .clone()
         .ok_or_else(|| "No app data directory for the usage helper.".to_string())?;
-    // Another account's helper runs in its own directory, with its own
-    // environment (its config directory or its token).
-    let (dir, env) = if account == DEFAULT_ID {
-        (base, AccountEnv::Inherit)
-    } else {
-        let env = state.accounts.env(account).map_err(|e| e.to_string())?;
-        (base.join(account), env)
+    let env = state.accounts.env(account).map_err(|e| e.to_string());
+    let (dir, env) = match account {
+        // (Its own environment, but on a server signed in for a time.)
+        DEFAULT_ID => (base, env.unwrap_or(AccountEnv::Inherit)),
+        _ => (base.join(account), env?),
     };
     let sessions = state
         .accounts
@@ -1491,9 +1498,23 @@ async fn read_once(
     prepare_dir(&dir).map_err(|e| format!("Could not prepare the usage helper directory: {e}"))?;
     // Never listed as a session (its canonical path, now it exists).
     state.live.ignore_cwd(&dir);
-    let resp = helper_read_with(&crate::claude::claude_bin(), &dir, &env, &sessions).await?;
-    tracing::debug!(account, "plan usage read through the helper");
-    parse_get_usage(&resp).map(Some)
+    let bin = crate::claude::claude_bin();
+    let said = helper_ask(&bin, &dir, &env, &sessions, usage).await?;
+    super::model_list::learn(state, account, &said.start).await;
+    Ok(said)
+}
+
+/// What Claude Code answers to `initialize` under `account`, through the
+/// helper: no usage is asked for, and no message is sent.
+pub(super) async fn ask_start(state: &AppState, account: &str) -> Result<Value, String> {
+    ask_helper(state, account, false).await.map(|s| s.start)
+}
+
+/// What a helper said: its answer to `initialize`, and to `get_usage` (null:
+/// it was not asked).
+struct Said {
+    start: Value,
+    usage: Value,
 }
 
 /// A fingerprint of a sign-in email (trimmed, lower-cased), to compare an
@@ -1638,17 +1659,20 @@ fn stop_helpers_within(helpers: &[(u32, PathBuf)], grace: Duration) {
 /// the background (SIGTERM, SIGKILL only after [`HELPER_EXIT_GRACE`]).
 /// Returns the `get_usage` response body.
 pub async fn helper_read(bin: &str, dir: &Path) -> Result<Value, String> {
-    helper_read_with(bin, dir, &AccountEnv::Inherit, Path::new("")).await
+    let said = helper_ask(bin, dir, &AccountEnv::Inherit, Path::new(""), true).await?;
+    Ok(said.usage)
 }
 
-/// [`helper_read`] under an account (`sessions`: where its pidfile goes,
-/// for [`shutdown`]).
-pub async fn helper_read_with(
+/// The helper under an account, asked for the plan's `usage` too, or only
+/// what it says as it starts (`sessions`: where its pidfile goes, for
+/// [`shutdown`]).
+async fn helper_ask(
     bin: &str,
     dir: &Path,
     account: &AccountEnv,
     sessions: &Path,
-) -> Result<Value, String> {
+    usage: bool,
+) -> Result<Said, String> {
     prepare_dir(dir).map_err(|e| format!("Could not prepare the usage helper directory: {e}"))?;
     let mut cmd = crate::proc::command(bin);
     cmd.args(HELPER_ARGS)
@@ -1682,7 +1706,7 @@ pub async fn helper_read_with(
     let stdout = child.stdout.take();
     let outcome = match (stdin, stdout) {
         (Some(stdin), Some(stdout)) => {
-            tokio::time::timeout(HELPER_TIMEOUT, converse(stdin, stdout))
+            tokio::time::timeout(HELPER_TIMEOUT, converse(stdin, stdout, usage))
                 .await
                 .unwrap_or_else(|_| Err("The usage helper did not answer in time.".to_string()))
         }
@@ -1714,7 +1738,8 @@ pub async fn helper_read_with(
 async fn converse(
     mut stdin: tokio::process::ChildStdin,
     stdout: tokio::process::ChildStdout,
-) -> Result<Value, String> {
+    usage: bool,
+) -> Result<Said, String> {
     let mut lines = BufReader::new(stdout).lines();
     send(
         &mut stdin,
@@ -1722,24 +1747,29 @@ async fn converse(
         json!({ "subtype": "initialize" }),
     )
     .await?;
-    tokio::time::timeout(
+    let start = tokio::time::timeout(
         HELPER_INIT_TIMEOUT,
         answer_to(&mut lines, &mut stdin, "mc_usage_init"),
     )
     .await
     .map_err(|_| "The usage helper did not start in time.".to_string())??;
+    if !usage {
+        let usage = Value::Null;
+        return Ok(Said { start, usage });
+    }
     send(
         &mut stdin,
         "mc_usage_read",
         json!({ "subtype": "get_usage", "skip_behaviors": true }),
     )
     .await?;
-    tokio::time::timeout(
+    let usage = tokio::time::timeout(
         HELPER_ANSWER_TIMEOUT,
         answer_to(&mut lines, &mut stdin, "mc_usage_read"),
     )
     .await
-    .map_err(|_| "Claude Code did not answer the plan usage request in time.".to_string())?
+    .map_err(|_| "Claude Code did not answer the plan usage request in time.".to_string())??;
+    Ok(Said { start, usage })
 }
 
 async fn send(

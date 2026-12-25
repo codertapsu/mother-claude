@@ -22,6 +22,7 @@ pub mod ids;
 pub mod index;
 pub mod live;
 pub mod model;
+pub mod model_list;
 pub mod owned;
 pub mod paths;
 pub mod plugins;
@@ -67,6 +68,6 @@ pub use schema::{
     parse_transcript, parse_transcript_line, ContentBlock, Message, MessageContent,
     TranscriptEvent, Usage,
 };
-pub use settings::{read_launch_defaults, LaunchDefaults, ModelOption};
+pub use settings::{launch_defaults, read_launch_defaults, LaunchDefaults, ModelOption};
 pub use transcript::{read_all as read_transcript, TranscriptTailer};
 pub use watcher::{FsWatcher, WatchSender};
