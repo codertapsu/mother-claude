@@ -52,10 +52,12 @@ While the session runs (verified on Claude Code 2.1.358 with control requests
 alone):
 
 - The **first** skill is loaded with `reload_plugins` and `add_plugins`, which
-  Claude Code does between turns only: while a turn runs it waits for the
-  turn's end (`afterTurn`). When another plugin changed too, so that the next
-  message would read the whole conversation again, Claude Code holds it
-  (`held`), and the Info tab asks (*Load now*).
+  Claude Code does only while nothing of the session works: neither a turn nor
+  an agent or a workflow behind it. Until then it waits (`afterTurn`), and
+  Mother Claude asks again after each turn — a few times at once, then every 20
+  seconds — until the session has it (`live::keep_trying`). When another plugin
+  changed too, so that the next message would read the whole conversation again,
+  Claude Code holds it (`held`), and the Info tab asks (*Load now*).
 - After that, **`reload_skills`** is enough, at any time, also during a turn.
 
 A session that runs in a terminal or an editor cannot be given anything alone:
@@ -99,24 +101,33 @@ The whole `SKILL.md`, every file, and what is worth knowing:
 - hooks, tools Claude may use without asking (`allowed-tools`),
 - programs it brings, files whose names usually hold a secret,
 - characters nobody sees, a model or effort of its own, an agent of its own,
-- that it does not say what it is for.
+- that it does not say what it is for, and settings Mother Claude cannot read.
+
+What runs by itself is found with the patterns Claude Code uses itself, and the
+settings are read as its YAML reader (Bun's) takes them — generously, with every
+way to hide one counted in (`skills::text`, looked up in 2.1.358). A line that
+cannot be read for sure is named, never passed over (`unread`).
 
 ### What a skill may hold
 
 At most 200 files and 10 MB, eight folders deep, names every system keeps
 (`files::check`). A folder with a `.claude-plugin/plugin.json` is a plugin and
 is refused: it could bring hooks and MCP servers. A new skill's name has
-lower-case letters, digits and hyphens; when its `SKILL.md` has a `name`, that
-is set too, because that name is the command.
+lower-case letters, digits and single hyphens; when its `SKILL.md` has a `name`,
+that is set too, because that name is the command. A file that begins with `#!`
+may be run, also when it came through a browser or a Windows computer.
 
 ## Moving one
 
 *Use it elsewhere…* moves a skill to another level, or copies it (*Keep it
 where it is too*): from one session to its project or everywhere, and back. A
 skill whose folder is a link is only copied, or its link removed; what it
-points to is never touched. *Copy to another computer…* reads the skill's files
-here and adds them there through that computer's own routes, for every session
-of its Default account.
+points to is never touched. One whose folder also holds what no skill takes
+along (a `.git`, `node_modules`, a `.venv`) is only copied too (`409
+skill_holds_more`), so that nothing of it goes missing. *Copy to another
+computer…* reads the skill's files here and adds them there through that
+computer's own routes, for every session of its Default account; its *Undo* is
+in the notice, and on that computer's Skills page.
 
 A name that is taken answers `409 skill_exists`, and is replaced only when
 asked (`replace`).
@@ -126,19 +137,31 @@ asked (`replace`).
 Each change has its own folder beside the data jobs' (`<app data>/undo/<id>/`,
 `skill.json`), kept for seven days: what it took away, and the steps it took,
 written before they are taken. A change that fails halfway is taken back at
-once. An undo is refused when the skill changed since or another one has its
-name, and it never deletes: what the change had put there goes into the same
-folder.
+once, and one that Mother Claude's end cut off can be undone like any other. An
+undo is refused when the skill changed since, when another one has its name,
+when what it took away is no longer kept, or when its session, project or folder
+is gone (`409 undo_gone`; what a copy was made of may be gone). It never deletes:
+what the change had put there goes into the same folder.
 
 ## Moving a session
 
-A session's own skills travel with it to another computer, inside the move's
-manifest (`machines::moves::skills`, 12 MB at most), and are checked there like
-new ones. They need that computer's *Dangerous* permission for this one and the
-dangerous right of whoever moves it; else they stay, and the move's checks say
-so beforehand. What the other computer had for the session is kept for *Undo
-move*. A Mother Claude from before this (without the capability `skills`) takes
-the session without them.
+A session's own skills travel with it to another computer as one file of the
+move's package (`own-skills.json`, `machines::moves::skills`): hashed and sent in
+parts like the rest, 40 MB at most, and checked there like new ones. They need
+that computer's *Dangerous* permission for this one and the dangerous right of
+whoever moves it; else they stay, and the move's checks say so beforehand, as
+for a Mother Claude from before this (without the capability `skills`). What is
+too big stays too, and is named once the session is there.
+
+What the other computer has for the session stays beside them; one with the same
+name makes room, and comes back with *Undo move* — unless the session's skills
+were changed there since: then they stay as they are, and the move says so.
+Nothing is taken away either when a session comes back: a skill that was removed
+from it on the other computer is still here, because it may just as well never
+have left.
+
+A session continued from a copy (*Continue here from the copy*, its computer
+being off) goes on without them, and backups do not hold them.
 
 ## Rights and safety
 
@@ -150,37 +173,45 @@ the session without them.
   own folder under `skills/`, `SKILL.md` last, never a shared file
   (`.claude.json`, `history.jsonl`). So it runs beside live sessions.
 - A session may read its own skills and run their scripts without its card
-  being marked dangerous (`pending::danger::uses_own_skill`: one plain command,
-  the script straight behind its interpreter); changing them, or reading
-  another session's, is dangerous.
+  being marked dangerous (`pending::danger::uses_own_skill`: one plain command
+  without patterns, a program called by its bare name, the script straight behind
+  its interpreter); changing them, or reading another session's, is dangerous.
 - Each change is audited (`skill.added`, `skill.edited`, `skill.moved`,
-  `skill.removed`, `skill.undone`) with the skill's name, the level and the
-  session: never a path or its text.
+  `skill.removed`, `skill.undone`) with the skill's name, the level (a move's
+  other one too) and the session: never a path or its text.
 
 ## The routes
 
 | Route | What |
 |---|---|
-| `GET /api/skills` | `{everywhere, projects, sessions, changes}` |
+| `GET /api/skills` | `{everywhere, projects, folders, sessions, changes}` — `folders`: every project one can be added to |
 | `GET /api/sessions/{id}/skills` | `{own: {can, why, loading, skills}, project, everywhere}` |
 | `GET /api/skills/skill?level=&session=\|project=\|account=&name=` | one skill: its text, files, notes and `rev` |
 | `GET /api/skills/file?…&path=` · `/files?…` | one file as text · all of them (base64) |
 | `POST /api/skills/read {from: files\|zip\|github\|written, …}` | `{read, skills, more}` |
 | `GET /api/skills/read/{read}/{index}` · `/file?path=` | one that was read |
 | `POST /api/skills {read, index?, name, place, replace?}` | add it |
-| `PUT /api/skills/skill {place, name, rev, text}` | change its `SKILL.md` (`409 skill_changed`) |
+| `PUT /api/skills/skill {place, name, rev, text}` | change its `SKILL.md` (`409 skill_changed`: it is another one since `rev`) |
 | `POST /api/skills/move {from, name, to, keep?, replace?}` | move or copy it |
 | `POST /api/skills/remove {place, name}` · `/undo {change}` | take it away · take a change back |
 | `POST /api/sessions/{id}/skills/load {force?}` | load a running session's own ones now |
 
 A `place` is `{level: "session", session}`, `{level: "project", project}` or
-`{level: "everywhere", account?}`. Every change goes out as `{t:"skills"}`, also
-to the computers paired with this one.
+`{level: "everywhere", account?}`. An answer names it as it really is: a folder
+within a repository is that repository, a token account the Default. Every change
+goes out as `{t:"skills"}`, also to the computers paired with this one.
 
 ## Tests
+
+`bun scripts/skill-fronts.mjs` makes many odd front matters with what Claude
+Code's own reader takes from them, and an ignored test compares ours (the
+script's head says how): run it after a change to `skills/text.rs`, and when a
+new Claude Code reads skills otherwise.
 
 `cargo test --lib skills` (reading, checking, undoing, sources), `--test
 skills` (the API, with a server of ours in GitHub's place), `--test moves`
 (travelling with a session), and on the Mac `--test owned` (one session
-through adding, a turn, a restart and a fork, with the fake CLI). No test
+through adding, a turn, a restart and a fork, with the fake CLI). The pages:
+`pages/skills`, `session-detail/session-skills`, `core/skills*`, and
+`session-detail/remote-session` for a session on another computer. No test
 touches a real `~/.claude/skills`.

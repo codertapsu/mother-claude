@@ -1203,16 +1203,23 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
 - **One session's own skills are Mother Claude's**: a plugin folder named
   `session` in the data folder (`skills/sessions/<id>/`), given to every
   process of that session as a second `--plugin-dir`
-  (`skills::live::launch_dir` in `ControlRegistry::spawn`) and called
+  (`skills::live::starts` in `ControlRegistry::spawn`) and called
   `/session:<name>`. A fork gets a copy, a deleted conversation takes them
   along, a move takes them to a computer that gave its `dangerous` grant
-  (`machines::moves::skills`). Never for a session that runs elsewhere, a
-  client's of the HTTP API or ChatGPT's.
+  (`machines::moves::skills`, `own-skills.json` in its package) and puts them
+  beside what is there. Never for a session that runs elsewhere, a client's of
+  the HTTP API or ChatGPT's.
 - **Loading** (verified on CLI 2.1.358): a running session gets its first one
-  with `reload_plugins {add_plugins}`, between turns only (`turn_ended`),
-  then `reload_skills` at any time; that request also makes the sessions
-  Mother Claude runs read a project's or an account's changed skills
-  (`reload_where`), as they do not watch those folders.
+  with `reload_plugins {add_plugins}`, only while nothing of it works, an
+  agent behind the turn included (`keep_trying`: asked again after each turn
+  until it has it), then `reload_skills` at any time; that request also makes
+  the sessions Mother Claude runs read a project's or an account's changed
+  skills (`reload_where`), as they do not watch those folders.
+- **What a skill could do is read as Claude Code reads it** (`skills::text`:
+  its own patterns for the front matter, `` !`…` `` and ` ```! `, its YAML
+  reader's ways); a setting that cannot be read for sure is named (`unread`),
+  never passed over. After a change there, compare the two:
+  `scripts/skill-fronts.mjs`.
 - Never touched: `skills/synced/` (claude.ai's), what a linked skill points
   to, a plugin's. Tests never use a real `~/.claude/skills`.
 
