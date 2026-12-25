@@ -183,7 +183,7 @@
   "None": "Không có",
   "Save the policy": "Lưu chính sách",
   "Escalation": "Nâng bậc",
-  "Every {gates} failed gates of a task climb one rung (effort before model); a task class that escalated steps back down after {clean} clean completions.": "Cứ {gates} lần kiểm tra trượt thì tác vụ leo một bậc (tăng mức nỗ lực trước, rồi mới đổi mô hình); loại tác vụ đã nâng bậc sẽ hạ lại một bậc sau {clean} lần hoàn thành suôn sẻ.",
+  "Every {gates} failed gates of a task climb one rung (effort before model). Once two tasks of a class climbed, the whole class goes one rung up, and back down after {clean} clean completions.": "Cứ {gates} lần kiểm tra trượt thì tác vụ leo một bậc (tăng mức nỗ lực trước, rồi mới đổi mô hình). Khi hai tác vụ cùng loại đã leo bậc, cả loại đó lên một bậc, và hạ lại sau {clean} lần hoàn thành suôn sẻ.",
   "Escalation may reach Fable.": "Nâng bậc có thể lên tới Fable.",
   "Fable runs only when you choose it.": "Fable chỉ chạy khi bạn chọn.",
   "Budget gate: {choice}. Fallbacks: {fallbacks}.": "Chốt ngân sách: {choice}. Dự phòng: {fallbacks}.",

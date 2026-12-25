@@ -229,6 +229,21 @@ pub struct ClassState {
     pub clean: u8,
 }
 
+/// The tasks of a class that must escalate, with no
+/// [`Policy::clean_to_step_down`] clean completions between them, before the
+/// whole class goes a step up: one hard task says nothing of the others.
+const TASKS_PER_CLASS_STEP: usize = 2;
+
+/// What is kept of a (project, class).
+#[derive(Debug, Clone, Default)]
+struct ClassMemory {
+    /// The project as last written.
+    project: String,
+    state: ClassState,
+    /// The tasks that escalated since the class last moved.
+    hard: Vec<String>,
+}
+
 /// An escalation (or a step back down), with its reason.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,8 +273,8 @@ pub struct ClassView {
 /// What the router learned from outcomes.
 #[derive(Debug, Default)]
 pub struct Learned {
-    /// (project key, class) → state; the project as last written.
-    classes: HashMap<(String, TaskClass), (String, ClassState)>,
+    /// (project key, class) → what is kept of it.
+    classes: HashMap<(String, TaskClass), ClassMemory>,
     /// Task id → (failed gates, last at).
     failed_gates: HashMap<String, (u32, i64)>,
     notes: VecDeque<EscalationNote>,
@@ -305,15 +320,6 @@ impl Learned {
             .class
             .map(|c| ((paths::path_key(&o.project), c), o.project.clone()));
         if let Some((steps, reason)) = escalated {
-            if let Some((key, project)) = class_key {
-                let (name, st) = self
-                    .classes
-                    .entry(key)
-                    .or_insert((project.clone(), ClassState::default()));
-                *name = project;
-                st.level = st.level.max(steps).min(LEVEL_MAX);
-                st.clean = 0;
-            }
             self.push_note(EscalationNote {
                 at,
                 task_id: o.task_id.clone(),
@@ -323,6 +329,35 @@ impl Learned {
                 steps,
                 reason: reason.clone(),
             });
+            // Its class with it once it is not the only one.
+            let mut risen = None;
+            if let Some((key, project)) = class_key {
+                let m = self.classes.entry(key).or_default();
+                m.project = project;
+                m.state.clean = 0;
+                if !m.hard.contains(&o.task_id) {
+                    m.hard.push(o.task_id.clone());
+                }
+                if m.hard.len() >= TASKS_PER_CLASS_STEP {
+                    m.hard.clear();
+                    m.state.level = m.state.level.saturating_add(1).min(LEVEL_MAX);
+                    risen = Some(m.state.level);
+                }
+            }
+            if let Some(level) = risen {
+                self.push_note(EscalationNote {
+                    at,
+                    task_id: o.task_id.clone(),
+                    project: o.project.clone(),
+                    class: o.class,
+                    direction: "up",
+                    steps: level,
+                    reason: format!(
+                        "{TASKS_PER_CLASS_STEP} tasks escalated: {} tasks go a step up",
+                        o.class.map(policy::class_label).unwrap_or("these")
+                    ),
+                });
+            }
             return Some(reason);
         }
         let Some((key, project)) = class_key else {
@@ -338,14 +373,15 @@ impl Learned {
                 .failed_gates
                 .get(&o.task_id)
                 .is_none_or(|(n, _)| *n == 0);
-        let (name, st) = self
-            .classes
-            .entry(key)
-            .or_insert((project.clone(), ClassState::default()));
-        *name = project.clone();
+        let m = self.classes.entry(key).or_default();
+        m.project.clone_from(&project);
+        let st = &mut m.state;
         match o.result {
             TaskResult::Done if clean => {
                 st.clean = st.clean.saturating_add(1);
+                if st.clean >= policy.clean_to_step_down.max(1) {
+                    m.hard.clear();
+                }
                 if st.level > 0 && st.clean >= policy.clean_to_step_down.max(1) {
                     st.level -= 1;
                     st.clean = 0;
@@ -394,7 +430,7 @@ impl Learned {
     pub fn class_level(&self, project: &str, class: TaskClass) -> u8 {
         self.classes
             .get(&(paths::path_key(project), class))
-            .map(|(_, s)| s.level)
+            .map(|m| m.state.level)
             .unwrap_or(0)
     }
 
@@ -411,12 +447,12 @@ impl Learned {
         let mut out: Vec<ClassView> = self
             .classes
             .iter()
-            .filter(|(_, (_, s))| s.level > 0)
-            .map(|((_, class), (project, s))| ClassView {
-                project: project.clone(),
+            .filter(|(_, m)| m.state.level > 0)
+            .map(|((_, class), m)| ClassView {
+                project: m.project.clone(),
                 class: *class,
-                level: s.level,
-                clean: s.clean,
+                level: m.state.level,
+                clean: m.state.clean,
             })
             .collect();
         out.sort_by(|a, b| {
@@ -486,12 +522,49 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!((notes[0].direction, notes[0].steps), ("up", 1));
         assert_eq!(notes[0].task_id, "t1");
-        // The class escalated with it: new implementation tasks start a step up.
-        assert_eq!(l.class_level("/Users/me/app/", TaskClass::Implement), 1);
-        assert_eq!(l.class_level("/Users/me/other", TaskClass::Implement), 0);
+        // One hard task is no hard class: the others start as the policy says.
+        assert_eq!(l.class_level("/Users/me/app/", TaskClass::Implement), 0);
         // Done: the task's gates are forgotten.
         l.note(&outcome("t1", TaskResult::Done, Some(true)), &p, 30);
         assert_eq!(l.task_steps("t1", &p), 0);
+    }
+
+    #[test]
+    fn a_class_goes_a_step_up_once_two_of_its_tasks_escalate() {
+        let p = Policy::default();
+        let mut l = Learned::default();
+        let level = |l: &Learned| l.class_level("/Users/me/app", TaskClass::Implement);
+        let up = |task: &str, steps: u8| TaskOutcome {
+            escalations: steps,
+            ..outcome(task, TaskResult::Escalated, None)
+        };
+        // One task, however often and far it escalates, moves nobody else.
+        l.note(&up("tv", 1), &p, 1);
+        l.note(&up("tv", 2), &p, 2);
+        l.note(&up("tv", 3), &p, 3);
+        assert_eq!(level(&l), 0);
+        // A second one does, by one step, whatever its own steps.
+        l.note(&up("phone", 3), &p, 4);
+        assert_eq!(level(&l), 1);
+        assert_eq!(l.class_level("/Users/me/other", TaskClass::Implement), 0);
+        let notes = l.notes();
+        assert_eq!((notes[0].direction, notes[0].steps), ("up", 1));
+        assert_eq!(
+            notes[0].reason,
+            "2 tasks escalated: implementation tasks go a step up"
+        );
+        assert_eq!((notes[1].task_id.as_str(), notes[1].steps), ("phone", 3));
+        // The next step takes two again; clean completions between them make
+        // the first one old news.
+        l.note(&up("a", 1), &p, 5);
+        assert_eq!(level(&l), 1);
+        l.note(&outcome("b", TaskResult::Done, None), &p, 6);
+        l.note(&outcome("c", TaskResult::Done, None), &p, 7);
+        assert_eq!(level(&l), 0, "two clean ones: a step down");
+        l.note(&up("d", 1), &p, 8);
+        assert_eq!(level(&l), 0);
+        l.note(&up("e", 1), &p, 9);
+        assert_eq!(level(&l), 1);
     }
 
     #[test]
@@ -499,6 +572,7 @@ mod tests {
         let p = Policy::default();
         let mut l = Learned::default();
         l.note(&outcome("e", TaskResult::Escalated, None), &p, 1);
+        l.note(&outcome("f", TaskResult::Escalated, None), &p, 1);
         assert_eq!(l.class_level("/Users/me/app", TaskClass::Implement), 1);
         // A done task that had failed a gate is not clean.
         l.note(&outcome("x", TaskResult::Failed, Some(false)), &p, 2);

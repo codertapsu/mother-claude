@@ -268,8 +268,11 @@ at startup):
   `router::escalation_for` returns them, and a team's launcher gives the
   higher of these and the task's own escalations as `TaskFacts.escalation`
   (a task sent back from review is such a failed gate);
-* a task's escalation (from its gates, or an `Escalated` end) raises its
-  class's level in that project to the task's steps;
+* a task's escalation (from its gates, or an `Escalated` end) is that task's:
+  its class in that project goes up one step only once **two** tasks of it
+  escalated, with no `cleanToStepDown` clean completions between them (one hard
+  task used to take every task of its kind with it, up to the top of the
+  ladder: until v0.25.0);
 * `cleanToStepDown` (2) clean completions of the class (done, gate not failed,
   never escalated) take the class one step back down.
 

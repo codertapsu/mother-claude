@@ -254,7 +254,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
           </p>
           <p class="small">
             {{
-              'Every {gates} failed gates of a task climb one rung (effort before model); a task class that escalated steps back down after {clean} clean completions.'
+              'Every {gates} failed gates of a task climb one rung (effort before model). Once two tasks of a class climbed, the whole class goes one rung up, and back down after {clean} clean completions.'
                 | t: { gates: d.policy.gatesPerStep, clean: d.policy.cleanToStepDown }
             }}
             {{

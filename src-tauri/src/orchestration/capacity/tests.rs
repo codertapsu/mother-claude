@@ -1400,8 +1400,8 @@ fn the_contract_reads_the_real_signals_and_remembers_why() {
 fn recorded_outcomes_escalate_through_the_contract() {
     // No runtime: the usage join runs inline (the task names no session).
     let st = state();
-    let outcome = |result, gate| TaskOutcome {
-        task_id: "task-7".into(),
+    let of = |task: &str, result, gate| TaskOutcome {
+        task_id: task.into(),
         project: "/Users/me/app".into(),
         role: Some("backend".into()),
         class: Some(TaskClass::Fix),
@@ -1415,6 +1415,7 @@ fn recorded_outcomes_escalate_through_the_contract() {
         review_round: None,
         assistant: None,
     };
+    let outcome = |result, gate| of("task-7", result, gate);
     crate::orchestration::metrics::record_outcome(&st, &outcome(TaskResult::Failed, Some(false)));
     assert_eq!(router::escalation_for(&st, "task-7"), 0);
     crate::orchestration::metrics::record_outcome(&st, &outcome(TaskResult::Failed, Some(false)));
@@ -1431,15 +1432,26 @@ fn recorded_outcomes_escalate_through_the_contract() {
         Some("no session named, so no usage")
     );
     assert_eq!(records[1].account.as_deref(), Some("default"));
-    // New fix tasks in the project start a step up, and say why.
-    let d = router::choose(
-        &st,
-        &TaskFacts {
+    // Other fix tasks in the project start as the policy says, …
+    let another = || {
+        let facts = TaskFacts {
             project: "/Users/me/app".into(),
             class: Some(TaskClass::Fix),
             ..Default::default()
-        },
+        };
+        router::choose(&st, &facts)
+    };
+    assert_eq!(
+        another().choice,
+        ModelChoice::new("sonnet", Some("medium")),
+        "one hard task"
     );
+    // … until a second one escalates: a step up then, and they say why.
+    for _ in 0..2 {
+        let failed = of("task-8", TaskResult::Failed, Some(false));
+        crate::orchestration::metrics::record_outcome(&st, &failed);
+    }
+    let d = another();
     assert_eq!(d.choice, ModelChoice::new("sonnet", Some("high")));
     assert!(
         d.reason

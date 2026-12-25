@@ -8,9 +8,9 @@
 //! 1. **Your override** on the task or the role: always wins.
 //! 2. **Escalation**: a task's own escalations ([`TaskFacts::escalation`];
 //!    [`escalation_for`] counts them from recorded failed gates) and its
-//!    class's in this project (raised when a task of the class escalates,
-//!    one step back after two clean completions) — whichever is higher —
-//!    climb the policy's ladder (effort before model; Fable only when the
+//!    class's in this project (one step up once two tasks of the class
+//!    escalate, one back after two clean completions) — whichever is higher
+//!    — climb the policy's ladder (effort before model; Fable only when the
 //!    policy allows it).
 //! 3. **The budget gate**: Opus and Fable work runs on Sonnet at high effort
 //!    while the account's Opus weekly window is at 85 % or more, or the
