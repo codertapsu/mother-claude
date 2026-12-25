@@ -372,6 +372,23 @@ describe('RoutingPolicyComponent', () => {
     expect(text).toContain('implement tasks in app');
   });
 
+  it('says what the highest effort costs a team, once some work runs at it', async () => {
+    const view = policyView(false);
+    backend.routes.set('/routing/policy', () => ({ status: 200, body: view }));
+    const says = async () => {
+      const fixture = TestBed.createComponent(RoutingPolicyComponent);
+      await flush();
+      fixture.detectChanges();
+      return (fixture.nativeElement as HTMLElement).querySelector('[data-role="max-effort"]');
+    };
+    expect(await says()).toBeNull();
+    view.policy = {
+      ...view.policy,
+      classes: { ...view.policy.classes, review: { model: 'opus', effort: 'max' } },
+    };
+    expect((await says())?.textContent).toContain('High suits most work');
+  });
+
   it('validates an edit on the desktop and saves it', async () => {
     asDesktop();
     backend.routes.set('/routing/policy', (method, body) =>

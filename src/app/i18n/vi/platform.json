@@ -186,6 +186,7 @@
   "Every {gates} failed gates of a task climb one rung (effort before model). Once two tasks of a class climbed, the whole class goes one rung up, and back down after {clean} clean completions.": "Cứ {gates} lần kiểm tra trượt thì tác vụ leo một bậc (tăng mức nỗ lực trước, rồi mới đổi mô hình). Khi hai tác vụ cùng loại đã leo bậc, cả loại đó lên một bậc, và hạ lại sau {clean} lần hoàn thành suôn sẻ.",
   "Escalation may reach Fable.": "Nâng bậc có thể lên tới Fable.",
   "Fable runs only when you choose it.": "Fable chỉ chạy khi bạn chọn.",
+  "At max effort Claude thinks each step through, tries it and checks it again. In a team every task waits for the ones before it, so all of it takes far longer. High suits most work; keep max for the rare problem where time does not matter.": "Ở mức nỗ lực tối đa, Claude suy nghĩ kỹ từng bước, làm thử rồi kiểm tra lại. Trong một nhóm, mỗi tác vụ chờ các tác vụ trước nó, nên toàn bộ lâu hơn rất nhiều. Mức cao phù hợp với hầu hết công việc; hãy dành mức tối đa cho vấn đề hiếm gặp mà thời gian không quan trọng.",
   "Budget gate: {choice}. Fallbacks: {fallbacks}.": "Chốt ngân sách: {choice}. Dự phòng: {fallbacks}.",
   "Edit the policy": "Sửa chính sách",
   "Back to the built-in policy?": "Quay về chính sách có sẵn?",

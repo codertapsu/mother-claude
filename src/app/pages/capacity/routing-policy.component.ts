@@ -73,6 +73,9 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               </div>
             }
           </div>
+          @if (maxed(p)) {
+            <p class="notice small" data-role="max-effort">{{ maxSays() }}</p>
+          }
 
           <h2>{{ 'Escalation ladder' | t }}</h2>
           <p class="muted small">
@@ -239,6 +242,9 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
             </div>
           }
         </div>
+        @if (maxed(d.policy)) {
+          <p class="notice small" data-role="max-effort">{{ maxSays() }}</p>
+        }
 
         <h2>{{ 'Escalation' | t }}</h2>
         <div class="card stack explain">
@@ -527,6 +533,17 @@ export class RoutingPolicyComponent {
 
   protected patch(change: Partial<RoutingPolicy>): void {
     this.draft.update((p) => (p ? { ...p, ...change } : p));
+  }
+
+  /** Some work runs at the highest effort: what that costs is said. */
+  protected maxed(p: RoutingPolicy): boolean {
+    return Object.values(p.classes).some((c) => c.effort === 'max');
+  }
+
+  protected maxSays(): string {
+    return tr(
+      'At max effort Claude thinks each step through, tries it and checks it again. In a team every task waits for the ones before it, so all of it takes far longer. High suits most work; keep max for the rare problem where time does not matter.',
+    );
   }
 
   protected setClass(cls: string, field: 'model' | 'effort', value: string): void {
