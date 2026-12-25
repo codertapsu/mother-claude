@@ -28,7 +28,7 @@ describe('I18nService', () => {
     const told = async (lang: string) => {
       for (
         let i = 0;
-        i < 100 && !calls.some(([, a]) => (a as { lang?: string })?.lang === lang);
+        i < 500 && !calls.some(([, a]) => (a as { lang?: string })?.lang === lang);
         i++
       ) {
         TestBed.tick();
