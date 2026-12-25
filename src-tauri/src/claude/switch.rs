@@ -843,6 +843,9 @@ async fn after_resume(
     closing: &Closing,
     held: Vec<(QueuedContent, bool)>,
 ) {
+    // What a person set in it stays theirs (`launcher::tune`).
+    let by_hand = closing.live.by_hand.clone();
+    state.control.update(id, |l| l.by_hand = by_hand);
     if closing.live.ultracode_wanted() {
         if let Err(e) = owned::set_ultracode(state, id, true).await {
             tracing::debug!(session = %id, error = %e.message, "ultracode after a switch");

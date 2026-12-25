@@ -16678,6 +16678,155 @@ async fn team_template(f: &Fixture, team: &str) -> Value {
     t
 }
 
+/// A role's running session takes the model and the effort its next task was
+/// given, before it hears of that task — and keeps what a person set in it
+/// themselves, which the board then says.
+#[tokio::test]
+async fn a_running_role_takes_the_model_chosen_for_its_next_task() {
+    let f = boot().await;
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "tuned",
+                "name": "Tuned",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "model": "sonnet"}
+                ],
+                "integration": { "review": false }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "tuned" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    // A task of `class`, in the hands of the developer; what is on the board
+    // of its model.
+    let hand = |id: u64, class: &'static str| {
+        let (f, lead, team_id) = (&f, lead.clone(), team_id.clone());
+        async move {
+            let title = format!("Task of class {class}, number {id}");
+            let task = json!({ "title": title, "goal": "Do it.", "role": "dev", "class": class });
+            json_of(&f.tool(Some(&lead), "task_create", task).await);
+            tick_until(&f.st, &title, || {
+                let dev = f.role_session(&team_id, "dev");
+                dev.is_some_and(|d| f.messages(&d).iter().any(|m| m.contains(&title)))
+            })
+            .await;
+            let task = f.st.teams.boards.read(&f.project(), |b| b.get(id).cloned());
+            let task = task.unwrap();
+            let m = task.model.unwrap();
+            (m.model, m.effort.unwrap(), task.model_reason.unwrap())
+        }
+    };
+    let finish = |id: u64| {
+        let (f, team_id) = (&f, team_id.clone());
+        async move {
+            let dev = f.role_session(&team_id, "dev").unwrap();
+            let done = json!({ "id": id, "summary": "Done." });
+            json_of(&f.tool(Some(&dev), "task_done", done).await);
+        }
+    };
+    // What the developer's session was asked to change, and what it was told
+    // of its task, in the order it read them.
+    let asked = |session: &str| -> Vec<String> {
+        let line = |l: &Value| match l["request"]["subtype"].as_str() {
+            Some("set_model") => Some(l["request"]["model"].as_str()?.to_string()),
+            Some("apply_flag_settings") => {
+                let effort = l["request"]["settings"].get("effortLevel")?;
+                Some(effort.as_str().unwrap_or("its own").to_string())
+            }
+            _ if l["type"] == "user" && l.to_string().contains("Task of class") => {
+                Some("task".to_string())
+            }
+            _ => None,
+        };
+        f.received(session).iter().filter_map(line).collect()
+    };
+    let (model, effort, why) = hand(1, "implement").await;
+    assert_eq!((model.as_str(), effort.as_str()), ("sonnet", "medium"));
+    assert_eq!(why, "the policy for implementation tasks");
+    let dev = f.role_session(&team_id, "dev").unwrap();
+    assert_eq!(asked(&dev), ["task"], "it started with them");
+    finish(1).await;
+
+    let (model, effort, why) = hand(2, "architecture").await;
+    assert_eq!((model.as_str(), effort.as_str()), ("opus", "high"));
+    assert_eq!(why, "the policy for architecture tasks");
+    assert_eq!(f.role_session(&team_id, "dev").unwrap(), dev, "still up");
+    assert_eq!(asked(&dev), ["task", "opus", "high", "task"]);
+    let live = f.st.control.state(&dev).unwrap();
+    assert_eq!(live.effort.as_deref(), Some("high"));
+    finish(2).await;
+
+    // The same again: nothing to change.
+    hand(3, "architecture").await;
+    assert_eq!(asked(&dev), ["task", "opus", "high", "task", "task"]);
+    finish(3).await;
+
+    // An effort set in the session by hand stays; the model follows the task.
+    let path = format!("/sessions/{dev}/effort");
+    let low = json!({ "effort": "low" });
+    let (status, v) = f.call("POST", &path, &f.desktop(), Some(low)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (model, effort, why) = hand(4, "implement").await;
+    assert_eq!((model.as_str(), effort.as_str()), ("sonnet", "low"));
+    assert_eq!(
+        why,
+        "the policy for implementation tasks; the effort is the one you set in its session"
+    );
+    assert_eq!(asked(&dev)[5..], ["low", "sonnet", "task"]);
+    // The team says the same.
+    let runs = || {
+        let slot = f.st.teams.get(&team_id).unwrap().slot("dev");
+        let model = slot.model.unwrap();
+        (model.model, model.effort)
+    };
+    assert_eq!(runs(), ("sonnet".to_string(), Some("low".to_string())));
+    finish(4).await;
+
+    // A model the user chose for one task wins for that task, with the
+    // model's own effort as they named none, …
+    let title = "Task of class implement, on fable";
+    let (status, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &f.desktop(),
+            Some(json!({ "title": title, "goal": "Do it.", "role": "dev",
+                         "class": "implement", "model": { "model": "fable" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    tick_until(&f.st, title, || {
+        f.messages(&dev).iter().any(|m| m.contains(title))
+    })
+    .await;
+    assert_eq!(asked(&dev)[8..], ["fable", "its own", "task"]);
+    assert_eq!(runs(), ("fable".to_string(), None));
+    let t = f.st.teams.boards.read(&f.project(), |b| b.get(5).cloned());
+    assert_eq!(t.unwrap().model_reason.as_deref(), Some("set by you"));
+    finish(5).await;
+    // … and the next one runs as they set the session again.
+    let (model, effort, _) = hand(6, "implement").await;
+    assert_eq!((model.as_str(), effort.as_str()), ("sonnet", "low"));
+    assert_eq!(asked(&dev)[11..], ["sonnet", "low", "task"]);
+}
+
 /// The lead's suggestions at a goal's close: only with the close, each
 /// checked against the team's template (the role it names, the rounds, a
 /// stage, a check Mother Claude would run), never a mode, a computer or a

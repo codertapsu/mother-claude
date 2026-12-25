@@ -61,6 +61,7 @@ pub(crate) mod place;
 mod quiet;
 mod remind;
 mod tick;
+pub(crate) mod tune;
 
 pub use super::charter::{charter, charter_for};
 pub use packet::*;

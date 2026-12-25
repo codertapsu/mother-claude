@@ -976,6 +976,10 @@ pub struct MessageBody {
     /// them (an older lead says them only as the role starts).
     #[serde(default)]
     pub sources: Option<Vec<crate::orchestration::sources::Source>>,
+    /// The model and effort its session takes its next task with
+    /// (`launcher::tune`).
+    #[serde(default)]
+    pub tune: Option<crate::orchestration::launcher::tune::Ask>,
 }
 
 /// `POST /peer/teams/roles/{binding}/message {text, from?}`: the lead's
@@ -1010,6 +1014,17 @@ pub async fn message(
         state.machines.work.roles.save(&h);
         if b.text.trim().is_empty() {
             return Ok(json!({ "kept": true }));
+        }
+    }
+    if let Some(ask) = b.tune.filter(|_| b.from.is_none()) {
+        let r = h.record();
+        let live = state.machines.work.tasks.sessions_live() && r.assistant.is_none();
+        let took = match r.session.as_deref().filter(|_| live) {
+            Some(s) => crate::orchestration::launcher::tune::take(state, s, &ask).await,
+            None => None,
+        };
+        if b.text.trim().is_empty() {
+            return Ok(json!({ "took": took.map(|t| t.said()) }));
         }
     }
     if b.text.trim().is_empty() || b.text.len() > owned::MAX_TEXT_BYTES || b.text.contains('\0') {

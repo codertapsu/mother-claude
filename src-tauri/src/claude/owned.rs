@@ -1337,6 +1337,7 @@ pub async fn set_model(state: &AppState, id: &str, model: &str) -> ApiResult<()>
     request(state, id, json!({ "subtype": "set_model", "model": model })).await?;
     state.control.update(id, |l| {
         l.model = Some(model.clone());
+        l.asked_model = Some(model.clone());
         l.note_change(control::SettingChange::Model);
     });
     ws::patch_session(state, id, |s| {
@@ -1436,7 +1437,12 @@ async fn withdraw_restricted_queued(state: &AppState, id: &str) {
 /// ([`OwnedLive::ultracode_wanted`]): an effort change without the key
 /// turns it off.
 pub async fn set_effort(state: &AppState, id: &str, effort: &str) -> ApiResult<()> {
-    validate_launch(Some(effort), None, None)?;
+    set_effort_level(state, id, Some(effort)).await
+}
+
+/// [`set_effort`], or back to the model's own (`None`).
+pub async fn set_effort_level(state: &AppState, id: &str, effort: Option<&str>) -> ApiResult<()> {
+    validate_launch(effort, None, None)?;
     let mut settings = json!({ "effortLevel": effort });
     if live_state(state, id).is_some_and(|l| l.ultracode_wanted()) {
         settings["ultracode"] = json!(true);
@@ -1448,7 +1454,7 @@ pub async fn set_effort(state: &AppState, id: &str, effort: &str) -> ApiResult<(
     )
     .await?;
     state.control.update(id, |l| {
-        l.effort = Some(effort.to_string());
+        l.effort = effort.map(str::to_string);
         l.note_change(control::SettingChange::Effort);
     });
     // Shown as requested until `get_settings` says what the model actually

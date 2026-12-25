@@ -1101,7 +1101,12 @@ board change) goes over every running team:
    todo task (or resumes for the task its stopped session held). Its model
    and effort come from `router::choose` (the role's default, the task's
    class, a user override, the escalation count: the task's own or the
-   steps its failed gates earned, whichever is higher); whether it may start now
+   steps its failed gates earned, whichever is higher) — and a session that
+   runs takes them for its next task too, before it hears of it
+   (`launcher::tune`; on another computer through its message route). What you
+   set in a role's session yourself stays until that session ends — but for a
+   task you chose a model for —, and the board says whose choice it runs with;
+   whether it may start now
    from `capacity::admit`, given every running role session of every team,
    the lead's included (`lead: true`). The starts of all teams are asked
    for in one order, so that they share this computer's places

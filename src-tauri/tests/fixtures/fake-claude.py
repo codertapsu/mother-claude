@@ -724,7 +724,7 @@ def stream_text(text, answered):
         ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": part}})
     ev({"type": "content_block_stop", "index": 0})
     ev({"type": "message_stop"})
-    out({"type": "assistant", "message": {"id": mid, "model": MODEL, "role": "assistant",
+    out({"type": "assistant", "message": {"id": mid, "model": STATE["model"], "role": "assistant",
                                           "content": [{"type": "text", "text": text}]},
          "session_id": SESSION, "uuid": str(uuidlib.uuid4()), "parent_tool_use_id": None})
 
@@ -948,7 +948,7 @@ def run_turn(msg):
         STATE["busy"] = True
         mid = "msg_" + uuidlib.uuid4().hex[:12]
         tid = "toolu_" + uuidlib.uuid4().hex[:10]
-        out({"type": "assistant", "message": {"id": mid, "model": MODEL, "role": "assistant",
+        out({"type": "assistant", "message": {"id": mid, "model": STATE["model"], "role": "assistant",
                                               "content": [{"type": "tool_use", "id": tid, "name": "Bash",
                                                            "input": {"command": "npm test",
                                                                      "description": "Run the tests"}}]},

@@ -436,10 +436,17 @@ pub struct OwnedLive {
     pub driver: Driver,
     pub cwd: String,
     pub started_at: i64,
+    /// What it runs with, as Claude Code says it (the full id).
     pub model: Option<String>,
+    /// The model Mother Claude last asked for, by the name it used (spawn
+    /// option or change).
+    pub asked_model: Option<String>,
     pub permission_mode: Option<String>,
     /// The effort Mother Claude last asked for (spawn option or change).
     pub effort: Option<String>,
+    /// What a person set in it themselves since it started: a team's next
+    /// task leaves that as it is (`launcher::tune`).
+    pub by_hand: ByHand,
     /// The last `get_settings.applied` (`None` until the CLI answered one).
     /// Parts of it are stale after a change it predates (see [`Self::sync`]).
     pub applied: Option<AppliedSettings>,
@@ -520,6 +527,13 @@ pub struct SettingsSync {
     pub ultracode_at: u64,
     /// `changes` when the `get_settings` behind `applied` was sent.
     pub applied_as_of: u64,
+}
+
+/// The settings a person changed in a running session, and to what.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ByHand {
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// A setting change the CLI accepted.
@@ -1203,6 +1217,7 @@ impl ControlRegistry {
                 cwd: opts.cwd.clone(),
                 started_at,
                 model: opts.model.clone(),
+                asked_model: opts.model.clone(),
                 permission_mode: Some(permission_mode.clone()),
                 effort: opts.effort.clone(),
                 thinking: OwnedThinking::from_option(opts.thinking.as_deref()),

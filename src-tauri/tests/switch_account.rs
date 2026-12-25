@@ -910,6 +910,9 @@ async fn bypass_permissions_restarts_a_session_launched_without_it_in_place() {
     let first = f.processes()[0].clone();
     assert!(!argv(&first).contains("--allow-dangerously-skip-permissions"));
     assert!(!owned::bypass_available(&f.st, &id));
+    // An effort the person set in it stays theirs through the restart.
+    f.st.control
+        .update(&id, |l| l.by_hand.effort = Some("high".into()));
 
     let base = serve(mother_claude_lib::server::router(f.st.clone())).await;
     let c = reqwest::Client::new();
@@ -967,6 +970,11 @@ async fn bypass_permissions_restarts_a_session_launched_without_it_in_place() {
     assert!(!line.contains("--fork-session") && !line.contains("--session-id"));
     assert!(owned::has_handle(&f.st, &id));
     assert!(owned::bypass_available(&f.st, &id));
+    let by_hand = f.st.control.state(&id).unwrap().by_hand;
+    assert_eq!(
+        (by_hand.effort.as_deref(), by_hand.model),
+        (Some("high"), None)
+    );
     assert_eq!(
         owned::live_state(&f.st, &id)
             .unwrap()

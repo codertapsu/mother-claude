@@ -103,6 +103,7 @@ async fn hand(
     begin: Option<board::Begin>,
 ) {
     let decision = choose(state, team, role, Some(task));
+    let decision = super::tune::tune(state, team, role, session, Some(task), decision).await;
     let now = now_ms();
     let sid = session.to_string();
     let tid = task.id;

@@ -1001,6 +1001,24 @@ pub async fn tell_sources(state: &AppState, team: &Team, role: &str, text: &str)
     !matches!(told.await, Err(e) if e.code == "machine_unreachable")
 }
 
+/// The session of role `role`, which runs on another computer, takes `ask`
+/// for its next task (`launcher::tune`): what it runs with then, as
+/// that computer says. `None`: it could not be asked, or its Mother Claude
+/// is older and changes nothing in a session that runs.
+pub(crate) async fn tune(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    ask: &crate::orchestration::launcher::tune::Ask,
+) -> Option<crate::orchestration::launcher::tune::Took> {
+    let r = team.slot(role).remote?;
+    let path = format!("/peer/teams/roles/{}/message", r.binding);
+    let body = json!({ "text": "", "tune": ask });
+    let acting = acting(state, team);
+    let said = call(state, &r.machine, "POST", &path, Some(&body), &acting, CALL).await;
+    crate::orchestration::launcher::tune::Took::read(said.ok()?.get("took")?)
+}
+
 /// Mother Claude's own words into the session of `binding` on `machine`.
 async fn say(
     state: &AppState,

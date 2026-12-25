@@ -517,7 +517,12 @@ pub async fn set_model(
     let model = owned::validate_model(&body.model)?;
     let model = model.as_str();
     match route_for(&state, &id).await? {
-        Route::Owned => owned::set_model(&state, &id, model).await?,
+        Route::Owned => {
+            owned::set_model(&state, &id, model).await?;
+            state
+                .control
+                .update(&id, |l| l.by_hand.model = Some(model.to_string()));
+        }
         Route::ChatGpt => crate::chatgpt::threads::set_model(&state, &id, model).await?,
         Route::Bridge => {
             state
@@ -612,7 +617,13 @@ pub async fn set_effort(
     }
     owned::validate_launch(Some(&body.effort), None, None)?;
     match route_for(&state, &id).await? {
-        Route::Owned => owned::set_effort(&state, &id, &body.effort).await?,
+        Route::Owned => {
+            owned::set_effort(&state, &id, &body.effort).await?;
+            let effort = body.effort.clone();
+            state
+                .control
+                .update(&id, |l| l.by_hand.effort = Some(effort));
+        }
         Route::Tmux(s) => {
             tmux::send_text_as(&state, &ctx, &s, &format!("/effort {}", body.effort)).await?
         }
