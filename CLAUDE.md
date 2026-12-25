@@ -430,8 +430,18 @@ stage that would be is the lead's); the verdict is `task_review` (the user's `PO
 role with the findings and resumes it at that stage — after the template's
 rounds (`Review.max_rounds`) in a new session of the role, never its
 conversation resumed (`ReviewState::fresh`), then only on the lead's ruling
-(`needs_ruling`) — a role whose task is in review takes only reviews, and
-with stages the lead accepts only at its own last stage. **A gate Mother
+(`needs_ruling`) — a role whose task is in review takes only reviews, or,
+in a worktree of its own here (`work::goes_on`), a task that builds on none
+of its work in review and was written since its lead heard that a task names
+all it builds on (`RoleSlot.ahead_since`), two in review at most
+(`board::REVIEWS_AHEAD`), one sent back after the task at hand —, and
+with stages the lead accepts only at its own last stage. **Each task is a
+line of its own** (`orchestration::lines`, pure: a board and git, with a
+test that plays random sequences on real repositories: run its
+`many_sequences` after a change there): who merges a task by its commit gets
+that task and what was accepted before it, or hears what else comes along
+(`Work.along`); one whose work holds what nobody accepted (`Start.apart`) is
+refused at its `task_done` with the commands that take that out. **A gate Mother
 Claude runs** (`integration.gateRunner: auto`, `orchestration::gate`) —
 the template's gate and its checks (`integration.checks`,
 `Template::checks`: each for a folder, some task classes and, with

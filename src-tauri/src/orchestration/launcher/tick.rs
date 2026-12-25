@@ -30,8 +30,12 @@ pub(super) async fn dispatch(
     session: &str,
     task: &Task,
 ) {
-    let begin = super::super::work::begin_of(state, team, role, task).await;
-    hand(state, team, role, session, task, begin).await;
+    match super::super::work::begin_of(state, team, role, task).await {
+        Ok(begin) => hand(state, team, role, session, task, begin).await,
+        Err(e) => {
+            tracing::warn!(role = %role.id, task = task.id, "a task is not handed out: {e}")
+        }
+    }
 }
 
 /// [`dispatch`] to a role's session on another computer that sets its
@@ -145,37 +149,93 @@ async fn hand(
 /// is still on its way here before it opens on what is here.
 pub(in crate::orchestration) const LANDING_GRACE_MS: i64 = 10 * 60_000;
 
+/// Where a role stands with its own work in review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnReviews {
+    /// None of it is: it takes whatever is for it.
+    None,
+    /// Some is, and it goes on meanwhile (`super::work::goes_on`): with what
+    /// came back from its review first, then with a review of another's
+    /// work, which others wait for, then with a new task — one written or
+    /// changed since its lead heard (`since`, epoch ms) that a task names all
+    /// it builds on: for an earlier one the order of the role's tasks was
+    /// enough.
+    Ahead { since: i64 },
+    /// As much is as may be ([`board::REVIEWS_AHEAD`]): what came back, and
+    /// reviews, but nothing new.
+    Enough,
+    /// It waits for the verdict: only reviews.
+    Waits,
+}
+
 /// What `role` takes next in a pass of the loop, of `tasks`: a task to do
 /// for it or its kind that it may take, that waits for nothing and that no
-/// other role took in this pass, the most urgent first. While a task of its
-/// own is in review (`in_review`) it takes only reviews, while the gate
-/// runs in its worktree (`gating`) nothing. On a computer whose team tools
-/// do not review yet (`no_reviews`) a review comes after every other task,
-/// and never to its running session (`alive`): its start waits instead,
+/// other role took in this pass, the most urgent first. With work of its own
+/// in review ([`OwnReviews`]) not all of them, and in another order; while
+/// the gate runs in its worktree (`gating`) nothing. On a computer whose team
+/// tools do not review yet (`no_reviews`) a review comes after every other
+/// task, and never to its running session (`alive`): its start waits instead,
 /// for that computer's update.
 pub(super) fn next_task<'a>(
     tasks: &'a [Task],
     role: &RoleDef,
-    in_review: bool,
+    own: OwnReviews,
     gating: bool,
     no_reviews: bool,
     alive: bool,
     handed: &HashSet<u64>,
 ) -> Option<&'a Task> {
     let me = role.role_ref();
+    // Finished once: its review, or a check, sent it back.
+    let came_back = |t: &Task| t.work.as_ref().is_some_and(|w| w.head.is_some());
+    // What a role proposed on the way follows the work it was at, whatever
+    // the lead that accepted it said it builds on.
+    let follows = |t: &Task| {
+        let open = |x: &Task| x.role.as_deref() == Some(role.id.as_str()) && !x.status.ended();
+        t.parent
+            .is_some_and(|p| tasks.iter().any(|x| x.id == p && open(x)))
+    };
+    let allowed = |t: &Task| match own {
+        OwnReviews::None => true,
+        OwnReviews::Ahead { since } => {
+            t.is_review() || came_back(t) || t.planned_at() >= since && !follows(t)
+        }
+        OwnReviews::Enough => t.is_review() || came_back(t),
+        OwnReviews::Waits => t.is_review(),
+    };
+    let turn = |t: &Task| match own {
+        OwnReviews::None => 0,
+        _ if t.is_review() => 1,
+        _ if came_back(t) => 0,
+        _ => 2,
+    };
     tasks
         .iter()
         .filter(|t| {
             t.status == TaskStatus::Todo
                 && t.is_for(&me)
                 && board::may_take(tasks, t, &role.id)
-                && (!in_review || t.is_review())
+                && allowed(t)
                 && !gating
                 && !t.waits()
                 && !handed.contains(&t.id)
                 && !(no_reviews && alive && t.is_review())
         })
-        .min_by_key(|t| (no_reviews && t.is_review(), t.priority, t.id))
+        .min_by_key(|t| (no_reviews && t.is_review(), turn(t), t.priority, t.id))
+}
+
+/// Where `role` stands with its own work in review. (Whatever builds on that
+/// work is handed to nobody meanwhile: a task starts once all it builds on is
+/// merged.)
+fn own_reviews(team: &Team, role: &RoleDef, tasks: &[Task]) -> OwnReviews {
+    let own = |t: &&Task| t.stage().is_some() && t.role.as_deref() == Some(role.id.as_str());
+    let n = tasks.iter().filter(own).count();
+    match super::super::work::goes_on(team, role) {
+        _ if n == 0 => OwnReviews::None,
+        None => OwnReviews::Waits,
+        Some(_) if n >= board::REVIEWS_AHEAD => OwnReviews::Enough,
+        Some(since) => OwnReviews::Ahead { since },
+    }
 }
 
 /// Whether `task` waits for a review task to be opened: in review at a
@@ -500,8 +560,10 @@ async fn tick_team(
     };
     // A session that runs with nothing to do first: of the roles of one
     // kind, the one that sits idle takes a task before a stopped one starts
-    // for it, and one that cannot review comes after the others.
-    live.sort_by_key(|(r, (up, busy))| (!(*up && !*busy), no_review.contains(&r.id)));
+    // for it — one with no work in review before one that has some, which
+    // may come back to it — and one that cannot review comes after the others.
+    let has_own = |r: &RoleDef| own_reviews(team, r, &tasks) != OwnReviews::None;
+    live.sort_by_key(|(r, (up, busy))| (!(*up && !*busy), no_review.contains(&r.id), has_own(r)));
     // The tasks handed out (or wanted for a start) in this pass, and those
     // whose code is on its way to a role: a task for a kind goes to one role
     // of it.
@@ -529,13 +591,11 @@ async fn tick_team(
                 .min_by_key(|t| (t.priority, t.id))
                 .cloned()
         });
-        // While its task is in review it takes only reviews: its next
-        // commits would blur that task's diff. While Mother Claude's checks
-        // of it have yet to end it takes nothing: a review would move the
-        // worktree they run in.
-        let in_review = tasks
-            .iter()
-            .any(|t| t.stage().is_some() && t.role.as_deref() == Some(role.id.as_str()));
+        // While its task is in review it takes only reviews, or a task on
+        // a line of its own: its next commits would blur that task's diff.
+        // While Mother Claude's checks of it have yet to end it takes
+        // nothing: a review would move the worktree they run in.
+        let own = own_reviews(team, role, &tasks);
         let mut checked = tasks
             .iter()
             .filter(|t| t.gate_pending() && t.role.as_deref() == Some(role.id.as_str()));
@@ -548,7 +608,7 @@ async fn tick_team(
         let next = next_task(
             &tasks,
             role,
-            in_review,
+            own,
             gating,
             no_review.contains(&role.id),
             alive,

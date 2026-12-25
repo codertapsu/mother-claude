@@ -229,6 +229,9 @@ pub async fn take_role(
             if let Some(s) = t.roles.get_mut(&role) {
                 s.charter_rev = Some(super::super::charter::CHARTER_REV);
                 s.charter_changed = false;
+                let says = team.lead().is_some_and(|l| l.id == role)
+                    && super::super::charter::says_ahead(&team);
+                s.ahead_since = says.then(now_ms);
                 s.goals_told.clear();
             }
         });

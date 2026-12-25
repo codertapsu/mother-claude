@@ -3941,6 +3941,7 @@ const TOPICS: HelpTopicSource[] = [
           "A task's sheet says the stage and round it is at and who reviews it there, and lists the **Verdicts** with their findings.",
           "Under **What it changed**, press **Show what it changed** for the files the task's work changed, the lines added and removed and its commits, then a file to read its changes. Once a verdict was given, **Since the last verdict** shows only what changed after it.",
           'Without stages, the lead reviews each finished task as before, unless the template says the team reviews nothing.',
+          'A role with a worktree of its own does not stand still meanwhile: it goes on with a task that does not build on the one being read, up to two at a time. What a review sends back comes to it after the task at hand. In a team started before v0.25.0, this holds for the tasks its lead writes or changes from then on.',
         ],
       },
       {

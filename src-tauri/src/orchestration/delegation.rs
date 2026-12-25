@@ -462,6 +462,13 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         TaskResult::Failed if change.before == TaskStatus::Review => Some(false),
         _ => t.result.as_ref().and_then(|r| r.gate_passed),
     };
+    let started_at = t.round_started_at.or(t.started_at).unwrap_or(t.created_at);
+    // Its session works on something else once this round is in review.
+    let into_review = |h: &&super::board::HistoryEntry| {
+        let to = h.detail.as_deref().unwrap_or_default();
+        h.action == "status" && to.contains("→ review")
+    };
+    let handed_in = t.history.iter().rev().find(into_review).map(|h| h.at);
     Some(TaskOutcome {
         task_id: outcome_id(&team.project, t.id),
         project: t
@@ -472,8 +479,9 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         class,
         choice,
         session_id: change.held_by.clone().or_else(|| t.claimed_by.clone()),
-        started_at: t.round_started_at.or(t.started_at).unwrap_or(t.created_at),
+        started_at,
         ended_at: t.ended_at.unwrap_or(now),
+        handed_in_at: handed_in.filter(|at| *at >= started_at),
         result,
         gate_passed,
         escalations: t.escalations,
@@ -570,8 +578,18 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
             deliver(state, &team, &lead.id, &text).await;
         }
     }
+    // (Not into the middle of another task: a role goes on with one while an
+    // earlier one is in review or comes back, and that one's next packet
+    // carries what was said of it.)
+    let elsewhere = |holder: &str| {
+        let holds =
+            |t: &super::board::Task| t.status.held() && t.claimed_by.as_deref() == Some(holder);
+        state.teams.boards.read(&team.project, |b| {
+            b.held_by(holder).is_some() && !b.get(change.task.id).is_some_and(holds)
+        })
+    };
     if let (Some(text), Some(holder)) = (to_holder, change.held_by.as_deref()) {
-        if let Some(role) = team.role_of(holder) {
+        if let Some(role) = team.role_of(holder).filter(|_| !elsewhere(holder)) {
             let role = role.to_string();
             deliver(state, &team, &role, &text).await;
         }
@@ -2081,6 +2099,20 @@ mod tests {
             )
         );
         assert!(!lead_may_sleep(&out[1]));
+        // Its role goes on in the same worktree: it is read at its commit.
+        let mut there = out[1].clone();
+        there.task.work = Some(crate::orchestration::board::Work {
+            head: Some("c".repeat(40)),
+            ..Default::default()
+        });
+        let said = notices(&there).0.unwrap();
+        assert!(
+            said.contains(
+                "(task_diff {\"id\": 1}) and the code as it is at cccccccccccc (git show \
+                 cccccccccccc:<path>), as its role's worktree may hold other work by now, then"
+            ),
+            "{said}"
+        );
         // The user's verdict there ends it, and the lead hears.
         let user = Actor::User("phone".into());
         let out = b.review(1, approve(""), &user, &rule, 10).unwrap();

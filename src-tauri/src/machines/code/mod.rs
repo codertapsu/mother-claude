@@ -84,7 +84,10 @@ pub use review::{
 };
 pub use share::{line_since, merge_base, share_commit, LineCommit, APPLICATION_REF};
 pub use snapshot::{drop_snapshot, haves, shallow, snapshot};
-pub use start::{bring_up, came_in, may_run, merge_command, verb_of, Bring, BringUp, Steps};
+pub use start::{
+    bring_up, came_in, held_in, left_to_run, may_run, merge_command, move_off, new_in, verb_of,
+    Bring, BringUp, MoveOff, Steps,
+};
 pub use sync::{
     changes, keep_and_put_back, kept_prefix, known_commits, limits_only, prune_snapshots,
     pushed_tip, read_state, root_commits, tip_of, Changes, Checkout, Kept, PutBack, PutBackError,

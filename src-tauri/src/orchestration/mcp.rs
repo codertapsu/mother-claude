@@ -511,7 +511,9 @@ async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutp
     });
     let role = m.team.role(&m.binding.role);
     let begin = match (&m.remote, role, &open) {
-        (None, Some(role), Some(t)) => super::work::begin_of(state, &m.team, role, t).await,
+        (None, Some(role), Some(t)) => super::work::begin_of(state, &m.team, role, t)
+            .await
+            .map_err(|e| ToolError::new("not_now", format!("Not now: {e}.")))?,
         (Some(r), Some(role), _) => r.start.clone().map(|head| super::board::Begin {
             base: Some(head),
             shared: !role.worktree,
@@ -675,28 +677,41 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         .teams
         .boards
         .read(&m.team.project, |b| b.get(id).cloned());
+    let holder = held
+        .as_ref()
+        .is_some_and(|t| t.claimed_by.as_deref() == Some(m.session.as_str()));
     let of_role = held
         .as_ref()
         .and_then(|t| t.role.as_deref())
         .and_then(|r| m.team.role(r))
-        .filter(|_| m.remote.is_none());
+        .filter(|_| m.remote.is_none())
+        // (Its role's checkout is at another task's work once it was handed
+        // one, unless its session finishes this one itself: what this one's
+        // was is on the board.)
+        .filter(|r| {
+            let shown = |b: &super::board::Board| b.shown_by(id, &r.id);
+            r.lead || holder || state.teams.boards.read(&m.team.project, shown)
+        });
     let end = match of_role {
         Some(role) => super::work::end_of(state, &m.team, role).await,
         None => None,
     };
-    let holder = held
-        .as_ref()
-        .is_some_and(|t| t.claimed_by.as_deref() == Some(m.session.as_str()));
     let finishes = holder && a.outcome != Outcome::Failed;
-    if let Some(s) = end.as_ref().and_then(super::work::End::uncommitted_own) {
-        if finishes {
+    if let Some(end) = end.as_ref().filter(|_| finishes) {
+        if let Some(what) = end.under_way_own() {
+            let text = super::lines::end_first(what);
+            return Err(ToolError::new("under_way", text));
+        }
+        if let Some(s) = end.uncommitted_own() {
             return Err(ToolError::new("uncommitted", super::work::commit_first(s)));
         }
     }
     // Whether its work holds the code it was to start from, and where that
-    // came in: what the task changed starts there. Work that lacks it was
-    // written, and checked, without what the team merged since.
+    // came in — what the task changed starts there; work that lacks it was
+    // written, and checked, without what the team merged since — and what
+    // other work it holds, which is no part of it, whatever way it came in.
     let mut began = None;
+    let mut along = Vec::new();
     if let (
         Some(t),
         Some(role),
@@ -704,25 +719,39 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             state: s,
             own: true,
         }),
-    ) = (&held, of_role, &end)
+    ) = (&held, of_role.filter(|_| m.team.merges()), &end)
     {
-        if let (Some(start), Some(head)) = (t.start.as_ref(), s.head.as_deref()) {
-            let folder = std::path::PathBuf::from(m.team.base_of(role));
-            match super::work::came_in(state, &folder, start, head).await {
-                Some(super::work::CameIn::At(base)) => began = Some((base, false)),
-                Some(super::work::CameIn::Missing) if finishes => {
-                    let merge = super::work::merge_in(state, &folder, &start.tip).await;
-                    let text = super::work::bring_in_first(start, &merge);
+        let head = s.head.as_deref();
+        let holds = match head {
+            Some(head) => super::work::holds(state, &m.team, role, t, head).await,
+            None => None,
+        };
+        if let (Some(holds), Some(head)) = (holds, head) {
+            use super::lines::{bring_in_first, move_off_first, CameIn};
+            if finishes && !holds.carries.is_empty() {
+                let text = move_off_first(&holds);
+                let _ = state.teams.boards.mutate(&m.team.project, |b| {
+                    Ok::<_, BoardError>(b.moves_off(id, head, holds.commands))
+                });
+                return Err(ToolError::new("carries", text));
+            }
+            match (&holds.came_in, &t.start) {
+                (Some(CameIn::At(base)), _) => began = Some((base.clone(), false)),
+                (Some(CameIn::Missing), Some(start)) if finishes => {
+                    let text = bring_in_first(start, &holds);
                     let _ = state.teams.boards.mutate(&m.team.project, |b| {
-                        Ok::<_, BoardError>(b.still_to_run(id, vec![merge]))
+                        Ok::<_, BoardError>(b.still_to_run(id, holds.commands))
                     });
                     return Err(ToolError::new("behind", text));
                 }
                 // Failed, or finished by somebody else, without it: all it
                 // did since it was handed out.
-                Some(super::work::CameIn::Missing) => began = Some((start.from.clone(), true)),
-                None => {}
+                (Some(CameIn::Missing), Some(start)) => {
+                    began = Some((start.from.clone(), true));
+                }
+                _ => {}
             }
+            along = holds.along;
         }
     }
     // A role on another computer: the branch is the one its work became
@@ -784,6 +813,11 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             }
             if let Some((base, anyway)) = &began {
                 if let Some(t) = board.began_at(id, base, *anyway) {
+                    c.task = t;
+                }
+            }
+            if !along.is_empty() {
+                if let Some(t) = board.keep_along(id, along) {
                     c.task = t;
                 }
             }

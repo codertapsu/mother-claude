@@ -273,6 +273,11 @@ pub struct RoleSlot {
     /// place of the one it began with.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub charter_changed: bool,
+    /// The lead's: when its conversation heard that a role goes on while its
+    /// work is in review, so that a task names all it builds on (epoch ms;
+    /// `charter::says_ahead`). Absent: it did not, or no role does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead_since: Option<i64>,
     /// The sessions its team may ask changed while the computer it runs on
     /// could not be reached: it holds the role to the earlier list until it
     /// is told (`sources::put`, `roles::lead::refresh`).
@@ -300,6 +305,7 @@ impl RoleSlot {
         self.placed = None;
         self.charter_rev = None;
         self.charter_changed = false;
+        self.ahead_since = None;
         self.account = None;
         self.goals_told.clear();
     }

@@ -1942,12 +1942,14 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
             None,
         )
         .await;
-    // Its finished work is not merged, and main moved on: its role merges
-    // that in first, and the merge is where this task starts.
+    // Its finished work is accepted and not merged, so it stays under this
+    // one, and main moved on: its role merges that in first, and the merge is
+    // where this task starts.
     let main = git(&f.project, &["rev-parse", "main"]);
     assert_eq!(
         task["start"],
-        json!({ "tip": main, "from": head,
+        json!({ "tip": main, "from": head, "stays": head,
+                "under": [{ "task": t1, "commit": head }],
                 "commands": [format!("git merge --no-edit {main}")] }),
         "{task}"
     );
@@ -14773,6 +14775,7 @@ async fn a_teams_activity_and_what_its_goals_cost() {
             session_id: None,
             started_at: now - 10 * 60_000,
             ended_at: now,
+            handed_in_at: None,
             result,
             gate_passed: None,
             escalations: 0,
@@ -16334,6 +16337,226 @@ async fn each_task_starts_from_the_teams_newest_code() {
     assert_eq!(t["work"]["base"], main.as_str(), "both rounds: {t}");
 }
 
+/// A role in a worktree of its own goes on while its work is in review
+/// (docs/TEAMS.md "Review stages"), with real git: with a task that builds on
+/// none of it, on a line of its own; what comes back waits for the task at
+/// hand and goes on from its own work; and two in review are enough.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_goes_on_with_other_work_while_a_task_of_its_is_reviewed() {
+    let f = boot().await;
+    let first = repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "ahead",
+                "name": "Ahead",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "worktree": true, "model": "sonnet"},
+                    {"id": "reader", "title": "Reader", "readOnly": true, "model": "opus"}
+                ],
+                "review": { "stages": [{"id": "read", "by": "reader"}] },
+                "integration": { "review": false, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "ahead" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let task = |id: u64| {
+        let t = f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+        serde_json::to_value(t.unwrap()).unwrap()
+    };
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead runs", || !f.argv_of(&lead).is_empty()).await;
+    let argv = f.argv_of(&lead);
+    let charter = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(charter.contains("goes on during a review"), "{charter}");
+    // The form, what builds on it, two that build on nothing.
+    for (title, on) in [
+        ("Form", vec![]),
+        ("Form errors", vec![1]),
+        ("Sounds", vec![]),
+        ("Icons", vec![]),
+    ] {
+        let t = json!({ "title": title, "goal": format!("{title}, done."), "role": "dev",
+                        "class": "implement", "dependsOn": on });
+        json_of(&f.tool(Some(&lead), "task_create", t).await);
+    }
+    // The developer holds task `id`, and heard of it.
+    let holds = |id: u64| {
+        let (f, team_id) = (&f, team_id.clone());
+        async move {
+            let start = format!("[Mother Claude · assignment] Task {id}:");
+            tick_until(&f.st, &format!("task {id} is handed out"), || {
+                let dev = f.role_session(&team_id, "dev");
+                dev.is_some_and(|d| {
+                    task(id)["claimedBy"] == d.as_str()
+                        && f.messages(&d).iter().any(|m| m.contains(&start))
+                })
+            })
+            .await;
+            f.role_session(&team_id, "dev").unwrap()
+        }
+    };
+    let done = |session: String, id: u64| {
+        let f = &f;
+        async move {
+            let said = json!({ "id": id, "summary": "Done." });
+            json_of(&f.tool(Some(&session), "task_done", said).await)
+        }
+    };
+    let dev = holds(1).await;
+    let wt = worktree_for(&f, "dev");
+    let form = commit_in(&wt, &[("form.ts", "form\n")], "the form");
+    assert_eq!(done(dev.clone(), 1).await["task"]["status"], "review");
+
+    // ── in review: it goes on with what does not build on it ──
+    assert_eq!(holds(3).await, dev);
+    assert_eq!(task(2)["status"], "todo", "it builds on the form");
+    let t = task(3);
+    assert_eq!(
+        t["start"]["commands"],
+        json!([
+            "git branch mother-claude/kept/dev-3".to_string(),
+            format!("git reset --hard {first}")
+        ]),
+        "from the team's code, without the form: {t}"
+    );
+    // ── its reader reads the form at its commit, and sends it back ──
+    let review = |of: u64| {
+        f.st.teams.boards.read(&project, |b| {
+            let open = |t: &&mother_claude_lib::orchestration::board::Task| {
+                t.review_of == Some(of) && !t.status.ended() && t.claimed_by.is_some()
+            };
+            b.tasks.iter().find(open).map(|t| t.id)
+        })
+    };
+    tick_until(&f.st, "the reader's review", || review(1).is_some()).await;
+    let reader = f.role_session(&team_id, "reader").unwrap();
+    let at = format!("as it is at {0} (git show {0}:<path>)", &form[..12]);
+    wait_for("the reader's packet", || {
+        f.messages(&reader).iter().any(|m| m.contains(&at))
+    })
+    .await;
+    let verdict = |of: u64, said: &'static str| {
+        let (f, reader) = (&f, reader.clone());
+        async move {
+            let findings = match said {
+                "changes" => json!([{ "severity": "important", "text": "It loses the name." }]),
+                _ => json!([]),
+            };
+            let v = json!({ "id": of, "verdict": said, "summary": "Read.", "findings": findings });
+            json_of(&f.tool(Some(&reader), "task_review", v).await);
+        }
+    };
+    verdict(1, "changes").await;
+    for _ in 0..3 {
+        launcher::tick(&f.st).await;
+    }
+    assert_eq!(task(1)["status"], "todo", "after the task at hand");
+    assert_eq!(task(3)["claimedBy"], dev.as_str());
+
+    // ── its commands never run: its own commits leave the form first ──
+    let own = commit_in(&wt, &[("sounds.ts", "ding\n")], "the sounds");
+    let said = json!({ "id": 3, "summary": "Done." });
+    let refused = error_of(&f.tool(Some(&dev), "task_done", said).await);
+    let whose = format!("Your work holds that of task 1 ({})", &form[..12]);
+    let moves = [
+        "branch mother-claude/kept/dev-3".to_string(),
+        format!("reset --hard {first}"),
+        format!("cherry-pick --no-gpg-sign --keep-redundant-commits {own}"),
+    ];
+    let given = moves.clone().map(|c| format!("git {c}"));
+    assert!(
+        refused.contains(&whose) && given.iter().all(|c| refused.contains(c)),
+        "{refused}"
+    );
+    let t = task(3);
+    assert_eq!(t["start"]["commands"], json!(given));
+    assert_eq!(t["claimedBy"], dev.as_str(), "it goes on with it: {t}");
+    for c in &moves {
+        git(&wt, &c.split(' ').collect::<Vec<_>>());
+    }
+    assert!(!wt.join("form.ts").exists());
+    let sounds = git(&wt, &["rev-parse", "HEAD"]);
+    assert_ne!(sounds, own);
+    // In the middle of a cherry-pick its work may be there only in part.
+    let state = ["rev-parse", "--path-format=absolute", "--git-path"];
+    let picking = git(&wt, &[&state[..], &["CHERRY_PICK_HEAD"]].concat());
+    std::fs::write(&picking, format!("{form}\n")).unwrap();
+    let said = json!({ "id": 3, "summary": "Done." });
+    let refused = error_of(&f.tool(Some(&dev), "task_done", said).await);
+    assert!(
+        refused.starts_with("A cherry-pick is under way in your worktree"),
+        "{refused}"
+    );
+    std::fs::remove_file(&picking).unwrap();
+    let out = done(dev.clone(), 3).await;
+    assert_eq!(
+        out["task"]["result"]["changed"]["names"],
+        json!(["sounds.ts"]),
+        "its own change alone"
+    );
+
+    // ── what came back, from its own work ──
+    assert_eq!(holds(1).await, dev);
+    let t = task(1);
+    assert_eq!(
+        t["start"]["commands"],
+        json!([
+            "git branch mother-claude/kept/dev-1".to_string(),
+            format!("git reset --hard {form}")
+        ]),
+        "{t}"
+    );
+    bring_up(&wt, &t);
+    assert!(wt.join("form.ts").is_file() && !wt.join("sounds.ts").exists());
+    let kept = git(&wt, &["rev-parse", "mother-claude/kept/dev-1"]);
+    assert_eq!(kept, sounds, "nothing of its is lost");
+    commit_in(&wt, &[("form.ts", "form with its name\n")], "keep the name");
+    let out = done(dev.clone(), 1).await;
+    assert_eq!(
+        out["task"]["result"]["changed"]["names"],
+        json!(["form.ts"]),
+        "without the sounds"
+    );
+
+    // ── two in review: the icons wait ──
+    for _ in 0..3 {
+        launcher::tick(&f.st).await;
+    }
+    assert_eq!(task(4)["status"], "todo");
+    tick_until(&f.st, "the review of the sounds", || {
+        review(3).is_some() || review(1).is_some()
+    })
+    .await;
+    let read = if review(3).is_some() { 3 } else { 1 };
+    verdict(read, "approve").await;
+    assert_eq!(task(read)["status"], "done");
+    holds(4).await;
+    // Merged by the lead, the sounds bring nothing of the form.
+    git(
+        &f.project,
+        &["merge", "-q", "--no-ff", "-m", "sounds", &sounds],
+    );
+    assert!(f.project.join("sounds.ts").is_file() && !f.project.join("form.ts").exists());
+}
+
 /// The git commands a task's packet opens with run without a permission
 /// card: those to the letter, in the worktree of the role that holds the
 /// task, until it holds the code. Another commit, a chained command,
@@ -17495,6 +17718,7 @@ async fn a_templates_routines_are_offered_at_the_start_and_keep_their_history() 
             session_id: None,
             started_at: ended - 60_000,
             ended_at: ended,
+            handed_in_at: None,
             result: TaskResult::Done,
             gate_passed: None,
             escalations: 0,

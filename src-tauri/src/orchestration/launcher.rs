@@ -1100,7 +1100,9 @@ pub(super) async fn launch(
     let mut begin = None;
     match task {
         Some(t) if t.status == TaskStatus::Todo => {
-            begin = super::work::begin_of(state, team, role, t).await;
+            begin = super::work::begin_of(state, team, role, t)
+                .await
+                .map_err(|e| StartError::Waiting(vec![e.to_string()]))?;
         }
         Some(t) => {
             if let Some(left) = super::work::still_to_run(state, team, role, t).await {
@@ -1118,6 +1120,7 @@ pub(super) async fn launch(
         carried,
         goals_told,
     } = opening(state, team, role, &id, task, resume.is_some(), None);
+    let ahead_since = super::charter::ahead_since(team, slot, resume.is_some(), now);
     let budget = session_budget(state, team, role);
     let mut opts = role_options(
         team,
@@ -1160,6 +1163,7 @@ pub(super) async fn launch(
                 account,
                 worktree: role.worktree.then(|| worktree_dir.clone()),
                 fresh,
+                ahead_since,
             };
             begin_work(state, team, role, task, decision, started).await;
             Ok(new_id)
@@ -1189,6 +1193,9 @@ struct Started<'a> {
     worktree: Option<String>,
     /// A new session of the role, for a task sent back past its rounds.
     fresh: bool,
+    /// Since when a lead's conversation knows what a task must name
+    /// ([`RoleSlot::ahead_since`]).
+    ahead_since: Option<i64>,
 }
 
 /// What a start leaves behind once the role's session runs: what its first
@@ -1210,6 +1217,7 @@ async fn begin_work(
         account,
         worktree,
         fresh,
+        ahead_since,
     } = started;
     // Its first message carried what waited for it in the thread.
     for m in carried.reached() {
@@ -1233,6 +1241,7 @@ async fn begin_work(
             // told what changed, or the whole of it.
             slot.charter_rev = Some(super::charter::CHARTER_REV);
             slot.charter_changed = false;
+            slot.ahead_since = ahead_since.filter(|_| role.lead);
             // And the lead heard of the goals.
             if let Some(ids) = &goals_told {
                 slot.told_goals(ids, true);
@@ -2817,7 +2826,8 @@ mod tests {
         let only = [review];
         let none = HashSet::new();
         let next = |tasks: &[Task], no_reviews: bool, alive: bool, handed: &HashSet<u64>| {
-            next_task(tasks, &fe, false, false, no_reviews, alive, handed).map(|t| t.id)
+            let own = OwnReviews::None;
+            next_task(tasks, &fe, own, false, no_reviews, alive, handed).map(|t| t.id)
         };
         // A role that reviews takes the most urgent first: the review.
         assert_eq!(next(&both, false, true, &none), Some(2));
@@ -2831,16 +2841,75 @@ mod tests {
         assert_eq!(next(&only, true, true, &none), None);
         // Another role took it in this pass.
         assert_eq!(next(&only, false, true, &HashSet::from([2])), None);
-        // While a task of its own is in review it takes only reviews; while
-        // the gate runs in its worktree, nothing.
-        assert_eq!(
-            next_task(&both, &fe, true, false, false, true, &none).map(|t| t.id),
-            Some(2)
-        );
-        assert_eq!(
-            next_task(&both, &fe, false, true, false, true, &none).map(|t| t.id),
-            None
-        );
+        // While a task of its own is in review and it waits for the verdict
+        // it takes only reviews; while the gate runs in its worktree, nothing.
+        let own = |tasks: &[Task], own: OwnReviews| {
+            next_task(tasks, &fe, own, false, false, true, &none).map(|t| t.id)
+        };
+        assert_eq!(own(&both, OwnReviews::Waits), Some(2));
+        let gated = next_task(&both, &fe, OwnReviews::None, true, false, true, &none);
+        assert_eq!(gated.map(|t| t.id), None);
+        // One that goes on meanwhile takes what came back first, then a
+        // review others wait for, then a new task — none of those once
+        // enough of its work is in review.
+        let new = Task {
+            priority: 0,
+            ..both[0].clone()
+        };
+        let back = Task {
+            id: 7,
+            work: Some(super::super::board::Work {
+                head: Some("c".repeat(40)),
+                ..Default::default()
+            }),
+            priority: 3,
+            ..both[0].clone()
+        };
+        let ahead = OwnReviews::Ahead { since: 0 };
+        let all = [new.clone(), both[1].clone(), back.clone()];
+        assert_eq!(own(&all, OwnReviews::None), Some(1), "the most urgent");
+        assert_eq!(own(&all, ahead), Some(7));
+        assert_eq!(own(&all[..2], ahead), Some(2));
+        assert_eq!(own(&all[..1], ahead), Some(1));
+        assert_eq!(own(&all, OwnReviews::Enough), Some(7));
+        assert_eq!(own(&all[..1], OwnReviews::Enough), None);
+        assert_eq!(own(&[new.clone(), back.clone()], OwnReviews::Waits), None);
+        // One its lead wrote before it heard that a task names all it builds
+        // on waits for the verdict, until the lead goes over it.
+        let told = OwnReviews::Ahead { since: 50 };
+        let mut early = Task {
+            created_at: 40,
+            ..new.clone()
+        };
+        assert_eq!(own(std::slice::from_ref(&early), told), None);
+        assert_eq!(own(&[early.clone(), back.clone()], told), Some(7));
+        early.history.push(super::super::board::HistoryEntry {
+            at: 60,
+            action: "depends".into(),
+            ..Default::default()
+        });
+        assert_eq!(own(&[early], told), Some(1));
+        // So does one the role proposed at the work that is in review: it
+        // follows it, whatever it says. Not one of another role's.
+        let at_work = |id: u64, role: &str| Task {
+            id,
+            role: Some(role.into()),
+            status: TaskStatus::Review,
+            ..Default::default()
+        };
+        let mine = at_work(3, "frontend");
+        let theirs = at_work(4, "backend");
+        let of = |parent: u64| Task {
+            parent: Some(parent),
+            ..new.clone()
+        };
+        assert_eq!(own(&[mine.clone(), of(3)], ahead), None);
+        assert_eq!(own(&[theirs, of(4)], ahead), Some(1));
+        let done = Task {
+            status: TaskStatus::Done,
+            ..mine
+        };
+        assert_eq!(own(&[done, of(3)], ahead), Some(1));
     }
 
     #[test]

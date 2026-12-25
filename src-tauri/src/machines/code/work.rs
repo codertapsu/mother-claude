@@ -171,7 +171,7 @@ pub fn half_done(git: &GitRunner, folder: &Path) -> Result<Option<&'static str>,
 
 /// [`half_done`], in a repository read already. (A rebase picks commits, and
 /// so may look like a cherry-pick too.)
-fn under_way(op: &GitOp, info: &RepoInfo) -> Result<Option<&'static str>, CodeError> {
+pub(super) fn under_way(op: &GitOp, info: &RepoInfo) -> Result<Option<&'static str>, CodeError> {
     let rebase = |d: &str| info.git_dir.join(d).is_dir();
     if rebase("rebase-merge") || rebase("rebase-apply") {
         return Ok(Some("a rebase"));

@@ -23,14 +23,15 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::board::{
-    names_it, Begin, BoardError, Changed, Delivered, Start, Task, TaskStatus, Work, CHANGED_NAMES,
+    names_it, Begin, BoardError, Changed, Delivered, Task, TaskStatus, Work, CHANGED_NAMES,
     CHANGED_OUTSIDE,
 };
 use super::guard::Parts;
+use super::lines::{self, CameIn, Place};
 use super::teams::Team;
 use super::templates::RoleDef;
 use crate::machines::code::{
-    self, Bring, BringUp, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET,
+    self, CodeError, DiffRequest, GitRunner, HeadState, MAX_ASKED, MAX_BUDGET,
 };
 use crate::state::AppState;
 
@@ -66,6 +67,22 @@ pub fn checkout_of(team: &Team, role: &RoleDef) -> Option<Checkout> {
         own: false,
         worktree: role.worktree,
     })
+}
+
+/// Whether `role` goes on with a task that builds on none of its work in
+/// review instead of waiting for the verdict (docs/TEAMS.md "Review
+/// stages"): in a worktree of its own here, whose code Mother Claude sets for
+/// each task, so every task is a line of its own — and only once the lead's
+/// conversation heard that a task names all it builds on, also the role's own
+/// earlier ones. Since when (epoch ms, `RoleSlot::ahead_since`): a task
+/// written before that may count on the order alone.
+pub fn goes_on(team: &Team, role: &RoleDef) -> Option<i64> {
+    let worker = !role.lead && !role.read_only && !role.is_chatgpt();
+    if !worker || !team.merges() || team.slot(&role.id).foreign {
+        return None;
+    }
+    checkout_of(team, role).filter(|c| c.worktree)?;
+    team.slot(&team.lead()?.id).ahead_since
 }
 
 /// Where a task's work starts for `role`: the commit its checkout is at
@@ -167,179 +184,155 @@ pub async fn forget_team(state: &AppState, team: &Team) {
 ///   session started elsewhere, which may work anywhere.
 ///
 /// `None`: nothing to read (a review that brings nothing, no repository).
-pub async fn begin_of(state: &AppState, team: &Team, role: &RoleDef, task: &Task) -> Option<Begin> {
-    let own = checkout_of(team, role).filter(|c| c.worktree);
-    if let Some(c) = own.filter(|_| team.merges() && !team.slot(&role.id).foreign) {
-        if let Some(begin) = bring(state, team, role, task, &c).await {
-            return Some(begin);
-        }
-    }
-    if task.is_review() {
-        return None;
-    }
-    let (base, shared) = start_of(state, team, role).await?;
-    Some(Begin {
-        base: Some(base),
-        shared,
-        start: None,
-    })
-}
-
-/// [`begin_of`] for a role in the worktree `c`.
-async fn bring(
+/// [`Unread`]: the task is not handed out now.
+pub async fn begin_of(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
     task: &Task,
+) -> Result<Option<Begin>, Unread> {
+    let own = checkout_of(team, role).filter(|c| c.worktree);
+    if let Some(c) = own.filter(|_| team.merges() && !team.slot(&role.id).foreign) {
+        let ask = |b: &super::board::Board| lines::Ask::of(b, task, &role.id);
+        let ask = state.teams.boards.read(&team.project, ask);
+        let leaves = ask.leaves();
+        if let Some(begin) = bring(state, team, role, ask, &c).await {
+            return Ok(Some(begin));
+        }
+        // Its worktree may hold other work of its that nobody accepted, and
+        // nothing says how to leave it: this task's would bring it along.
+        if leaves {
+            return Err(Unread);
+        }
+    }
+    if task.is_review() {
+        return Ok(None);
+    }
+    let begin = start_of(state, team, role).await;
+    Ok(begin.map(|(base, shared)| Begin {
+        base: Some(base),
+        shared,
+        start: None,
+    }))
+}
+
+/// A task that is not handed out for now: git could not say how its role's
+/// worktree leaves the other work it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread;
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "git could not say how its worktree leaves the role's other work, which is not \
+             accepted yet: Mother Claude tries again",
+        )
+    }
+}
+
+/// [`begin_of`] for a role in the worktree `c` ([`lines::begin`]).
+async fn bring(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    ask: lines::Ask,
     c: &Checkout,
 ) -> Option<Begin> {
-    let (reviewed, so_far, standing) = state.teams.boards.read(&team.project, |b| {
-        let ended = |t: &Task| t.work.as_ref().and_then(|w| w.head.clone());
-        let reviewed = match (task.review_of, task.review_of_goal) {
-            (Some(w), _) => b.get(w).and_then(ended),
-            (None, Some(g)) => b
-                .goal(g)
-                .and_then(|g| g.review.as_ref())
-                .and_then(|r| r.head.clone()),
-            (None, None) => None,
-        };
-        // Given back with nothing finished, and its worktree is as it left
-        // it: what it began goes on.
-        let begun = task
-            .start
-            .as_ref()
-            .filter(|_| b.last_of_role(task.id, &role.id))
-            .map(|s| s.tip.clone());
-        (reviewed, ended(task).or(begun), b.standing(&role.id))
-    });
     let folder = team.project_of(&role.id);
-    let mut wanted = Vec::new();
-    if task.is_review() {
-        wanted.extend(reviewed.map(|c| (Bring::Exact, c)));
-    } else {
-        wanted.extend(so_far.map(|c| (Bring::Held, c)));
-        let newest = super::delegation::newest_in(state, team, &folder).await;
-        wanted.extend(newest.map(|c| (Bring::Clean, c)));
-    }
-    let keep_as = format!(
-        "mother-claude/kept/{}-{}",
-        code::safe_name(&role.id),
-        task.id
-    );
-    let (git, path, unmade) = (state.machines.moves.git(), c.path.clone(), !c.own);
-    let read = tokio::task::spawn_blocking(move || {
-        for (how, target) in wanted {
-            let ask = BringUp {
-                target: &target,
-                how,
-                standing: &standing,
-                keep_as: &keep_as,
-                unmade,
-            };
-            // Its work so far may be in another repository (its role was
-            // changed): the newest code then.
-            if let Some(steps) = code::bring_up(&git, &path, &ask)? {
-                return Ok(Some((target, steps)));
-            }
-        }
-        Ok::<_, CodeError>(None)
+    let newest = super::delegation::newest_in(state, team, &folder).await;
+    let (path, unmade) = (c.path.clone(), !c.own);
+    let what = "what brings a role's worktree to its task's code";
+    read_git(state, what, move |git| {
+        let at = Place {
+            git,
+            path: &path,
+            unmade,
+            newest: newest.as_deref(),
+        };
+        lines::begin(&at, &ask)
     })
-    .await
-    .ok()?;
-    match read {
-        Ok(found) => found.map(|(tip, steps)| Begin {
-            base: steps.base.filter(|_| !task.is_review()),
-            shared: false,
-            start: Some(Start {
-                tip,
-                from: steps.from,
-                busy: steps.busy.is_some(),
-                commands: steps.commands,
-                ..Default::default()
-            }),
-        }),
+    .await?
+}
+
+/// What `read` finds with git, off the async runtime. `None`: no repository
+/// there, or git failed (logged: `what` could not be read).
+async fn read_git<T: Send + 'static>(
+    state: &AppState,
+    what: &str,
+    read: impl FnOnce(&GitRunner) -> Result<T, CodeError> + Send + 'static,
+) -> Option<T> {
+    let git = state.machines.moves.git();
+    match tokio::task::spawn_blocking(move || read(&git)).await.ok()? {
+        Ok(found) => Some(found),
         Err(CodeError::NotARepository(_)) => None,
         Err(e) => {
-            tracing::warn!(role = %role.id, task = task.id, error = %e, "what brings a role's worktree to its task's code could not be read");
+            tracing::warn!(error = %e, "{what} could not be read");
             None
         }
     }
 }
 
 /// What is left of a task's start for the role that holds it, as its
-/// session starts again: nothing once its worktree holds the code, the
-/// same while it is as it was, and a merge when it went on without it.
-/// `None`: as the board says.
+/// session starts again ([`lines::left`]). `None`: as the board says.
 pub async fn still_to_run(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
     task: &Task,
 ) -> Option<Vec<String>> {
-    let start = task.start.as_ref().filter(|s| !s.commands.is_empty())?;
+    task.start.as_ref().filter(|s| !s.commands.is_empty())?;
     let c = checkout_of(team, role).filter(|c| c.own)?;
-    let head = head_now(state, &c.path).await?;
-    if task.is_review() {
-        return (head == start.tip).then(Vec::new);
-    }
-    match came_in(state, &c.path, start, &head).await? {
-        CameIn::At(_) => Some(Vec::new()),
-        CameIn::Missing if head == start.from => None,
-        CameIn::Missing => Some(vec![merge_in(state, &c.path, &start.tip).await]),
-    }
+    let task = task.clone();
+    read_git(state, "what is left of a task's start", move |git| {
+        let at = Place {
+            git,
+            path: &c.path,
+            unmade: false,
+            newest: None,
+        };
+        lines::left(&at, &task)
+    })
+    .await?
 }
 
-/// Whether a task's work, at one commit, holds the code it was to start
-/// from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CameIn {
-    /// It does: its own changes start at this commit.
-    At(String),
-    Missing,
-}
-
-/// Whether the work at `head`, in the repository at `path`, holds the code
-/// of `start` ([`code::came_in`]). `None`: git could not tell (logged).
-pub async fn came_in(state: &AppState, path: &Path, start: &Start, head: &str) -> Option<CameIn> {
-    let git = state.machines.moves.git();
-    let (path, start, head) = (path.to_path_buf(), start.clone(), head.to_string());
-    let read = tokio::task::spawn_blocking(move || {
-        code::came_in(&git, &path, &start.from, &start.tip, &head)
+/// What the finished work of `task`, at `head` in the worktree of `role`
+/// here, holds besides its own ([`lines::end`]). `None`: git could not tell.
+pub async fn holds(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: &Task,
+    head: &str,
+) -> Option<lines::End> {
+    let c = checkout_of(team, role).filter(|c| c.own)?;
+    let newest = super::delegation::newest_in(state, team, &team.project_of(&role.id)).await;
+    let others = |b: &super::board::Board| b.others(&role.id, task.id);
+    let others = state.teams.boards.read(&team.project, others);
+    let (task, id, head) = (task.clone(), role.id.clone(), head.to_string());
+    read_git(state, "what a task's work holds", move |git| {
+        let at = Place {
+            git,
+            path: &c.path,
+            unmade: false,
+            newest: newest.as_deref(),
+        };
+        lines::end(&at, &id, &task, &others, &head)
     })
     .await
-    .ok()?;
-    match read {
-        Ok(Some(base)) => Some(CameIn::At(base)),
-        Ok(None) => Some(CameIn::Missing),
-        Err(e) => {
-            tracing::warn!(error = %e, "where a task's code came in could not be read");
-            None
-        }
-    }
 }
 
-/// The command that brings `tip` into the work at `path`, which went on
-/// without it ([`code::merge_command`]).
-pub async fn merge_in(state: &AppState, path: &Path, tip: &str) -> String {
-    let git = state.machines.moves.git();
-    let (path, target) = (path.to_path_buf(), tip.to_string());
-    tokio::task::spawn_blocking(move || code::merge_command(&git, &path, &target))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_else(|| format!("git merge --no-edit {tip}"))
-}
-
-/// What a worker whose work lacks the code it was to start from is told
-/// when it says its task is done: `merge` brings it in.
-pub fn bring_in_first(start: &Start, merge: &str) -> String {
-    format!(
-        "Your work does not hold the code this task starts from ({}): what you wrote and checked \
-         was without it. Bring it in: {merge}, as its own Bash call (a conflict is yours to \
-         resolve: keep what both sides mean, and commit the merge). Then check your work again \
-         and call task_done again (outcome \"failed\" is never refused).",
-        super::board::short_commit(&start.tip)
-    )
+/// Where a reviewer reads the work of `task`: at its commit, as its role goes
+/// on with other work in the same worktree. Empty: no commit is known.
+pub fn at_its_commit(task: &Task) -> String {
+    let head = task.work.as_ref().and_then(|w| w.head.as_deref());
+    head.map(|h| {
+        let short = super::board::short_commit(h);
+        format!(
+            " as it is at {short} (git show {short}:<path>), as its role's worktree may hold \
+             other work by now"
+        )
+    })
+    .unwrap_or_default()
 }
 
 /// Whether session `session` may run `command` in `cwd` without a permission
@@ -371,15 +364,8 @@ pub async fn starts_with(
     let git = state.machines.moves.git();
     let (cwd, command) = (cwd.to_path_buf(), command.to_string());
     let may = tokio::task::spawn_blocking(move || {
-        code::may_run(
-            &git,
-            &c.path,
-            &cwd,
-            &start.from,
-            &start.tip,
-            &start.commands,
-            &command,
-        )
+        let at = start.given_at();
+        code::may_run(&git, &c.path, &cwd, at, &start.commands, &command)
     })
     .await
     .ok()?;
@@ -407,6 +393,14 @@ impl End {
     pub fn uncommitted_own(&self) -> Option<&HeadState> {
         match self {
             Self::Read { state, own: true } if state.is_dirty() => Some(state),
+            _ => None,
+        }
+    }
+
+    /// What git is in the middle of in the role's own worktree.
+    pub fn under_way_own(&self) -> Option<&str> {
+        match self {
+            Self::Read { state, own: true } => state.under_way.as_deref(),
             _ => None,
         }
     }
@@ -681,7 +675,7 @@ pub async fn task_diff(
 
 /// Where the diff of a task that its role works on now, in a worktree of
 /// its own, starts: where the code it starts from came in, or where the
-/// worktree was while it has not ([`came_in`]). `None`: as the board says.
+/// worktree was while it has not ([`lines::came_in`]). `None`: as the board says.
 async fn open_base(
     state: &AppState,
     team: &Team,
@@ -695,7 +689,17 @@ async fn open_base(
     }
     let c = checkout_of(team, role?).filter(|c| c.own)?;
     let head = head_now(state, &c.path).await?;
-    match came_in(state, &c.path, start, &head).await? {
+    let (begun, path) = (start.clone(), c.path);
+    let came_in = read_git(state, "where a task's code came in", move |git| {
+        let at = Place {
+            git,
+            path: &path,
+            unmade: false,
+            newest: None,
+        };
+        lines::came_in(&at, &begun, &head)
+    });
+    match came_in.await? {
         CameIn::At(base) => known.and_then(|w| w.base.clone()).or(Some(base)),
         CameIn::Missing => Some(start.from.clone()),
     }
@@ -1432,10 +1436,9 @@ mod tests {
     #[test]
     fn a_worker_is_told_what_it_left_uncommitted() {
         let one = HeadState {
-            head: None,
-            branch: None,
             dirty: vec!["src/a.rs".into()],
             dirty_count: 1,
+            ..Default::default()
         };
         let text = commit_first(&one);
         assert!(text.starts_with("Commit your work first: 1 tracked file in your worktree is"));

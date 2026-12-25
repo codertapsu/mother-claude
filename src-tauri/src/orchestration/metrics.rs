@@ -53,6 +53,10 @@ pub struct TaskOutcome {
     /// Epoch milliseconds.
     pub started_at: i64,
     pub ended_at: i64,
+    /// When its session handed it in for a review: it may do other work
+    /// since, so what it used for this one ends there. Absent: at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_in_at: Option<i64>,
     pub result: TaskResult,
     /// Whether the integration gate (tests) passed, when one ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,7 +256,7 @@ pub fn join(state: &AppState, mut record: OutcomeRecord, files: &[std::path::Pat
         let usage = crate::claude::index::window::usage_between(
             files,
             o.started_at,
-            o.ended_at + END_GRACE_MS,
+            o.handed_in_at.unwrap_or(o.ended_at).min(o.ended_at) + END_GRACE_MS,
         );
         if usage.partial {
             record.note = Some("part of the transcript could not be read".into());
@@ -317,6 +321,7 @@ mod tests {
             session_id: Some("not-a-session".into()),
             started_at: 9_000,
             ended_at: 0,
+            handed_in_at: None,
             result: TaskResult::Done,
             gate_passed: None,
             escalations: 0,

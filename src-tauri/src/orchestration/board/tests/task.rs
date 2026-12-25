@@ -1534,3 +1534,123 @@ fn a_roles_finished_work_stands_until_it_is_merged() {
         .unwrap();
     assert!(!b.last_of_role(9, "frontend"), "never handed out");
 }
+
+/// The other work of a board as a role's tasks go by it: whose it is and how
+/// far from being the team's.
+#[test]
+fn the_other_work_of_a_board_says_whose_it_is_and_how_far_it_is() {
+    let mut b = Board::new("/p");
+    let at = |n: u64| format!("{n:040}");
+    let stage = || crate::orchestration::board::ReviewState {
+        stage: "check".into(),
+        ..Default::default()
+    };
+    use OtherState::*;
+    let states = [
+        (TaskStatus::Review, true, Open),
+        (TaskStatus::Todo, true, Open),
+        (TaskStatus::InProgress, false, Open),
+        (TaskStatus::Review, false, Waiting),
+        (TaskStatus::Done, true, Accepted),
+        (TaskStatus::Cancelled, true, Dropped),
+        (TaskStatus::Failed, false, Dropped),
+    ];
+    for (n, (status, at_stage, _)) in states.into_iter().enumerate() {
+        let id = n as u64 + 1;
+        b.create(draft("Part", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        let t = b.get_mut(id).unwrap();
+        t.status = status;
+        t.round_started_at = Some(id as i64);
+        t.review = at_stage.then(stage);
+        t.work = Some(Work {
+            head: Some(at(id)),
+            ..Default::default()
+        });
+    }
+    // One that is handed out now, one that never finished, one that changed
+    // nothing: none of them is work.
+    for work in [
+        None,
+        Some(Work::default()),
+        Some(Work {
+            base: Some(at(70)),
+            head: Some(at(70)),
+            ..Default::default()
+        }),
+    ] {
+        let t = b.create(draft("Part", "backend"), &lead(), &roles(), 2);
+        let id = t.unwrap().task.id;
+        b.get_mut(id).unwrap().work = work;
+    }
+    let of = |id: u64, mine: bool| Other {
+        task: id,
+        commit: at(id),
+        mine,
+        state: states[id as usize - 1].2,
+    };
+    let all = |mine: bool| (1..=7).map(|id| of(id, mine)).collect::<Vec<_>>();
+    assert_eq!(b.others("backend", 8), all(false));
+    assert_eq!(b.others("frontend", 3), {
+        let mut all = all(true);
+        all.remove(2);
+        all
+    });
+    // What stays under the role's next task, and what its worktree shows.
+    assert_eq!(b.standing("frontend"), [at(4), at(5)]);
+    assert!(b.shown_by(7, "frontend") && !b.shown_by(4, "frontend"));
+}
+
+/// A task handed out again where it was goes on from where it began, on what
+/// stood there then; with commands to run it begins there anew. What its role
+/// is to move is told for where its worktree is.
+#[test]
+fn a_task_handed_out_again_begins_where_it_did_or_anew() {
+    let mut b = Board::new("/p");
+    let at = |n: u64| format!("{n:040}");
+    b.create(draft("Form", "frontend"), &lead(), &roles(), 1)
+        .unwrap();
+    b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+    let other = |n: u64| Apart {
+        task: n,
+        commit: at(n),
+    };
+    let start = |from: u64, stays: Option<u64>, apart: &[u64], commands: &[&str]| Begin {
+        start: Some(Start {
+            tip: at(90),
+            from: at(from),
+            stays: stays.map(at),
+            apart: apart.iter().map(|n| other(*n)).collect(),
+            commands: commands.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let t = b.begin(1, "s-fe", start(5, Some(4), &[7], &["git x"]), 2);
+    assert_eq!(t.unwrap().start.unwrap().given_at(), at(5));
+    let t = b
+        .begin(1, "s-fe", start(6, Some(6), &[7, 8], &[]), 3)
+        .unwrap();
+    let s = t.start.unwrap();
+    assert_eq!((s.from.clone(), s.stays.clone()), (at(5), Some(at(4))));
+    assert_eq!(s.apart, [other(7), other(8)]);
+    let t = b.begin(1, "s-fe", start(6, None, &[8], &["git y"]), 4);
+    let s = t.unwrap().start.unwrap();
+    assert_eq!((s.from.clone(), s.stays.clone()), (at(6), None));
+    assert_eq!(s.apart, [other(8)]);
+
+    // Its own commits are to leave other work: from where it is now.
+    let t = b.moves_off(1, &at(9), vec!["git z".into()]).unwrap();
+    let s = t.start.unwrap();
+    assert_eq!((s.given_at(), s.from.as_str()), (&*at(9), &*at(6)));
+    let t = b.moves_off(1, &at(6), vec!["git z".into()]).unwrap();
+    assert_eq!(t.start.as_ref().unwrap().at, None);
+    // What its finished work brings along is read again at each finish.
+    b.end_work(1, Some(at(10)), false, false);
+    let t = b.keep_along(1, vec![other(8), other(0)]).unwrap();
+    assert_eq!(t.work.as_ref().unwrap().along.len(), 2);
+    let text = serde_json::to_string(&b).unwrap();
+    assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
+    let t = b.end_work(1, Some(at(11)), false, false).unwrap();
+    assert!(t.work.unwrap().along.is_empty());
+}

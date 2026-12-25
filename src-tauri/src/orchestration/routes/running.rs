@@ -256,13 +256,15 @@ async fn tell_pace(state: &AppState, team: &Team) {
         let text = charter::pace_told(team, role);
         let told = !team.stopped
             && super::super::delegation::tell_live(state, team, &role.id, &text).await;
+        let since = (role.lead && charter::says_ahead(team)).then(now_ms);
         state.teams.update(&team.id, |t| {
             let slot = t.roles.get_mut(&role.id);
             let Some(slot) = slot.filter(|s| s.session_id.is_some()) else {
                 return;
             };
-            if !told {
-                slot.charter_changed = true;
+            match told {
+                true => slot.ahead_since = since,
+                false => slot.charter_changed = true,
             }
         });
     }

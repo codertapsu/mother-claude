@@ -450,10 +450,14 @@ fn your_review(t: &Task, st: &ReviewState) -> String {
         Some(team) => team.named(),
         None => "its role".into(),
     };
+    let at = match super::super::work::at_its_commit(t) {
+        at if at.is_empty() => at,
+        at => format!(" and the code{at}"),
+    };
     format!(
-        "It is at stage {}{round}, yours: read what changed (task_diff {{\"id\": {id}}}), then \
-         give your verdict with task_review {{\"id\": {id}, \"verdict\": \"approve\"}} — or \
-         \"changes\", with findings, and it goes back to {back}.",
+        "It is at stage {}{round}, yours: read what changed (task_diff {{\"id\": {id}}}){at}, \
+         then give your verdict with task_review {{\"id\": {id}, \"verdict\": \"approve\"}} — \
+         or \"changes\", with findings, and it goes back to {back}.",
         st.stage,
         id = t.id
     )

@@ -384,6 +384,11 @@ pub struct Work {
     /// own): the range may hold their commits too.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    /// The other work it held as it was finished and the team's code did not:
+    /// its merge brings that along (`super::super::lines`). Task 0: commits
+    /// its role's worktree held before it, which no task has.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub along: Vec<Apart>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -412,8 +417,66 @@ pub struct Start {
     /// computer its role runs on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub set: bool,
+    /// Where the worktree was as [`Self::commands`] were given, when that is
+    /// not `from`: they move what was done since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// What may stay under it besides that commit: its role's finished work
+    /// that is not merged yet, or all its worktree held as it goes on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stays: Option<String>,
+    /// Other work that was not accepted as the task was handed out, its
+    /// role's or what its worktree had reviewed: this one's never holds it,
+    /// as its merge would bring it along.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<Apart>,
+    /// Whose work is under it, as it was then: what it began with and the
+    /// team's code did not hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<Apart>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl Start {
+    /// Where the worktree was as its commands were given.
+    pub fn given_at(&self) -> &str {
+        self.at.as_deref().unwrap_or(&self.from)
+    }
+}
+
+/// Where the work of another task ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Apart {
+    pub task: u64,
+    pub commit: String,
+}
+
+/// The work of another task of the board, beside a role's own
+/// ([`Board::others`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Other {
+    pub task: u64,
+    /// Where it ended last.
+    pub commit: String,
+    /// It is the same role's.
+    pub mine: bool,
+    pub state: OtherState,
+}
+
+/// How far another task's work is from being the team's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherState {
+    /// Done: a merge may bring it.
+    Accepted,
+    /// It waits for the lead's look, without a review stage: what its role
+    /// does next stands on it.
+    Waiting,
+    /// At a review stage, or sent back.
+    Open,
+    /// Cancelled, or it failed.
+    Dropped,
 }
 
 /// Where a task's work starts, as Mother Claude read it handing it out.
@@ -769,6 +832,11 @@ pub struct Task {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The tasks of a role in a worktree of its own that may be in review while
+/// it goes on with another that builds on none of them. One more waits: what
+/// a review finds may hold for the next task too.
+pub const REVIEWS_AHEAD: usize = 2;
+
 /// Add a line to a history, keeping the newest [`MAX_HISTORY`].
 pub(super) fn log_to(
     history: &mut Vec<HistoryEntry>,
@@ -838,6 +906,18 @@ impl Task {
             .filter(|_| self.status == TaskStatus::Review)
     }
 
+    /// When whoever plans last said what it is and what it builds on.
+    pub fn planned_at(&self) -> i64 {
+        let plans = |h: &&HistoryEntry| {
+            matches!(
+                h.action.as_str(),
+                "created" | "edited" | "depends" | "accepted" | "role" | "kind"
+            )
+        };
+        let last = self.history.iter().rev().find(plans);
+        last.map_or(self.created_at, |h| h.at)
+    }
+
     /// Sent back past its role's rounds and nobody took it since: a new
     /// session of its role takes it ([`ReviewState::fresh`]).
     pub fn wants_fresh(&self) -> bool {
@@ -891,6 +971,7 @@ impl Task {
         w.head = head.filter(|h| is_oid(h));
         w.dirty = dirty;
         w.shared = shared;
+        w.along.clear();
     }
 
     /// Where its work began ([`Board::began_at`]).
@@ -1445,8 +1526,9 @@ impl Board {
         }
         if let Some(w) = in_review {
             return Err(BoardError::Conflict(format!(
-                "Task {w} of your role is in review: you take no new task until its verdict \
-                 (your next commits would land in its diff), only a review."
+                "Task {w} of your role is in review: you take no new task yourself until its \
+                 verdict (your next commits would land in its diff), only a review. Mother Claude \
+                 hands you work that builds on none of it."
             )));
         }
         if task.wants_fresh() {
@@ -1655,11 +1737,24 @@ impl Board {
             return None;
         }
         let mut start = begin.start;
+        let mut goes_on = start.is_none();
         if let (Some(new), Some(old)) = (&mut start, &task.start) {
-            // It goes on where it was: its work began at the first of them.
-            if new.tip == old.tip {
+            // It goes on where it was: its work began at the first of them,
+            // on what stayed there then, beside what was apart then.
+            goes_on = new.tip == old.tip && new.commands.is_empty() && !new.busy;
+            if goes_on {
                 new.from.clone_from(&old.from);
+                new.stays.clone_from(&old.stays);
+                for (new, old) in [(&mut new.apart, &old.apart), (&mut new.under, &old.under)] {
+                    let more: Vec<Apart> =
+                        old.iter().filter(|a| !new.contains(a)).cloned().collect();
+                    new.extend(more);
+                }
             }
+        }
+        // Never finished, and begun anew: so does what it changes.
+        if !goes_on && task.work.as_ref().is_some_and(|w| w.head.is_none()) {
+            task.work = None;
         }
         if let Some(s) = start.as_ref().filter(|s| !s.commands.is_empty()) {
             let kept = s
@@ -1693,15 +1788,32 @@ impl Board {
         Some(task.clone())
     }
 
+    /// The role of task `id` is to move its own commits off other work, with
+    /// `commands`, given for its worktree at `at`.
+    pub fn moves_off(&mut self, id: u64, at: &str, commands: Vec<String>) -> Option<Task> {
+        let start = self.get_mut(id).ok()?.start.as_mut()?;
+        start.at = (start.from != at).then(|| at.to_string());
+        self.still_to_run(id, commands)
+    }
+
+    /// The other work the finished work of task `id` holds ([`Work::along`]).
+    pub fn keep_along(&mut self, id: u64, along: Vec<Apart>) -> Option<Task> {
+        let task = self.get_mut(id).ok()?;
+        task.work.as_mut()?.along = along;
+        Some(task.clone())
+    }
+
     /// Where the finished work of `role` ended that may not be in the
-    /// team's code yet: in review, or done and not known to be merged. Its
-    /// worktree goes on holding it.
+    /// team's code yet: waiting for the lead's look, or done and not known to
+    /// be merged. Its worktree goes on holding it. Work at a review stage is
+    /// no part of what the role does next: each is a line of its own, so that
+    /// a merge of the one never brings the other ([`REVIEWS_AHEAD`]).
     pub fn standing(&self, role: &str) -> Vec<String> {
         self.tasks
             .iter()
             .filter(|t| t.role.as_deref() == Some(role) && !t.is_review())
             .filter(|t| match t.status {
-                TaskStatus::Review => true,
+                TaskStatus::Review => t.stage().is_none(),
                 TaskStatus::Done => t
                     .merge
                     .as_ref()
@@ -1712,16 +1824,45 @@ impl Board {
             .collect()
     }
 
+    /// The work of every task but `id` that ended somewhere, as the lines of
+    /// `role`'s tasks go by it ([`Other`]) — but one that changed nothing.
+    pub fn others(&self, role: &str, id: u64) -> Vec<Other> {
+        let other = |t: &Task| {
+            let w = t.work.as_ref()?;
+            let commit = w.head.clone().filter(|h| w.base.as_ref() != Some(h))?;
+            Some(Other {
+                task: t.id,
+                commit,
+                mine: t.role.as_deref() == Some(role),
+                state: match t.status {
+                    TaskStatus::Done => OtherState::Accepted,
+                    TaskStatus::Review if t.stage().is_none() => OtherState::Waiting,
+                    s if s.ended() => OtherState::Dropped,
+                    _ => OtherState::Open,
+                },
+            })
+        };
+        self.tasks
+            .iter()
+            .filter(|t| t.id != id && !t.is_review())
+            .filter_map(other)
+            .collect()
+    }
+
     /// Whether `role` was handed no other task since task `id` was last
     /// handed to it: its worktree is as that task left it.
     pub fn last_of_role(&self, id: u64, role: &str) -> bool {
+        self.get(id).is_some_and(|t| t.round_started_at.is_some()) && self.shown_by(id, role)
+    }
+
+    /// Whether `role`'s checkout shows the work of task `id`, and none of
+    /// another it was handed since.
+    pub fn shown_by(&self, id: u64, role: &str) -> bool {
         let last = self.get(id).and_then(|t| t.round_started_at);
-        last.is_some()
-            && self
-                .tasks
-                .iter()
-                .filter(|t| t.id != id && t.role.as_deref() == Some(role))
-                .all(|t| t.round_started_at <= last)
+        self.tasks
+            .iter()
+            .filter(|t| t.id != id && t.role.as_deref() == Some(role))
+            .all(|t| t.round_started_at <= last)
     }
 
     /// Where the work of task `id` ended, read in its role's checkout as it

@@ -1027,6 +1027,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Trang của tác vụ cho biết nó đang ở bước và vòng nào, ai xem xét nó ở đó, và liệt kê **Các kết luận** cùng các phát hiện của chúng.',
           'Ở **Những gì nó đã thay đổi**, nhấn **Xem những gì nó đã thay đổi** để thấy các tệp mà tác vụ đã thay đổi, số dòng thêm và bớt và các commit của nó, rồi nhấn vào một tệp để đọc thay đổi. Khi đã có kết luận, **Từ kết luận gần nhất** chỉ hiện những gì thay đổi sau đó.',
           'Khi không có bước nào, trưởng nhóm xem xét từng tác vụ đã xong như trước, trừ khi mẫu nói nhóm không xem xét gì.',
+          'Trong lúc đó, một vai trò có worktree riêng không đứng yên: nó làm tiếp một tác vụ không dựa vào tác vụ đang được đọc, tối đa hai tác vụ cùng lúc. Những gì bị trả lại đến với nó sau tác vụ đang làm. Với một nhóm bắt đầu trước v0.25.0, điều này áp dụng cho các tác vụ mà trưởng nhóm viết hoặc sửa từ đó trở đi.',
         ],
       },
       {

@@ -187,7 +187,13 @@ pub fn first_words(task: &Task) -> Option<String> {
              task."
         ));
     }
-    if has("merge --no-edit") {
+    if has("cherry-pick") {
+        notes.push(
+            "The last one makes your own commits of this task there again. A conflict is yours to \
+             resolve: keep what this task means, git add it, then git cherry-pick --continue."
+                .to_string(),
+        );
+    } else if has("merge --no-edit") {
         notes.push(
             "Your finished work that is not merged yet stays in it. A conflict is yours to \
              resolve: keep what both sides mean, and commit the merge."
@@ -251,9 +257,11 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
             out.push_str(&format!(" Branch: {b}."));
         }
     }
+    // Its role's worktree goes on to other work meanwhile.
+    let at = super::super::work::at_its_commit(work);
     out.push_str(&format!(
         "\n\nDo not trust the report: read the packet it was given (task_get {{\"id\": {w}}}) \
-         and what changed (task_diff {{\"id\": {w}}}), then check the code itself — first \
+         and what changed (task_diff {{\"id\": {w}}}), then check the code itself{at} — first \
          whether it does what its packet asks, then whether it is right.\n"
     ));
     if let Some((last, earlier)) = work.verdicts.split_last() {
@@ -999,6 +1007,19 @@ mod tests {
             "\n    git branch kept\nWhat it holds of other work is kept on that branch, what \
              nobody had committed too: it is not part of this task."
         ));
+        // Its own commits are to leave other work: its session started again
+        // before it ran that.
+        let moves = [
+            "git branch kept",
+            "git reset --hard 01",
+            "git cherry-pick 02 03",
+        ];
+        let said = first_words(&starting(&moves)).unwrap();
+        assert!(
+            said.contains("not part of this task. The last one makes your own commits of this")
+                && said.ends_with("then git cherry-pick --continue."),
+            "{said}"
+        );
         // A merge under way there comes first, and no command is exact.
         let mut busy = starting(&[]);
         busy.start.as_mut().unwrap().busy = true;

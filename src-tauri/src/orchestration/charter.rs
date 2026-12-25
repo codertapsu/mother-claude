@@ -12,7 +12,7 @@
 
 use super::computers::CheckComputers;
 use super::playbook::Step;
-use super::teams::Team;
+use super::teams::{RoleSlot, Team};
 use super::templates::{FinishStep, Handoff, RoleDef, Stage};
 use crate::claude::hooks::PLUGIN;
 use crate::machines::work::roles::lead::Place;
@@ -36,14 +36,37 @@ use crate::machines::work::roles::lead::Place;
 /// to into its brief. 9 (v0.22.0): what builds on a task waits until its
 /// work is merged, and a worker's worktree starts each task at the team's
 /// newest code; 10: a part of the work too large for a role may be a team of
-/// its own, which works for this one.
-pub const CHARTER_REV: u32 = 10;
+/// its own, which works for this one. 11 (v0.25.0): a role in a worktree of
+/// its own goes on with a task that builds on none of its work in review.
+pub const CHARTER_REV: u32 = 11;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
 /// passed: only such a finisher is held to it
 /// (`board::Board::finish_as`).
 pub const ACCEPTANCE_REV: u32 = 7;
+
+/// The revision whose notes tell a lead that a role goes on while its work
+/// is in review, so that a task names all it builds on, the role's own
+/// earlier ones too: before that, the order of a role's tasks was enough.
+const AHEAD_REV: u32 = 11;
+
+/// Whether `team`'s lead is told so: its charter says it, and so do the notes
+/// of what changed ([`AHEAD_REV`]) and [`pace_told`].
+pub fn says_ahead(team: &Team) -> bool {
+    team.template.roles.iter().any(|r| goes_ahead(team, r))
+}
+
+/// Since when the conversation of `team`'s lead knows it, once it starts or
+/// goes on at `now` as `slot` has it: this start tells it, or an earlier one
+/// did.
+pub fn ahead_since(team: &Team, slot: &RoleSlot, resumed: bool, now: i64) -> Option<i64> {
+    let old = slot.charter_rev.unwrap_or(FIRST_CHARTER_REV) < AHEAD_REV;
+    match !resumed || slot.charter_changed || old {
+        true => says_ahead(team).then_some(now),
+        false => slot.ahead_since,
+    }
+}
 
 /// Whether a role whose slot says its conversation knows revision `rev`
 /// (`RoleSlot::charter_rev`; absent: one from before revisions were kept)
@@ -227,7 +250,47 @@ const UPDATES: &[Update] = &[
         rev: 10,
         note: teams_note,
     },
+    Update {
+        rev: AHEAD_REV,
+        note: ahead_note,
+    },
 ];
+
+/// Whether the tasks of `role` are reviewed by themselves while it could go
+/// on: a worker that changes files in a worktree of its own here, whose work
+/// the lead merges.
+fn goes_ahead(team: &Team, role: &RoleDef) -> bool {
+    let reviewed = !team.quick && !team.template.task_stages().is_empty();
+    let own = role.worktree && !role.lead && !role.read_only && !role.is_chatgpt();
+    reviewed && own && team.merges() && team.folder_of(role).is_some()
+}
+
+/// Revision 11: a role in a worktree of its own no longer waits for a
+/// review: it goes on with a task that builds on none of its work in review.
+/// So the lead names all a task builds on, and the role hears what its
+/// worktree then holds. (On another computer it waits, as before.)
+fn ahead_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    if role.lead {
+        return says_ahead(team).then(|| {
+            format!(
+                "{AHEAD} Look at the tasks you wrote already (task_list), and add what is missing \
+                 (task_update, dependsOn)."
+            )
+        });
+    }
+    (place.is_none() && goes_ahead(team, role)).then(|| ON_LINES.to_string())
+}
+
+/// What a lead must name now that a role does not wait for its reviews.
+const AHEAD: &str = "A role with a worktree of its own goes on during a review, with a task that \
+                     does not build on that work: name every task one builds on, the same role's \
+                     too, and merge by commit, never by its branch.";
+
+/// What such a role finds in its worktree.
+const ON_LINES: &str = "While your work is in review you may be handed a task that does not build \
+                        on it. Its first commands bring your worktree to the team's code without \
+                        that work, which is kept; once it comes back from its review, you get it \
+                        after the task at hand, and its commands bring it back.";
 
 /// Revision 10: a part of the work may be a team of its own. The lead's
 /// alone, in a team that works for no other.
@@ -602,9 +665,13 @@ pub fn pace_told(team: &Team, role: &RoleDef) -> String {
         role,
         place: None,
     };
+    let ahead = match says_ahead(team) {
+        true => format!(" {AHEAD}"),
+        false => String::new(),
+    };
     let steps = match role.lead {
         true => format!(
-            " How your team's work is reviewed and finished now: {} {}",
+            " How your team's work is reviewed and finished now: {} {}{ahead}",
             c.review_step(),
             c.finish_step()
         ),
@@ -1227,6 +1294,7 @@ impl Charter<'_> {
         };
         // (A reviewer's packets open with them too.)
         let first = match team.merges() {
+            true if goes_ahead(team, role) => format!(" {FIRST_COMMANDS} {ON_LINES}"),
             true => format!(" {FIRST_COMMANDS}"),
             false => String::new(),
         };
@@ -1387,7 +1455,7 @@ impl Charter<'_> {
              2. Write all its tasks at once with task_create, each for the goal (goalId) and one \
              role{or_kind}, with acceptance criteria a worker can check one by one by running \
              something and the tasks it builds on (dependsOn): Mother Claude hands each out once \
-             those are done{and_merged}.\n  \
+             those are done{and_merged}.{ahead}\n  \
              3. {approve}\n  \
              4. {review}\n  \
              5. {finish}\n\
@@ -1419,6 +1487,10 @@ impl Charter<'_> {
                 }
             },
             and_merged = if self.merges() { " and merged" } else { "" },
+            ahead = match says_ahead(self.team) {
+                true => format!(" {AHEAD}"),
+                false => String::new(),
+            },
             merges = match self.merges() {
                 true => format!("- {MERGES}\n"),
                 false => String::new(),
@@ -3309,6 +3381,49 @@ mod tests {
     }
 
     #[test]
+    fn a_team_under_way_hears_that_a_role_goes_on_during_its_reviews() {
+        let mut team = started(templates::builtins().remove(0));
+        let told = |t: &Team, role: &str| update_for(t, t.role(role).unwrap(), 10, None);
+        let lead = told(&team, "lead").unwrap();
+        assert!(
+            lead.contains("goes on during a review")
+                && lead.contains("add what is missing (task_update, dependsOn)"),
+            "{lead}"
+        );
+        let dev = told(&team, "backend").unwrap();
+        assert!(
+            dev.contains("you may be handed a task that does not build on it"),
+            "{dev}"
+        );
+        // A role that changes nothing, and one on another computer, which
+        // waits for its verdict as before, hear nothing new.
+        assert_eq!(told(&team, "scout"), None);
+        assert_eq!(told(&team, "reviewer"), None);
+        let there = place(true);
+        let backend = team.role("backend").unwrap();
+        assert_eq!(update_for(&team, backend, 10, Some(&there)), None);
+        // Nor does a team whose tasks nobody reviews by themselves.
+        team.quick = true;
+        assert_eq!(told(&team, "lead"), None);
+        assert_eq!(told(&team, "backend"), None);
+        // Since when the lead knows: from the start that tells it.
+        let slot = |rev: Option<u32>, changed: bool, since: Option<i64>| RoleSlot {
+            charter_rev: rev,
+            charter_changed: changed,
+            ahead_since: since,
+            ..Default::default()
+        };
+        assert_eq!(ahead_since(&team, &slot(None, false, None), true, 9), None);
+        team.quick = false;
+        let since = |s: RoleSlot, resumed: bool| ahead_since(&team, &s, resumed, 9);
+        assert_eq!(since(slot(Some(10), false, None), true), Some(9), "older");
+        assert_eq!(since(slot(Some(11), false, Some(4)), true), Some(4));
+        assert_eq!(since(slot(Some(11), false, None), true), None, "not told");
+        assert_eq!(since(slot(Some(11), true, Some(4)), true), Some(9));
+        assert_eq!(since(slot(Some(11), false, Some(4)), false), Some(9), "new");
+    }
+
+    #[test]
     fn a_lead_hears_of_the_teams_beside_its_own() {
         let lead = |t: &Team| charter(t, t.role("lead").unwrap());
         let alone = team_of(templates::builtins().remove(0));
@@ -3319,7 +3434,10 @@ mod tests {
         let told = |t: &Team, role: &str| update_for(t, t.role(role).unwrap(), 9, None);
         let note = told(&alone, "lead").unwrap();
         assert!(note.contains("team_propose_team") && note.contains("team-leading"));
-        assert_eq!(told(&alone, "backend"), None);
+        assert!(!told(&alone, "backend")
+            .unwrap()
+            .contains("team_propose_team"));
+        assert_eq!(told(&alone, "scout"), None);
         // One that leads: its teams, and what each owns.
         let text = lead(&leading());
         assert!(
@@ -3340,7 +3458,7 @@ mod tests {
         assert!(!text.contains("team of its own: ask"), "{text}");
         assert!(text.contains("The lead of the shop team approves their plans"));
         assert!(text.contains("Set it active (team_goal"), "{text}");
-        assert_eq!(told(&led, "lead"), None);
+        assert!(!told(&led, "lead").unwrap().contains("team_propose_team"));
         // The rest of that team works as any.
         let worker = charter(&led, led.role("backend").unwrap());
         assert!(!worker.contains("shop team"), "{worker}");

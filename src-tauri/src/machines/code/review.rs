@@ -59,6 +59,10 @@ pub struct HeadState {
     /// How many there are in all.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dirty_count: usize,
+    /// What git is in the middle of there, in words ("a cherry-pick"): a
+    /// commit made now may be only a part of the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_way: Option<String>,
 }
 
 impl HeadState {
@@ -135,7 +139,15 @@ pub fn head_state(git: &GitRunner, path: &Path) -> Result<HeadState, CodeError> 
     let op = git.begin()?;
     let info = repo_info(&op, path)?;
     let changed = tracked_changes(&op, &info.top)?;
+    // (Commits still to pick stay in `sequencer` once the one that stopped
+    // was committed by hand: git goes on calling that under way.)
+    let picks = info.git_dir.join("sequencer").is_dir();
+    let under_way = match super::work::under_way(&op, &info)? {
+        None => picks.then_some("a cherry-pick"),
+        what => what,
+    };
     Ok(HeadState {
+        under_way: under_way.map(str::to_string),
         head: info.head,
         branch: info.sym,
         dirty: changed.iter().take(DIRTY_LISTED).cloned().collect(),

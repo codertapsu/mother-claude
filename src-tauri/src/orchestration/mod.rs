@@ -31,6 +31,7 @@ pub mod events;
 pub mod gate;
 pub mod guard;
 pub mod launcher;
+pub mod lines;
 pub mod mcp;
 pub mod merged;
 pub mod moves;

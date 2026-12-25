@@ -202,8 +202,9 @@ pub fn words(team: &Team, board: &Board, t: &Task) -> Option<String> {
         w if w.is_empty() => String::new(),
         w => format!(" What builds on it waits for that: {}.", tasks_named(&w)),
     };
+    let first = super::lines::brings(board, t);
     Some(format!(
-        "Merge its work{into}: git merge {commit}, as its own Bash call.{waiting} Merged as \
+        "{first}Merge its work{into}: git merge {commit}, as its own Bash call.{waiting} Merged as \
          another commit (a squash, a rebase), or not to be merged at all: task_update {{\"id\": \
          {}, \"merged\": true}}.",
         t.id

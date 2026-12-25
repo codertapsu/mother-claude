@@ -139,7 +139,9 @@ pub(super) async fn launch(
     let id = opened.id.clone();
     let begin = match task {
         Some(t) if t.status == TaskStatus::Todo => {
-            crate::orchestration::work::begin_of(state, team, role, t).await
+            // (It has no worktree of its own.)
+            let begin = crate::orchestration::work::begin_of(state, team, role, t);
+            begin.await.unwrap_or_default()
         }
         _ => None,
     };
@@ -177,6 +179,8 @@ pub(super) async fn launch(
         account: team.account.clone(),
         worktree: None,
         fresh,
+        // (Never a lead.)
+        ahead_since: None,
     };
     begin_work(state, team, role, task, decision, started).await;
     Ok(id)

@@ -1852,18 +1852,20 @@ that bring it there, which the role runs itself, each by itself:
 |---|---|
 | that code | nothing |
 | nothing of its own besides | `git merge --ff-only <commit>` |
-| finished work of its own that is not merged yet (in review, or done) | `git merge --no-edit <commit>`: that work stays under it |
-| work that was not taken (a cancelled or failed task, commits outside any) | `git branch mother-claude/kept/<role>-<task>`, unless another branch holds it, then `git reset --hard` to the code, or to its finished work and the merge above |
+| finished work of its own that is not merged yet (done, or waiting for the lead's look without a review stage) | `git merge --no-edit <commit>`: that work stays under it |
+| work that was not taken (a cancelled or failed task, commits outside any), or that nobody accepted yet (another task of its at a review stage, or sent back: *Review stages*) | `git branch mother-claude/kept/<role>-<task>`, unless another branch holds it, then `git reset --hard` to the code, or to its finished work and the merge above |
+| for a task that **goes on** (sent back): anything but that task's own work so far | the same, to that work: what its role did for others since is kept on the branch |
 | files changed and not committed, or ones git does not know that the code has too | `git add` and `git commit` first, then as above: that commit is on the kept branch as well |
 | for a **review** or a test of somebody's task: anything but the commit under review | `git reset --hard` to that commit (its own commits kept as above); a goal's final review: where that round's change ends |
 
 So nothing of the role's is lost, and nothing that was turned down slips
-into its next change. Nothing goes on git's stash, which every worktree of
-the repository shares: yours would be next to it. The task keeps the commit, where the worktree was and
-the commands (`start`: `tip`, `from`, `commands`; on its sheet, *The code
-it starts from*), and its history says what was kept apart and where. A
-worktree in the middle of a merge or a rebase gets no command (`busy`): its
-role ends that first.
+into its next change. (A branch of a worktree counts for nothing here: its
+role moves that on too.) Nothing goes on git's stash, which every worktree of
+the repository shares: yours would be next to it. The task keeps the commit,
+where the worktree was and the commands (`start`: `tip`, `from`, `commands`;
+on its sheet, *The code it starts from*), and its history says what was kept
+apart and where. A worktree in the middle of a merge or a rebase gets no
+command (`busy`): its role ends that first.
 
 **Exactly these commands need no permission card**: Mother Claude wrote
 them, and the guard's callback (*The guard*) lets them run — to the letter,
@@ -1882,12 +1884,30 @@ never a script a worker may have changed.
   hold the code this task starts from … Bring it in: git merge --no-edit
   …*, never the command that would drop what it did. `failed` is never
   refused.
+* **Each task is a line of its own** (`orchestration::lines`): who merges a
+  task by its commit gets that task and what was accepted before it, or
+  hears what else comes along.
+  * Work that nobody accepted and that the task was not to hold (`start`:
+    `apart`: its role's own at a review stage or sent back, or another
+    role's that its worktree had reviewed) refuses its finish (`carries`),
+    with the commands that move its own commits off it: a branch that keeps
+    all of it, a reset to the code it may stand on, and `git cherry-pick` of
+    the commits this task made — never a merge, and none that the team or
+    another task made. What the team's code holds by then is no other work.
+  * Whatever else its work holds that the team's code does not is kept with
+    it (`work`: `along`, also from one round to the next): the lead, told to
+    merge it, hears first which of that is not accepted — *task 1 (…), which
+    was sent back*, or commits its role's worktree held before and no task
+    has. That is how work without review stages, where each task stands on
+    the last one, stays the lead's to judge.
+  * A finish in the middle of a merge, a rebase or a cherry-pick is refused
+    too (`under_way`): the commit there may be only a part of the work.
 * **A task that goes on** — sent back from its review, or given back and
   taken again before its role did anything else — goes on from its own work
   so far, whatever the team merged since: a command only when its worktree
-  left that work.
-* A session that starts again while its role holds a task is told only what
-  it has not run yet.
+  left that work, or did other work on it since.
+* A session that starts again while its role holds a task is told what it has
+  not run yet, wherever it stopped among the commands.
 * A role without a worktree works in its folder as it is; so does, as
   before, a worktree in a team that merges nothing (its lead changes no
   files) and one of a session started elsewhere, whose folder may be
@@ -1941,8 +1961,9 @@ anybody names. The task keeps them as `work`:
   less. A role without a worktree of its own: the commit its folder is at,
   which other roles share (`shared`: the range may hold their commits too).
   A later round, after a send-back or a release, goes on from the same
-  base. A task first handed out before Mother Claude kept this has none,
-  rather than one that would leave its first rounds out.
+  base; one never finished that begins anew elsewhere starts there. A task
+  first handed out before Mother Claude kept this has none, rather than one
+  that would leave its first rounds out.
 * **Where it ends** (`head`): the commit the checkout is at when the task
   is finished (`task_done`). A worker that leaves tracked files changed
   and not committed **in its own worktree** is refused (`uncommitted`:
@@ -2148,9 +2169,34 @@ board enforces them (`orchestration::board`), never a prompt:
   nor claimed by, the role whose work it reviews (`denied`). A stage that
   would be that role, a kind with no other role that can run, or a role
   that cannot run (its folder left out) is the lead's.
-* **A role whose task is in review takes only reviews** until the verdict:
-  its next commits would land in that task's diff. Without stages it goes
-  on, as before.
+* **A role goes on while its work is in review** when that is safe
+  (`work::goes_on`): a worker in a worktree of its own on this computer, in a
+  team whose lead merges. It is handed a task that builds on none of its work
+  in review (whatever builds on one of them waits for its merge anyway),
+  whose first commands set the worktree to the team's newest code *without*
+  that work, which stays on a branch (`mother-claude/kept/<role>-<task>`):
+  each task is a line of its own, so its diff and its merge bring nothing of
+  another (the lead merges by the commit it is told, never by a role's
+  branch). What comes back from its review waits for the task at hand, is
+  taken before anything new, and its commands then bring its own work back; a
+  review of a colleague's work comes next, as others wait for it. **Two in
+  review are enough** (`board::REVIEWS_AHEAD`): then it takes nothing new, as
+  what a review finds may hold for the next task too.
+
+  A task's lead has to know that it names all it builds on, the role's own
+  earlier ones too: before, their order was enough. So only a task written or
+  changed since the lead's conversation heard so goes ahead
+  (`RoleSlot::ahead_since`: a lead under way hears it at its next start), and
+  one the role proposed itself on the way never does while the task it came
+  from is open. **Nothing comes along by mistake**: a finish that holds work
+  nobody accepted is refused, with the commands that take it out (*Where a
+  task's code comes from*). What git cannot tell is not handed out yet.
+
+  The reviewer, and the lead at its stage, are told the commit to read, as the
+  worktree may hold other work by then. Every other role **takes only reviews
+  until the verdict**, as its next commits would land in that task's diff.
+  Without stages it goes on, its next work on top of the last — and the lead
+  hears which earlier one, not accepted, comes along with a merge.
 * **The verdict**: `task_review` for the review task's holder; for the
   lead at the lead's stage, and on a team without stages; for you at the
   user's stage and at the lead's (`POST /api/teams/{id}/tasks/{task}/review`,

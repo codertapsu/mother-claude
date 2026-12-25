@@ -483,6 +483,7 @@ mod tests {
             session_id: None,
             started_at: 1_000,
             ended_at: 2_000,
+            handed_in_at: None,
             result,
             gate_passed: gate,
             escalations: 0,
