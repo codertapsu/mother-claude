@@ -4,6 +4,7 @@ import { RouterLink } from '@angular/router';
 
 import { TPipe } from '../../core/i18n/t.pipe';
 import { BackgroundTask, WorkflowRun } from '../../core/models';
+import { NowService } from '../../core/now.service';
 import { SESSION_MACHINE, agentLink } from '../../core/session-links';
 import { ActivityLineComponent } from '../../shared/activity-line.component';
 import {
@@ -12,8 +13,9 @@ import {
   agentKindLabel,
   agentStatusTone,
   isTaskAgent,
-  lastAt,
+  mayWork,
   mergeBackgroundTasks,
+  newestFirst,
   split,
   splitAgents,
 } from '../../shared/agents';
@@ -42,7 +44,8 @@ interface RunView {
 /**
  * Everything the session does on the side. What runs now comes first —
  * background tasks (shells, monitors, commands it runs on another computer),
- * then subagents, then workflow runs with their phases — and what is over
+ * then subagents, then workflow runs with their phases; also what nobody
+ * said is over, which says its state (`mayWork`) — and what is over
  * comes below it, the newest first and only the last few until all are asked
  * for. Agents nest under their parent. Stop buttons where the session allows
  * it (a command on another computer: Cancel, whatever the session is); tap
@@ -529,6 +532,7 @@ interface RunView {
 })
 export class AgentsPanelComponent {
   protected readonly ctx = inject(SessionContext);
+  private readonly clock = inject(NowService);
   /** The other computer the session runs on (null: this one). */
   protected readonly machine = inject(SESSION_MACHINE);
   protected readonly agentLink = agentLink;
@@ -538,6 +542,9 @@ export class AgentsPanelComponent {
   /** The lists that show all of it, and the finished runs that are open. */
   protected readonly shown = signal<ReadonlySet<string>>(new Set());
 
+  private readonly live = computed(() => !!this.ctx.session()?.live);
+  /** The time, once a minute: what was quiet for too long is over. */
+  private readonly minute = computed(() => Math.floor(this.clock.now() / 60_000) * 60_000);
   private readonly runIds = computed(() => new Set(this.ctx.workflows().map((w) => w.runId)));
   /** Every background task once: shells and monitors are listed here only
    * (they have no transcript). */
@@ -553,6 +560,8 @@ export class AgentsPanelComponent {
         .filter(
           (a) => !isTaskAgent(a) && (!a.workflowRunId || !this.runIds().has(a.workflowRunId)),
         ),
+      this.live(),
+      this.minute(),
     ),
   );
   protected readonly runs = computed(() => {
@@ -564,8 +573,8 @@ export class AgentsPanelComponent {
   protected readonly tasks = computed(() => {
     const ofRuns = new Set(this.ctx.workflows().map((w) => w.taskId));
     const own = this.allTasks().filter((t) => !ofRuns.has(t.id));
-    own.sort((a, b) => lastAt(b) - lastAt(a));
-    return split(own, (t) => t.status === 'running');
+    own.sort(newestFirst);
+    return split(own, (t) => mayWork(t, this.live(), this.minute()));
   });
 
   /** How many run, and whether anything is over. */
@@ -582,6 +591,8 @@ export class AgentsPanelComponent {
   private viewOf(run: WorkflowRun): RunView {
     const { running, finished } = splitAgents(
       this.ctx.agents().filter((a) => !isTaskAgent(a) && a.workflowRunId === run.runId),
+      this.live() && run.status === 'running',
+      this.minute(),
     );
     const current = new Set(running.flatMap((a) => (a.phase ? [a.phase] : [])));
     const titles = run.phases.map((p) => p.title);

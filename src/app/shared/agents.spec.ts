@@ -1,6 +1,7 @@
 import { AgentInfo, BackgroundTask } from '../core/models';
 import {
   isTaskAgent,
+  mayWork,
   mergeBackgroundTasks,
   orderAgentTree,
   splitAgents,
@@ -83,14 +84,15 @@ describe('shared/agents', () => {
   });
 
   it('keeps what runs apart from what is over, the newest first', () => {
-    const { running, finished } = splitAgents([
+    const all = [
       agent('old', { status: 'done', startedAt: 1, endedAt: 2 }),
       agent('long', { startedAt: 1 }),
       agent('boss', { status: 'done', startedAt: 3, endedAt: 9 }),
       agent('helper', { parentId: 'long', startedAt: 5 }),
       agent('late', { parentId: 'boss', startedAt: 6 }),
       agent('quick', { status: 'failed', parentId: 'boss', startedAt: 4, endedAt: 5 }),
-    ]);
+    ];
+    const { running, finished } = splitAgents(all, true, 10);
     const shown = (list: { id: string; level: number }[]) => list.map((a) => [a.id, a.level]);
     // `late` goes on although its parent is done: it stands by itself.
     expect(shown(running)).toEqual([
@@ -103,5 +105,29 @@ describe('shared/agents', () => {
       ['quick', 1],
       ['old', 0],
     ]);
+  });
+
+  it('takes nothing for over that nobody said is over, while its session runs', () => {
+    const quiet = agent('quiet', { status: 'unknown', startedAt: 1, lastActivityAt: 7 });
+    const all = [
+      quiet,
+      agent('busy', { startedAt: 2 }),
+      agent('old', { status: 'done', startedAt: 3, endedAt: 4 }),
+    ];
+    const ids = (list: { id: string }[]) => list.map((a) => a.id);
+    // It may wait for agents of its own: after the ones that surely run.
+    expect(ids(splitAgents(all, true, 10).running)).toEqual(['busy', 'quiet']);
+    // The session ended: it did too, last heard of after the other's end.
+    expect(ids(splitAgents(all, false, 10).finished)).toEqual(['quiet', 'old']);
+    // Not heard of for an hour: its end was never recorded.
+    const hour = 60 * 60_000;
+    expect(ids(splitAgents(all, true, hour).running)).toEqual(['busy', 'quiet']);
+    expect(ids(splitAgents(all, true, hour + 7).finished)).toEqual(['quiet', 'old']);
+    for (const status of ['pending', 'paused']) {
+      expect(mayWork(task('t', { status, startedAt: 1 }), true, 2 * hour)).toBe(true);
+      expect(mayWork(task('t', { status }), false, 10)).toBe(false);
+      expect(mayWork(task('t', { status, endedAt: 5 }), true, 10)).toBe(false);
+    }
+    expect(mayWork(task('t', { status: 'killed' }), true, 10)).toBe(false);
   });
 });
