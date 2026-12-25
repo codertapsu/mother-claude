@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use super::ignored;
 use super::resume::{self, Spec};
+use super::skills;
 use super::wire::{self, AccountAsk, CodeAsk};
 use super::{
     call, file_path, injected, load, move_folder, peer_ref, refusal, save, this_machine, update,
@@ -606,6 +607,7 @@ async fn check(
             .get(session)
             .map(|l| l.epoch)
             .unwrap_or(0),
+        skills: skills::count(state, session).await,
     };
     let acting = m::acting::header_for(state, ctx);
     let answer = match ask_target(state, &plan.to, &ask, &acting).await {
@@ -630,6 +632,27 @@ async fn check(
                     "ignored_unsupported",
                     format!(
                         "{}'s Mother Claude can't take files git ignores yet.",
+                        to.name
+                    ),
+                )
+                .fix(format!("Update Mother Claude on {}.", to.name)),
+            );
+        }
+    }
+
+    // Skills only it has go along to a computer that takes them.
+    if ask.skills > 0 && answer.is_some() {
+        let takes = state.machines.store_read(|f| {
+            f.peer(&plan.to)
+                .is_some_and(|p| p.capabilities.iter().any(|c| c == protocol::SKILLS))
+        });
+        if !takes {
+            warnings.push(
+                Check::new(
+                    "skills_stay",
+                    format!(
+                        "The skills only this session has stay here: {}'s Mother Claude can't \
+                         take them yet.",
                         to.name
                     ),
                 )
@@ -1634,6 +1657,7 @@ async fn send(state: &AppState, id: &str, active: &Active, prep: &Prepared) -> R
         } else {
             None
         },
+        skills: Some(skills::pack(state, &rec.session).await),
     };
     let body = serde_json::to_value(&manifest).unwrap_or(Value::Null);
     let to = rec.to.id.clone();

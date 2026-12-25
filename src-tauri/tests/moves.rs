@@ -1477,6 +1477,78 @@ async fn the_files_git_ignores_a_project_lists_land_in_the_checkout_and_undo_put
     assert_eq!(git(&w.repos.t, &["status", "--porcelain"]), "");
 }
 
+/// The session gets a skill of its own on `m`.
+fn give_skill(m: &Machine, name: &str, text: &str) {
+    let at = format!("skills/sessions/{SID}/session/skills/{name}");
+    let dir = m.data().join(at);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), text).unwrap();
+}
+
+/// The skills only this session has on `m`, by name.
+fn own_skills(m: &Machine, session: &str) -> Vec<String> {
+    mother_claude_lib::claude::skills::live::names(&m.st, session)
+}
+
+/// Skills only the session has (docs/SKILLS.md) go along to a computer that
+/// gave this one its dangerous grant, and stay — said beforehand — with one
+/// that did not. An undo puts back what the other computer had for it; a copy
+/// has them under its new id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sessions_own_skills_travel_with_it_where_they_may() {
+    let w = world().await;
+    let text = "---\nname: notes\ndescription: Take notes\n---\nDo it.\n";
+    give_skill(&w.s, "notes", text);
+    assert_eq!(own_skills(&w.s, SID), ["notes"]);
+    // The target has one for it from an earlier stay.
+    give_skill(&w.t, "old", "old");
+
+    let body = to_t(&w, json!({}));
+    let stays = |v: &Value| codes(&v["warnings"]).contains(&"skills_stay".to_string());
+    let pre = preflight(&w.s, body.clone()).await;
+    assert_eq!(pre["ok"], true, "{pre:#}");
+    assert!(stays(&pre), "{pre:#}");
+    let rec = move_session(&w.s, body.clone()).await;
+    assert_eq!(rec["state"], "resumed", "{rec:#}");
+    assert_eq!(own_skills(&w.t, SID), ["old"], "as it was there");
+    let undo = |rec: Value| {
+        let path = format!("/moves/{}/undo", rec["id"].as_str().unwrap());
+        let s = &w.s;
+        async move {
+            let (st, v) = s.call("POST", &path, Some(json!({}))).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+    undo(rec).await;
+
+    t_trusts_s_with_danger(&w).await;
+    let pre = preflight(&w.s, body.clone()).await;
+    assert!(!stays(&pre), "{pre:#}");
+    let rec = move_session(&w.s, body).await;
+    assert_eq!(rec["state"], "resumed", "{rec:#}");
+    assert_eq!(own_skills(&w.t, SID), ["notes"]);
+    let there = w.t.data().join(format!(
+        "skills/sessions/{SID}/session/skills/notes/SKILL.md"
+    ));
+    assert!(std::fs::read_to_string(there)
+        .unwrap()
+        .contains("Take notes"));
+    assert_eq!(
+        own_skills(&w.s, SID),
+        ["notes"],
+        "kept here for its way back"
+    );
+    undo(rec).await;
+    assert_eq!(own_skills(&w.t, SID), ["old"]);
+
+    let rec = move_session(&w.s, to_t(&w, json!({ "asCopy": true }))).await;
+    assert_eq!(rec["state"], "resumed", "{rec:#}");
+    let copy = rec["targetSession"].as_str().unwrap();
+    assert_ne!(copy, SID);
+    assert_eq!(own_skills(&w.t, copy), ["notes"]);
+    assert_eq!(own_skills(&w.t, SID), ["old"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_files_git_ignores_land_in_a_worktree_too() {
     let w = world().await;

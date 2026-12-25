@@ -1092,6 +1092,19 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
         // switched, reloaded; a plugin folder of that computer loaded (the
         // route asks the dangerous right, intersected there).
         (["sessions", _, "plugins"], true, _) => Grant::View,
+        // Skills there (docs/SKILLS.md): shown; read in, added, changed,
+        // moved, removed and loaded with the dangerous right (the routes ask
+        // it, intersected there).
+        (["skills"] | ["skills", "skill" | "file" | "files"], true, _) => Grant::View,
+        (["skills", "read", _, _] | ["skills", "read", _, _, "file"], true, _) => Grant::View,
+        (["sessions", _, "skills"], true, _) => Grant::View,
+        (["skills"] | ["skills", "read" | "move" | "remove" | "undo"], _, _)
+            if *method == Method::POST =>
+        {
+            Grant::Control
+        }
+        (["skills", "skill"], _, _) if *method == Method::PUT => Grant::Control,
+        (["sessions", _, "skills", "load"], _, _) if *method == Method::POST => Grant::Control,
         // The browser tabs it acts in there (docs/BROWSER.md).
         (["sessions", _, "browser"], true, _) => Grant::View,
         // Pausing it by hand, resuming it (`claude::usage_guard`): what runs

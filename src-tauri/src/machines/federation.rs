@@ -614,7 +614,7 @@ fn handle(state: &AppState, machine: &str, tx: &mpsc::UnboundedSender<String>, f
             }
         }
         // A move it runs (to or from anywhere), as its own dashboards see it.
-        "resync" | "move" => publish(None),
+        "resync" | "move" | "skills" => publish(None),
         "transcript" | "transcriptReset" | "stream" | "agents" => {
             if let Some(session) = session_scoped() {
                 publish(Some(session));

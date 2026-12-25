@@ -65,6 +65,13 @@ pub struct Ask {
     /// The epoch of the session's lease on the source (0: none): a target
     /// that knows a newer home says so.
     pub epoch: u64,
+    /// How many skills the session has of its own ([`OwnSkills`]).
+    #[serde(skip_serializing_if = "no_skills")]
+    pub skills: usize,
+}
+
+fn no_skills(n: &usize) -> bool {
+    *n == 0
 }
 
 /// The account the target found.
@@ -214,6 +221,28 @@ pub struct Manifest {
     /// copy against before it lands — `session.tar.gz` does not travel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_copy: Option<FromCopy>,
+    /// The session's own skills (`super::skills`); `None` from a build made
+    /// before they travelled, which says nothing about them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<OwnSkills>,
+}
+
+/// The skills only the session has, as they travel with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OwnSkills {
+    pub skills: Vec<OwnSkill>,
+    /// The names of the ones too big to travel.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+}
+
+/// One of them, whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OwnSkill {
+    pub name: String,
+    pub files: Vec<crate::claude::skills::source::Sent>,
 }
 
 /// The session's files, as a move that lands from the target's copy lists

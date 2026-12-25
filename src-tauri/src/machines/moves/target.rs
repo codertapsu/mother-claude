@@ -17,6 +17,7 @@ use super::folder::{self, BadChoice};
 use super::ignored;
 use super::note::{self, Note};
 use super::resume::{self, Spec};
+use super::skills;
 use super::wire::{self, AccountAsk, AccountThere, CodeThere, FolderThere, SessionThere};
 use super::{
     file_path, injected, load, move_folder, peer_ref, save, this_machine, update, worktrees_root,
@@ -386,6 +387,10 @@ async fn resolve(
             ),
         ));
     }
+    // Skills only this session has: a skill may bring commands.
+    if ask.skills > 0 && !ctx.may_dangerous() {
+        a.warnings.push(skills::stay(&m::peer_name(state, from)));
+    }
     // The folder.
     let found = folder::folder_there(
         state,
@@ -666,6 +671,7 @@ fn ask_of(mf: &wire::Manifest) -> wire::Ask {
         claude: None,
         // The lease the move raises is one above the source's.
         epoch: mf.epoch.saturating_sub(1),
+        skills: mf.skills.as_ref().map_or(0, |s| s.skills.len()),
     }
 }
 
@@ -1245,6 +1251,12 @@ async fn land_checked(
         code_back(&git, &folder, &code_dir, applied.is_some()).await;
         return Err(e);
     }
+    // The skills only it had there: a copy has them under its new id.
+    let mut own_skills = Vec::new();
+    if let (Some(own), Some(rec)) = (&mf.skills, load(state, id)) {
+        let from = &rec.from.name;
+        own_skills = skills::land(state, &target_session, own, rec.dangerous, dir, from).await;
+    }
     crate::claude::transfer::ops::rediscover(state).await;
     let transcript = {
         let (h, s) = (home.clone(), mf.session.clone());
@@ -1274,6 +1286,7 @@ async fn land_checked(
         .warnings
         .iter()
         .map(|w| Check::new("landing", w.clone()))
+        .chain(own_skills)
         .collect();
     if !replaced.is_empty() {
         warnings.push(Check::new(
@@ -1673,6 +1686,7 @@ async fn undo_core(state: &AppState, id: &str) -> ApiResult<(MoveRecord, lease::
         }
     }
     state.machines.leases.take_note(&session);
+    skills::undo(state, &session, &move_dir).await;
     // The lease back to where it came from.
     let epoch = lease.map(|l| l.epoch).unwrap_or(rec.epoch) + 1;
     let back = Lease {
@@ -1883,6 +1897,9 @@ async fn drop_core(state: &AppState, id: &str, code: &str, message: &str) -> Api
             .clone()
             .unwrap_or_else(|| rec.session.clone());
         state.machines.leases.take_note(&target);
+        if let Some(dir) = &dir {
+            skills::undo(state, &target, dir).await;
+        }
     }
     if let Some(dir) = &dir {
         // The received files go; the code's record stays only while it

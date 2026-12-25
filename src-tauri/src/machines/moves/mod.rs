@@ -54,6 +54,7 @@ pub mod folder;
 pub mod ignored;
 pub mod note;
 mod resume;
+mod skills;
 mod source;
 mod target;
 pub mod wire;

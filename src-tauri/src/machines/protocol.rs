@@ -50,6 +50,7 @@ pub const CAPABILITIES: &[&str] = &[
     SYNC,
     INTRODUCTIONS,
     REVOKE_EVERYWHERE,
+    SKILLS,
 ];
 
 /// The capability a machine needs to take (and send) sessions.
@@ -76,6 +77,10 @@ pub const INTRODUCTIONS: &str = "introductions";
 /// Taking another computer's *Revoke everywhere* (`revocation`):
 /// `/peer/revoke`.
 pub const REVOKE_EVERYWHERE: &str = "revokeEverywhere";
+
+/// Skills shown and changed from another computer (`/api/skills*`), and a
+/// moved session's own ones taken along (docs/SKILLS.md).
+pub const SKILLS: &str = "skills";
 
 /// Versions a machine reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

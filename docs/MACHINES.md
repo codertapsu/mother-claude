@@ -375,7 +375,10 @@ written anywhere until you press **Continue on DESKTOP-PC**:
 - **Computer** — the paired computers that are online and let this one
   move sessions to them (an offline one says since when).
 - **What goes** — the conversation's size (with its subagents) and the
-  code: its branch, how many files changed and how many are new.
+  code: its branch, how many files changed and how many are new. The skills
+  only this session has go along too ([SKILLS.md](SKILLS.md)) when the other
+  computer gave this one its *Dangerous* permission; else a check says that
+  they stay.
 - **Not in git** — the files git ignores that the project lists to carry
   (*Computers › Options › Each project*), such as `.env.local`: plain files
   inside the project that git ignores there, up to 1 MB each and 50 in all,
