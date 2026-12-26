@@ -227,12 +227,7 @@ pub async fn add_marketplace(
     on_this_computer(&ctx)?;
     to_its_end(async move {
         let v = plugins::add_marketplace(&state, &body.source, body.account.as_deref()).await?;
-        // A folder's path stays out of the audit; a repository's name is kept.
-        let source = if std::path::Path::new(body.source.trim()).is_absolute() {
-            "a folder".to_string()
-        } else {
-            body.source.trim().chars().take(300).collect()
-        };
+        let source = plugins::source_to_tell(&body.source);
         let detail = json!({ "source": source, "account": body.account });
         audit(&state, &ctx, "plugins.marketplace.add", detail);
         Ok(v)

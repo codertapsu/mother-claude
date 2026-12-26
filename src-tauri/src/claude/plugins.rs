@@ -240,6 +240,25 @@ pub fn check_source(raw: &str) -> ApiResult<String> {
     ))
 }
 
+/// A marketplace's source for the audit: neither a folder's path nor what
+/// signs in to an address (`https://user:token@…`).
+pub fn source_to_tell(source: &str) -> String {
+    let source = source.trim();
+    if Path::new(source).is_absolute() {
+        return "a folder".into();
+    }
+    let plain = match source.split_once("://") {
+        Some((kind, rest)) => {
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = host.rsplit('@').next().unwrap_or(host);
+            let path = path.split(['?', '#']).next().unwrap_or(path);
+            format!("{kind}://{host}/{path}")
+        }
+        None => source.to_string(),
+    };
+    plain.chars().take(300).collect()
+}
+
 /// The project folder a project or local scope writes into: an existing
 /// folder on this computer, never inside a Claude configuration directory.
 pub fn check_project(state: &AppState, raw: &str) -> ApiResult<PathBuf> {

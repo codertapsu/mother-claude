@@ -259,3 +259,25 @@ fn the_cli_result_and_its_message_come_from_the_last_json_line() {
     };
     assert_eq!(quiet.message(), "boom");
 }
+
+#[test]
+fn a_marketplaces_password_is_never_told() {
+    for (source, told) in [
+        (
+            "https://me:t0ken@git.example.com/p.git",
+            "https://git.example.com/p.git",
+        ),
+        (
+            "https://git.example.com/p.git?token=t0ken#main",
+            "https://git.example.com/p.git",
+        ),
+        ("ssh://git@host/o/r.git", "ssh://host/o/r.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("owner/repo#v1", "owner/repo#v1"),
+        ("https://git.example.com", "https://git.example.com/"),
+    ] {
+        assert_eq!(source_to_tell(source), told);
+    }
+    let folder = tempfile::tempdir().unwrap();
+    assert_eq!(source_to_tell(&folder.path().to_string_lossy()), "a folder");
+}

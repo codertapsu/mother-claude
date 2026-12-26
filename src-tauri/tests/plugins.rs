@@ -42,22 +42,47 @@ fn setup() -> PathBuf {
     .clone()
 }
 
+/// The fake's plugin state is one file for the whole binary: one test at a
+/// time, each beginning with none.
+async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let one = ONE.lock().await;
+    let _ = std::fs::remove_file(setup());
+    let _ = std::fs::remove_dir_all(config());
+    one
+}
+
+/// The configuration the fake (and so the app's Default account) has.
+fn config() -> PathBuf {
+    setup().with_file_name("config")
+}
+
 struct App {
     st: AppState,
     base: String,
+    /// The app's data folder.
+    data: PathBuf,
     _home: tempfile::TempDir,
 }
 
 async fn app() -> App {
     setup();
+    app_with(config()).await
+}
+
+/// The app with its Default account's configuration in `config`.
+async fn app_with(config: PathBuf) -> App {
     let home = kept::tempdir().unwrap();
+    let data = home.path().join("app data");
+    let mut auth = Auth::ephemeral();
+    auth.config_dir = Some(data.clone());
     let st = Inner::new(
-        ClaudeHome::with_base(home.path()),
+        ClaudeHome::with_base(config),
         ServerConfig {
             host: "127.0.0.1".into(),
             port: 0,
         },
-        Auth::ephemeral(),
+        auth,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -73,6 +98,7 @@ async fn app() -> App {
     App {
         st,
         base: format!("http://{addr}"),
+        data,
         _home: home,
     }
 }
@@ -126,9 +152,9 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
-// One test: the fake's plugin state is one file for the whole binary.
 #[tokio::test]
 async fn plugins_are_managed_through_claude_code_from_the_desktop_only() {
+    let _one = alone().await;
     let a = app().await;
 
     // Nothing installed yet; the official marketplace is known.
@@ -354,6 +380,11 @@ async fn plugins_are_managed_through_claude_code_from_the_desktop_only() {
         .call("DELETE", "/plugins/marketplaces/team-plugins", None)
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let private = json!({ "source": "https://me:t0ken@git.example.com/team/private.git" });
+    ok(&a, "POST", "/plugins/marketplaces", Some(private)).await;
+    let told = audit(&a);
+    assert!(told.contains("https://git.example.com/team/private.git"));
+    assert!(!told.contains("t0ken"), "{told}");
     let (s, _) = a
         .call("DELETE", "/plugins/marketplaces/mother-claude-local", None)
         .await;
@@ -391,4 +422,20 @@ async fn plugins_are_managed_through_claude_code_from_the_desktop_only() {
         v,
         json!({ "reloaded": 0, "held": 0, "busy": 0, "failed": 0 })
     );
+}
+
+/// A call that has to work: its answer.
+async fn ok(a: &App, method: &str, path: &str, body: Option<Value>) -> Value {
+    let (s, v) = a.call(method, path, body).await;
+    assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
+    v
+}
+
+/// Everything the audit has.
+fn audit(a: &App) -> String {
+    let files = std::fs::read_dir(&a.data).unwrap().flatten();
+    files
+        .filter(|e| e.file_name().to_string_lossy().contains("audit"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect()
 }
