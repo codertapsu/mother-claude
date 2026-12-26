@@ -2527,6 +2527,27 @@ async fn an_owned_sessions_mcp_servers_reconnect_and_its_plugins_reload() {
     );
     assert!(sent.last().unwrap().get("hold_on_cache_impact").is_none());
 
+    // After a change on the Plugins page: every session at once. One whose
+    // conversation would be read again is left as it is, until the person
+    // says so; one account's sessions are only its own.
+    let everywhere = |body: Value| {
+        let to = c.post(format!("{base}/api/plugins/reload"));
+        let sent = to.bearer_auth(&token).json(&body).send();
+        async move { sent.await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let counts = |reloaded: u32, held: u32, busy: u32| json!({ "reloaded": reloaded, "held": held, "busy": busy, "failed": 0 });
+    owned::send(&f.st, &id, "new server", &[]).await.unwrap();
+    wait_turn_done(&f.st, &id).await;
+    assert_eq!(everywhere(json!({})).await, counts(0, 1, 0));
+    let other = json!({ "account": "acc_0000", "force": true });
+    assert_eq!(everywhere(other).await, counts(0, 0, 0));
+    assert_eq!(
+        everywhere(json!({ "account": "default" })).await,
+        counts(0, 1, 0)
+    );
+    assert_eq!(everywhere(json!({ "force": true })).await, counts(1, 0, 0));
+    assert_eq!(everywhere(json!({})).await, counts(1, 0, 0));
+
     // While it works, a reload is refused, in Claude Code's words.
     owned::send(&f.st, &id, "slow", &[]).await.unwrap();
     wait_for("the slow turn", || {
@@ -2534,6 +2555,7 @@ async fn an_owned_sessions_mcp_servers_reconnect_and_its_plugins_reload() {
     })
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(everywhere(json!({ "force": true })).await, counts(0, 0, 1));
     let r = post(&format!("/{id}/plugins/reload"), json!({}))
         .await
         .unwrap();

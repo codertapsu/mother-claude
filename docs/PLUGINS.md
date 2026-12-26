@@ -51,7 +51,7 @@ project's path or a folder's.
 | `POST /api/plugins/uninstall` · `/enabled {enabled}` · `/update` | `uninstall`, `enable`/`disable`, `update` the same way |
 | `POST /api/plugins/marketplaces {source}` | `claude plugin marketplace add <source> --scope user --json` |
 | `DELETE /api/plugins/marketplaces/{name}` | `claude plugin marketplace remove <name> --json` |
-| `POST /api/plugins/reload {account?}` | every owned session between turns reloads (below) → `{reloaded, held, busy, failed}` |
+| `POST /api/plugins/reload {account?, force?}` | every owned session between turns reloads (below) → `{reloaded, held, busy, failed}`; `account`: only the ones with its plugins (the Default's are its token accounts' too); `force`: also the `held` ones, whose next message then re-reads their conversation |
 
 A plugin id is `name` or `name@marketplace` (`[A-Za-z0-9._-]`, never
 starting with `-` or `.`); a marketplace source is a GitHub `owner/repo`
@@ -100,6 +100,12 @@ session's MCP servers or LSP tools — so its next message re-reads the whole
 conversation, uncached — is held and answered `held: true` with
 `cache_impact {mcp_servers_added, mcp_servers_removed, lsp_tool_change}`.
 The Info tab says what would change and offers *Reload anyway* (`force`).
+Verified on 2.1.358: a running session notices changed settings within half a
+second, and asked sooner it reads the old ones, so *Reload in running
+sessions* waits until two seconds after the last change
+(`Catalogs::settled`). A connector that was removed stays in a session until
+that starts again.
+
 `add_plugins` loads a plugin folder into that process until it ends (like
 `--plugin-dir` at launch); the folder must hold `.claude-plugin/plugin.json`
 or a plugin's folders (`skills`, `commands`, `agents`, `hooks`) or

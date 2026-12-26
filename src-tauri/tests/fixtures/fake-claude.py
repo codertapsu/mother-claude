@@ -416,7 +416,7 @@ if MODEL == "fake-exit":
     # refuses): what is written to it next finds its input closed.
     print("No conversation found with session ID: " + SESSION, file=sys.stderr, flush=True)
     sys.exit(1)
-STATE = {"mode": MODE, "started": False, "interrupted": False, "busy": None,
+STATE = {"mode": MODE, "started": False, "interrupted": False, "busy": None, "newServer": False,
          # What `get_settings` reports (CLI 2.1.284 shapes).
          "model": MODEL, "effort": arg("--effort"), "ultracode": False,
          "thinking": os.environ.get("MAX_THINKING_TOKENS")}
@@ -674,16 +674,17 @@ def handle_host_request(obj):
                 "reload_plugins_busy")
         else:
             added = [a.get("path") for a in req.get("add_plugins") or [] if isinstance(a, dict)]
-            # A folder named "adds-server" brings an MCP server: the next
-            # message would re-read the conversation, so a careful reload
-            # holds it.
-            impact = any(os.path.basename(p or "") == "adds-server" for p in added)
+            # A folder named "adds-server" brings an MCP server, and so do its
+            # settings since the message "new server": the next message would
+            # re-read the conversation, so a careful reload holds it.
+            impact = STATE["newServer"] or any(os.path.basename(p or "") == "adds-server" for p in added)
             if impact and req.get("hold_on_cache_impact"):
                 ok(rid, {"commands": [], "agents": [], "plugins": PLUGINS, "mcpServers": mcp_servers(),
                          "error_count": 0, "held": True,
                          "cache_impact": {"mcp_servers_added": ["extra"], "mcp_servers_removed": [],
                                           "lsp_tool_change": False}})
             else:
+                STATE["newServer"] = False
                 for path in added:
                     load_inline(path)
                     if impact:
@@ -834,7 +835,8 @@ def run_turn(msg):
                 mcp_servers=[{"name": k, "status": v} for k, v in MCP.items()])
     STATE["interrupted"] = False
 
-    if text == "hello" or (not text and images):
+    if text in ("hello", "new server") or (not text and images):
+        STATE["newServer"] = text == "new server"
         stream_text(f"Hello there ({len(images)} images)", answered)
         result("hello", answered)
     elif text in ("slow", "long"):

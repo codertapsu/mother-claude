@@ -571,6 +571,8 @@ type Catalog = (i64, std::sync::Arc<Vec<Available>>);
 #[derive(Default)]
 pub struct Catalogs {
     by_account: Mutex<HashMap<String, Catalog>>,
+    /// When something was last changed here.
+    changed: Mutex<Option<std::time::Instant>>,
 }
 
 impl Catalogs {
@@ -590,8 +592,17 @@ impl Catalogs {
         list
     }
 
+    /// Wait until the last change is `long` ago.
+    pub async fn settled(&self, long: Duration) {
+        let changed = *self.changed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(left) = changed.and_then(|at| long.checked_sub(at.elapsed())) {
+            tokio::time::sleep(left).await;
+        }
+    }
+
     /// A change of plugins or marketplaces: read the catalog again.
     pub fn forget(&self) {
+        *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         self.by_account
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -152,7 +152,8 @@ export class MockPlugins {
       return err(403, 'desktop_only', 'Plugins are changed in Mother Claude on the computer.');
     }
     if (path === '/plugins/reload' && method === 'POST') {
-      return json({ reloaded: 2, held: 0, busy: 1, failed: 0 });
+      // One of them would read its whole conversation again: only when told.
+      return json({ reloaded: 2, held: b['force'] === true ? 0 : 1, busy: 1, failed: 0 });
     }
     if (path === '/plugins/marketplaces' && method === 'POST') {
       const source = String(b['source'] ?? '').trim();

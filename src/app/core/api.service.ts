@@ -1011,9 +1011,12 @@ export class ApiService {
 
   /** Every session Mother Claude runs, between turns, reads its plugins
    * again. */
-  async reloadPluginsEverywhere(account?: string): Promise<ReloadAllResult> {
+  async reloadPluginsEverywhere(account?: string, force = false): Promise<ReloadAllResult> {
     return normalizeReloadAll(
-      await this.post<unknown>('/plugins/reload', account ? { account } : {}),
+      await this.post<unknown>('/plugins/reload', {
+        ...(account ? { account } : {}),
+        ...(force ? { force } : {}),
+      }),
     );
   }
 

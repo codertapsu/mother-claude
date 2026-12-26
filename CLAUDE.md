@@ -1250,9 +1250,11 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
 - **A session reloads through its own channel.** Owned sessions:
   `mcp_status`, `mcp_reconnect`, `mcp_toggle`, `reload_plugins`
   (`refuse_if_busy`, `hold_on_cache_impact` unless the person forces it;
-  `add_plugins` for one folder, the dangerous right) — their plugins come
-  from `system/init`. A tmux session gets `/reload-plugins` typed; any other
-  is told to type it. Tests use the fake CLI only (`FAKE_PLUGINS_STATE`).
+  `add_plugins` for one folder, the dangerous right; two seconds after the last
+  change, since sooner it reads the old settings, `Catalogs::settled`) — their
+  plugins come from `system/init`. A tmux session gets `/reload-plugins` typed;
+  any other is told to type it. Tests use the fake CLI only
+  (`FAKE_PLUGINS_STATE`).
 
 ## Mother Claude's MCP server (docs/MCP.md)
 

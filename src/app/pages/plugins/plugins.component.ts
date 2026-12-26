@@ -117,17 +117,30 @@ export function reloadAllText(r: ReloadAllResult): string {
 
       @if (changed()) {
         <div class="notice small changed" role="status">
-          <span>{{
-            'Running sessions load this change when they read their plugins again.' | t
-          }}</span>
+          @if (held(); as n) {
+            <span>{{
+              'Running sessions left as they are: {n}. To load the change, Claude re-reads the whole conversation there with the next message, which costs more.'
+                | t: { n }
+            }}</span>
+          } @else {
+            <span>{{
+              'Running sessions load this change when they read their plugins again.' | t
+            }}</span>
+          }
           @if (canChange()) {
             <button
               class="btn small"
               type="button"
               [disabled]="busy() === 'reload'"
-              (click)="reloadAll()"
+              (click)="reloadAll(!!held())"
             >
-              {{ busy() === 'reload' ? ('Reloading…' | t) : ('Reload in running sessions' | t) }}
+              {{
+                busy() === 'reload'
+                  ? ('Reloading…' | t)
+                  : held()
+                    ? ('Reload them anyway' | t)
+                    : ('Reload in running sessions' | t)
+              }}
             </button>
           }
         </div>
@@ -544,8 +557,12 @@ export class PluginsComponent {
   protected readonly busy = signal<string | null>(null);
   protected readonly confirming = signal<string | null>(null);
   protected readonly installing = signal<AvailablePlugin | null>(null);
-  /** Something changed: running sessions may read their plugins again. */
-  protected readonly changed = signal(false);
+  /** The accounts something changed for, so that their running sessions may
+   * read their plugins again: how many of them a reload left as they are, for
+   * what it would cost. */
+  private readonly changes = signal<Record<string, number>>({});
+  protected readonly changed = computed(() => this.account() in this.changes());
+  protected readonly held = computed(() => this.changes()[this.account()] ?? 0);
 
   /** Changes run on this computer, from its own window. */
   protected readonly canChange = this.auth.isDesktop;
@@ -660,11 +677,12 @@ export class PluginsComponent {
     what: string,
   ): Promise<boolean> {
     if (this.busy()) return false;
+    const account = this.account();
     this.busy.set(key);
     try {
       await run();
       this.confirming.set(null);
-      this.changed.set(true);
+      this.changes.update((c) => ({ ...c, [account]: 0 }));
       this.notices.success(ok);
       await this.load();
       return true;
@@ -730,20 +748,25 @@ export class PluginsComponent {
 
   protected installed(e: { plugin: AvailablePlugin; scope: PluginScope }): void {
     this.installing.set(null);
-    this.changed.set(true);
+    this.changes.update((c) => ({ ...c, [this.account()]: 0 }));
     this.notices.success(
       tr('{name} is installed ({where}).', { name: e.plugin.name, where: scopeText(e.scope) }),
     );
     void this.load();
   }
 
-  protected async reloadAll(): Promise<void> {
+  /** `force`: also the ones that then re-read their whole conversation. */
+  protected async reloadAll(force: boolean): Promise<void> {
     if (this.busy()) return;
+    const account = this.account();
     this.busy.set('reload');
     try {
-      const r = await this.api.reloadPluginsEverywhere(this.accountParam() || undefined);
+      const only = this.homes().length > 1 ? account : undefined;
+      const r = await this.api.reloadPluginsEverywhere(only, force);
       this.notices.success(reloadAllText(r));
-      this.changed.set(false);
+      const others = Object.entries(this.changes()).filter(([a]) => a !== account);
+      const left: [string, number][] = r.held ? [[account, r.held]] : [];
+      this.changes.set(Object.fromEntries([...others, ...left]));
     } catch (e) {
       this.notices.error(e, undefined, tr('Reload in running sessions'));
     } finally {

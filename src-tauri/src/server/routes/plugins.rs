@@ -256,15 +256,24 @@ pub async fn remove_marketplace(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ReloadAllBody {
-    /// Only the sessions of this account (none: every account's).
+    /// Only the sessions with this account's plugins: its own, for the Default
+    /// its token accounts' too (none: every session).
     pub account: Option<String>,
+    /// Also the ones whose next message then re-reads their conversation.
+    pub force: bool,
 }
 
-/// `POST /api/plugins/reload {account?}` (desktop) → `{reloaded, held,
-/// busy, failed}`: every session Mother Claude runs that is between turns
-/// reads its plugins again, as after a change here. One whose next message
-/// would then re-read its whole conversation is left as it is (`held`), as
-/// is one that works (`busy`): their Info tab reloads them.
+/// How long after a change of the settings a running session has noticed it:
+/// asked sooner to read them again, it reads the old ones (measured on CLI
+/// 2.1.358: half a second is enough).
+const NOTICED: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `POST /api/plugins/reload {account?, force?}` (desktop) → `{reloaded,
+/// held, busy, failed}`: every session Mother Claude runs that is between
+/// turns reads its plugins and connectors again, as after a change here. One
+/// whose next message would then re-read its whole conversation is left as it
+/// is (`held`) unless the person says so (`force`), as is one that works
+/// (`busy`): its Info tab reloads it.
 pub async fn reload_everywhere(
     DesktopOnly(_ctx): DesktopOnly,
     State(state): State<AppState>,
@@ -275,16 +284,25 @@ pub async fn reload_everywhere(
         .as_deref()
         .map(str::trim)
         .filter(|a| !a.is_empty());
+    let folder = |account: &str| {
+        let home = state.accounts.home(account);
+        home.map(|h| h.base().to_path_buf())
+    };
+    let want = want.map(folder);
+    state.plugin_catalogs.settled(NOTICED).await;
     let (mut reloaded, mut held, mut busy, mut failed) = (0u32, 0u32, 0u32, 0u32);
     for (id, account) in state.control.accounts() {
-        if want.is_some_and(|a| a != account) {
+        if want
+            .as_ref()
+            .is_some_and(|w| w.is_none() || *w != folder(&account))
+        {
             continue;
         }
         if state.control.is_idle(&id) != Some(true) {
             busy += 1;
             continue;
         }
-        match crate::claude::owned::reload_plugins(&state, &id, false, None).await {
+        match crate::claude::owned::reload_plugins(&state, &id, body.force, None).await {
             Ok(v) if v["held"] == true => held += 1,
             Ok(_) => reloaded += 1,
             Err(e) if e.message.contains("busy") => busy += 1,

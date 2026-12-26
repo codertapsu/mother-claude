@@ -304,6 +304,32 @@ describe('PluginsComponent', () => {
     });
   });
 
+  it('reloads the sessions it left alone only when that is said once more', async () => {
+    asDesktop();
+    backend.routes.set('/plugins/enabled', () => ({ status: 200, body: { ok: true } }));
+    backend.routes.set('/plugins/reload', (_m, body) => ({
+      status: 200,
+      body: (body as { force?: boolean }).force
+        ? { reloaded: 3, held: 0, busy: 0, failed: 0 }
+        : { reloaded: 1, held: 2, busy: 0, failed: 0 },
+    }));
+    const { fixture, el } = await render();
+    const changed = () => el.querySelector('.changed');
+    button(
+      el.querySelector('[data-id="figma@claude-plugins-official"].plugin'),
+      'Turn off',
+    )!.click();
+    await settle(fixture);
+    button(changed(), 'Reload in running sessions')!.click();
+    await settle(fixture);
+    expect(backend.bodyOf('POST /plugins/reload')).toEqual({});
+    expect(words(changed())).toContain('Running sessions left as they are: 2.');
+    button(changed(), 'Reload them anyway')!.click();
+    await settle(fixture);
+    expect(backend.bodyOf('POST /plugins/reload')).toEqual({ force: true });
+    expect(changed()).toBeNull();
+  });
+
   it('says what a reload of every session did', () => {
     expect(reloadAllText({ reloaded: 0, held: 0, busy: 0, failed: 0 })).toContain(
       'No session Mother Claude runs needed it',
