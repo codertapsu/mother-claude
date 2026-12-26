@@ -2897,7 +2897,10 @@ export class ApiService {
   ): Promise<T> {
     const { auth, ...rest } = init;
     const res = await this.send(path, rest, { auth: auth !== false });
-    return (await readJson(res)) as T;
+    const body = await readJson(res);
+    const late = lateError(body);
+    if (late) throw this.failure(late);
+    return body as T;
   }
 
   /** Perform a request and turn every failure mode into an ApiError. */
@@ -3205,6 +3208,17 @@ function query(params: Record<string, string | number | boolean | undefined | nu
   }
   const s = q.toString();
   return s ? `?${s}` : '';
+}
+
+/** The error in an answer that took its time: it had begun as a success by
+ * then (`server/late.rs`). */
+function lateError(body: unknown): ApiError | null {
+  const late = (body as { lateError?: { status?: unknown; error?: unknown } } | null)?.lateError;
+  if (!late || typeof late !== 'object') return null;
+  const env = parseEnvelope(JSON.stringify({ error: late.error }));
+  const status = typeof late.status === 'number' ? late.status : 500;
+  const { message, code, retryAfter, field, extra } = env;
+  return new ApiError(message || `${status}`, status, 'http', code, retryAfter, field, extra);
 }
 
 async function readJson(res: Response): Promise<unknown> {

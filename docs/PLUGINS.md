@@ -74,6 +74,14 @@ A plugin's MCP servers are shown as name, kind and host (an http server) or
 program name (a stdio server) — never headers, environment values, arguments
 or credentials in a URL.
 
+**What takes its time answers meanwhile** (`server::late`). A window on a Mac
+gives up a request it hears nothing of for a minute, and cloning a marketplace
+or getting 200 MB takes longer. After 15 seconds such an answer begins as a
+`200` with a space every 10 seconds, then the JSON; an error by then comes as
+`{"lateError": {"status", "error"}}`, which the page's client turns back into
+the error it is. A change goes on when its window is closed; a download that
+nobody waits for ends.
+
 ## A session's plugins and MCP servers
 
 | Route | Owned session | Elsewhere |

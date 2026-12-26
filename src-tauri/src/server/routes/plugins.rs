@@ -7,6 +7,7 @@
 //! never a project's path).
 
 use axum::extract::{Path, Query, State};
+use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,6 +18,7 @@ use crate::server::auth::{Authed, DesktopOnly};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
 use crate::server::error::{ApiError, ApiResult};
+use crate::server::late::{self, Unheard};
 use crate::state::AppState;
 
 #[derive(Debug, Default, Deserialize)]
@@ -96,12 +98,31 @@ fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail: Value) {
     });
 }
 
+/// Runs to its end also when the window that asked for it is closed meanwhile:
+/// half of a change helps nobody. It may take its time (a repository is
+/// cloned, a program starts for the first time).
+async fn to_its_end(
+    run: impl std::future::Future<Output = ApiResult<Value>> + Send + 'static,
+) -> ApiResult<Response> {
+    Ok(late::answer(Unheard::GoesOn, run).await)
+}
+
 async fn run_change(
     state: &AppState,
     ctx: &ClientContext,
     change: Change,
     body: ChangeBody,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
+    let (state, ctx) = (state.clone(), ctx.clone());
+    to_its_end(async move { changed(&state, &ctx, change, body).await }).await
+}
+
+async fn changed(
+    state: &AppState,
+    ctx: &ClientContext,
+    change: Change,
+    body: ChangeBody,
+) -> ApiResult<Value> {
     on_this_computer(ctx)?;
     let scope = body.scope.unwrap_or(Scope::User);
     let project = if scope.needs_project() {
@@ -133,7 +154,7 @@ async fn run_change(
             "acceptedCommand": body.accept_command.is_some(),
         }),
     );
-    Ok(Json(v))
+    Ok(v)
 }
 
 /// `POST /api/plugins/install {plugin, scope?, project?, account?,
@@ -144,7 +165,7 @@ pub async fn install(
     DesktopOnly(ctx): DesktopOnly,
     State(state): State<AppState>,
     Body(body): Body<ChangeBody>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     run_change(&state, &ctx, Change::Install, body).await
 }
 
@@ -154,7 +175,7 @@ pub async fn uninstall(
     DesktopOnly(ctx): DesktopOnly,
     State(state): State<AppState>,
     Body(body): Body<ChangeBody>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     run_change(&state, &ctx, Change::Uninstall, body).await
 }
 
@@ -164,7 +185,7 @@ pub async fn set_enabled(
     DesktopOnly(ctx): DesktopOnly,
     State(state): State<AppState>,
     Body(body): Body<ChangeBody>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let change = match body.enabled {
         Some(true) => Change::Enable,
         Some(false) => Change::Disable,
@@ -184,7 +205,7 @@ pub async fn update(
     DesktopOnly(ctx): DesktopOnly,
     State(state): State<AppState>,
     Body(body): Body<ChangeBody>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     run_change(&state, &ctx, Change::Update, body).await
 }
 
@@ -202,22 +223,21 @@ pub async fn add_marketplace(
     DesktopOnly(ctx): DesktopOnly,
     State(state): State<AppState>,
     Body(body): Body<MarketplaceBody>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     on_this_computer(&ctx)?;
-    let v = plugins::add_marketplace(&state, &body.source, body.account.as_deref()).await?;
-    // A folder's path stays out of the audit; a repository's name is kept.
-    let source = if std::path::Path::new(body.source.trim()).is_absolute() {
-        "a folder".to_string()
-    } else {
-        body.source.trim().chars().take(300).collect()
-    };
-    audit(
-        &state,
-        &ctx,
-        "plugins.marketplace.add",
-        json!({ "source": source, "account": body.account }),
-    );
-    Ok(Json(v))
+    to_its_end(async move {
+        let v = plugins::add_marketplace(&state, &body.source, body.account.as_deref()).await?;
+        // A folder's path stays out of the audit; a repository's name is kept.
+        let source = if std::path::Path::new(body.source.trim()).is_absolute() {
+            "a folder".to_string()
+        } else {
+            body.source.trim().chars().take(300).collect()
+        };
+        let detail = json!({ "source": source, "account": body.account });
+        audit(&state, &ctx, "plugins.marketplace.add", detail);
+        Ok(v)
+    })
+    .await
 }
 
 /// `DELETE /api/plugins/marketplaces/{name}?account=` (desktop).

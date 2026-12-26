@@ -1230,6 +1230,11 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
 
 ## Claude Code's plugins (docs/PLUGINS.md)
 
+- **What takes its time answers meanwhile** (`server::late`): WebKit gives up a
+  request it hears nothing of for a minute, so from 15 s on such a route
+  answers `200` with spaces, then the JSON or `{"lateError"}`, which
+  `ApiService` turns back into the error. A change goes on unheard, a download
+  ends.
 - **Claude Code changes its own settings.** The Plugins page (`claude/
   plugins.rs`, `/api/plugins*`) reads with `claude plugin list --json`
   (`--available` for the catalog) and changes only by running `claude plugin

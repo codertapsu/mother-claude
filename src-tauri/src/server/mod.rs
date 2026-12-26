@@ -15,6 +15,7 @@ pub mod context;
 pub mod devices;
 pub mod error;
 pub mod hooks;
+pub mod late;
 pub mod listeners;
 pub mod monitor;
 pub mod pairing;
