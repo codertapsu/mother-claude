@@ -493,6 +493,35 @@ project or to every session on this computer.
   moves it holds the dangerous right and the other computer gave this one
   **Dangerous**, and they are checked there like new ones.
 
+## Plugins, connectors and desktop extensions
+
+The **Plugins** page ([PLUGINS.md](docs/PLUGINS.md)) adds three kinds of
+things, and only the desktop does: a plugin and an extension run programs on
+this computer with your rights, and a connector is a service on the internet
+that gets what Claude sends it.
+
+- **Claude Code makes every change** (`claude plugin …`, `claude mcp …`), with
+  arguments that are checked first and never read as options. Each one is in
+  the audit log by its name, never with an address, a path, a setting or a
+  secret.
+- **Anthropic's directory** is read without your account
+  (`api.anthropic.com/api/directory`), and searched on this computer: what you
+  type is not sent.
+- **A connector's address** comes from the directory. One you type must be
+  HTTPS and fit the pattern the directory gives for that service. You sign in
+  on the service's own page; Claude Code keeps the sign-in.
+- **An extension's files** come from the Claude app on this computer, from a
+  release on GitHub of the repository the directory names (checked against the
+  SHA-256 GitHub gives) or from a file you choose. A release may be newer than
+  the version Anthropic lists, GitHub may give no checksum, and a file may call
+  itself something else than what you chose it for; the window says each. The files are unpacked into
+  a folder of their own, and nothing of them runs, before you have seen what
+  the extension starts, needs and asks for, and added it. That says what it is,
+  not that its author means well.
+- **Its secrets** (keys, passwords) go to Claude Code on its standard input and
+  stay in Claude Code's store (the Keychain on a Mac). Mother Claude's files
+  only say that there is one, and nothing shows it again.
+
 ## Teams of sessions
 
 A team ([TEAMS.md](docs/TEAMS.md)) is a lead and role sessions that Mother

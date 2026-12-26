@@ -1799,9 +1799,9 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     icon: 'puzzle',
     group: 'settings',
     summary:
-      'Cài plugin của Claude Code cho mọi phiên hoặc cho một dự án, và tải lại chúng mà không cần khởi động lại.',
+      'Thêm plugin, trình kết nối và tiện ích máy tính cho Claude Code, cho mọi phiên hoặc cho một dự án, và tải lại chúng mà không cần khởi động lại.',
     intro:
-      'Một plugin thêm kỹ năng, lệnh gạch chéo, tác tử, hook hoặc máy chủ MCP cho Claude Code. **Plugin** cho biết những gì đã được cài và ở đâu, tìm plugin mới trong các chợ plugin, và cài, tắt, cập nhật hoặc gỡ chúng, thông qua chính Claude Code.',
+      'Một **plugin** thêm kỹ năng, lệnh gạch chéo, tác tử, hook hoặc máy chủ MCP cho Claude Code. Một **trình kết nối** là một dịch vụ trên internet, như Notion hoặc Slack. Một **tiện ích máy tính** là chương trình làm cho ứng dụng Claude, như của Blender. **Plugin** tìm cả ba trong một lần tìm và thêm hoặc gỡ chúng, thông qua chính Claude Code; plugin và tiện ích còn có thể tắt và cập nhật.',
     keywords: [
       'cài plugin',
       'gỡ plugin',
@@ -1810,6 +1810,9 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'kết nối lại máy chủ MCP',
       'máy chủ MCP lỗi',
       'tiện ích mở rộng',
+      'tiện ích máy tính',
+      'trình kết nối',
+      'danh mục của Claude',
     ],
     sections: [
       {
@@ -1819,7 +1822,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Mở **Plugin** trong thanh bên.',
           'Ở **Tìm plugin**, tìm theo tên hoặc theo việc nó làm.',
           'Nhấn **Cài…** và chọn nơi bật nó: **Mọi nơi**, **Một dự án, cho mọi người** hoặc **Một dự án, chỉ bạn**, cùng với dự án.',
-          'Nhấn **Cài**.',
+          'Nhấn **Cài đặt**.',
         ],
         points: [
           '**Mọi nơi** là mọi phiên bạn khởi chạy. **Một dự án, cho mọi người** được lưu trong `.claude/settings.json` của dự án, nên ai làm việc với dự án đó cũng có nó; **Một dự án, chỉ bạn** được lưu trong `.claude/settings.local.json` của dự án.',
@@ -1829,11 +1832,47 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         links: [{ label: 'Mở Plugin', path: '/plugins' }],
       },
       {
+        heading: 'Thêm một trình kết nối',
+        where: 'desktop',
+        intro:
+          'Trình kết nối cho Claude Code dùng một dịch vụ trên internet bằng tài khoản của bạn ở đó.',
+        steps: [
+          'Ở **Tìm plugin**, tìm dịch vụ đó. **Trình kết nối** chỉ hiện loại này.',
+          'Nhấn **Thêm…**. Một số dịch vụ hỏi địa chỉ nào là của bạn, hoặc một ứng dụng khách OAuth; cửa sổ có liên kết tới nơi tìm nó.',
+          'Chọn nơi bật nó và nhấn **Thêm**.',
+          'Nhấn **Đăng nhập**. Trang của dịch vụ mở trong trình duyệt của bạn; hãy đăng nhập ở đó rồi quay lại.',
+        ],
+        points: [
+          'Những gì Claude gửi cho một trình kết nối sẽ rời khỏi máy tính này: chỉ thêm những dịch vụ bạn tin cậy.',
+          'Ở **Đã cài**, **Kiểm tra** hỏi xem trình kết nối có trả lời không, **Đăng nhập…** đăng nhập lại và **Gỡ bỏ…** bỏ nó đi, cùng thông tin đăng nhập.',
+          'Một số chỉ dành cho các ứng dụng Claude. Hãy nhấn **Mở trên claude.ai** và kết nối ở đó: Claude Code tự dùng các trình kết nối của tài khoản Claude của bạn.',
+        ],
+      },
+      {
+        heading: 'Thêm một tiện ích máy tính',
+        where: 'desktop',
+        intro:
+          'Tiện ích máy tính được làm cho ứng dụng Claude, và chỉ ứng dụng đó lấy được tệp của chúng từ Anthropic. Mother Claude giúp Claude Code cũng dùng được chúng khi có các tệp đó.',
+        steps: [
+          'Ở **Tìm plugin**, tìm nó (**Tiện ích máy tính** chỉ hiện loại này) và nhấn **Thêm…**.',
+          'Chọn nơi lấy tệp của nó: **Qua ứng dụng Claude** (cài nó ở đó; sau đó cửa sổ tự tìm thấy), **Từ nhà phát triển, trên GitHub**, hoặc **Từ một tệp** kết thúc bằng `.mcpb`.',
+          'Đọc xem nó chạy gì, cần gì và có những công cụ nào, rồi điền các cài đặt.',
+          'Chọn nơi bật nó và nhấn **Thêm**.',
+        ],
+        points: [
+          'Tiện ích là một chương trình có thể làm trên máy tính của bạn mọi việc bạn làm được. Chỉ thêm tiện ích của những nhà phát triển bạn tin cậy.',
+          'Khi nó cần một chương trình mà máy tính này chưa có, như Node.js hoặc uv, cửa sổ sẽ cho biết và có liên kết tới chương trình đó. Hãy cài nó, rồi nhấn **Kiểm tra lại**.',
+          'Một số còn cần thứ gì đó trong ứng dụng kia: ví dụ tiện ích của Blender cần add-on của nó trong Blender. Phần mô tả sẽ nói rõ.',
+          'Khóa và mật khẩu do Claude Code giữ. **Cài đặt…** ở **Đã cài** thay đổi chúng; để trống một ô thì giá trị đã lưu được giữ nguyên. Để xóa một giá trị, hãy gỡ tiện ích rồi thêm lại.',
+          '**Cập nhật…** hiện ra khi danh mục của Anthropic có phiên bản mới hơn.',
+        ],
+      },
+      {
         heading: 'Thay đổi hoặc gỡ một plugin',
         where: 'desktop',
         points: [
           '**Đã cài** liệt kê từng plugin cùng nơi nó được bật, phiên bản và các máy chủ MCP nó mang theo. **Xem một dự án** thêm các plugin riêng của dự án đó.',
-          '**Tắt** giữ plugin đã cài nhưng không dùng; **Cập nhật** lấy phiên bản mới nhất; **Gỡ…** gỡ cài đặt nó.',
+          '**Tắt** giữ plugin đã cài nhưng không dùng; **Cập nhật** lấy phiên bản mới nhất; **Gỡ bỏ…** gỡ cài đặt nó.',
           'Plugin từ claude.ai hoặc do tổ chức của bạn đặt thì được thay đổi ở nơi chúng đến.',
           'Plugin riêng của Mother Claude được bật và tắt trong **Phiên bắt đầu ở nơi khác**.',
         ],
@@ -1843,7 +1882,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         where: 'desktop',
         points: [
           'Chợ plugin là nơi plugin đến từ đó. Thêm một chợ ở **Chợ plugin** bằng một kho GitHub (`owner/repo`), một địa chỉ git (`https://…`) hoặc đường dẫn đầy đủ của một thư mục trên máy tính này.',
-          'Sau đó các plugin của nó hiện ở **Tìm plugin**. **Gỡ…** bỏ một chợ plugin.',
+          'Sau đó các plugin của nó hiện ở **Tìm plugin**. **Gỡ bỏ…** bỏ một chợ plugin.',
         ],
       },
       {
@@ -1851,7 +1890,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Claude Code nạp plugin khi một phiên bắt đầu. Sau một thay đổi, **Tải lại trong các phiên đang chạy** khiến các phiên do Mother Claude chạy đọc lại plugin; phiên đang làm việc được để yên cho tới khi xong.',
           'Phiên bắt đầu ở nơi khác nạp chúng khi bạn gõ `/reload-plugins` trong phiên đó.',
-          'Khi việc tải lại sẽ thay đổi công cụ của một phiên, tin nhắn tiếp theo của phiên đó sẽ đọc lại toàn bộ cuộc trò chuyện, tốn hơn: Mother Claude sẽ hỏi trước.',
+          'Khi việc tải lại sẽ thay đổi công cụ của một phiên, tin nhắn tiếp theo của phiên đó sẽ đọc lại toàn bộ cuộc trò chuyện, tốn hơn: Mother Claude để nguyên phiên đó cho tới khi bạn nhấn **Vẫn tải lại chúng**.',
+          'Trình kết nối bạn đã gỡ vẫn còn trong phiên đang chạy cho tới khi phiên đó khởi động lại.',
         ],
       },
       {

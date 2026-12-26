@@ -4720,9 +4720,9 @@ const TOPICS: HelpTopicSource[] = [
     icon: 'puzzle',
     group: 'settings',
     summary:
-      "Install Claude Code's plugins for every session or one project, and reload them without restarting.",
+      'Add plugins, connectors and desktop extensions to Claude Code, for every session or one project, and reload them without restarting.',
     intro:
-      'A plugin adds skills, slash commands, agents, hooks or MCP servers to Claude Code. **Plugins** shows what is installed and where, finds new ones in the marketplaces, and installs, turns off, updates or removes them, through Claude Code itself.',
+      'A **plugin** adds skills, slash commands, agents, hooks or MCP servers to Claude Code. A **connector** is a service on the internet, such as Notion or Slack. A **desktop extension** is a program made for the Claude app, such as Blender’s. **Plugins** finds all three in one search and adds or removes them, through Claude Code itself; plugins and extensions can also be turned off and updated.',
     keywords: [
       'plugins',
       'marketplace',
@@ -4730,6 +4730,14 @@ const TOPICS: HelpTopicSource[] = [
       'uninstall plugin',
       'reload plugins',
       'reload-plugins',
+      'connector',
+      'connectors',
+      'desktop extension',
+      'mcpb',
+      'dxt',
+      'claude directory',
+      'blender',
+      'notion',
       'mcp reconnect',
       'mcp failed',
       'figma',
@@ -4750,6 +4758,42 @@ const TOPICS: HelpTopicSource[] = [
           'A plugin can run commands on your computer (its hooks and MCP servers): install plugins only from marketplaces you trust.',
         ],
         links: [{ label: 'Open Plugins', path: '/plugins' }],
+      },
+      {
+        heading: 'Add a connector',
+        where: 'desktop',
+        intro:
+          'A connector lets Claude Code use a service on the internet with your account there.',
+        steps: [
+          'Under **Find a plugin**, search for the service. **Connectors** shows only those.',
+          'Press **Add…**. Some services ask which address is yours, or for an OAuth client; the window links to where you find it.',
+          'Choose where it should be on and press **Add it**.',
+          'Press **Sign in**. The service’s page opens in your browser; sign in there and come back.',
+        ],
+        points: [
+          'What Claude sends a connector leaves this computer: add only services you trust.',
+          'Under **Installed**, **Check** asks whether a connector answers, **Sign in…** signs in again and **Remove…** takes it away, its sign-in too.',
+          'A few are only for the Claude apps. **Open it on claude.ai** and connect it there: Claude Code uses the connectors of your Claude account by itself.',
+        ],
+      },
+      {
+        heading: 'Add a desktop extension',
+        where: 'desktop',
+        intro:
+          'Desktop extensions are made for the Claude app, which alone gets their files from Anthropic. Mother Claude lets Claude Code use them too, once it has the files.',
+        steps: [
+          'Under **Find a plugin**, search for it (**Desktop extensions** shows only those) and press **Add…**.',
+          'Choose where its files come from: **Through the Claude app** (install it there; the window then finds it), **From its developers, on GitHub**, or **From a file** that ends in `.mcpb`.',
+          'Read what it runs, what it needs and which tools it has, and fill in its settings.',
+          'Choose where it should be on and press **Add it**.',
+        ],
+        points: [
+          'An extension is a program that can do on your computer what you can do. Add only ones whose developers you trust.',
+          'When it needs a program this computer does not have, such as Node.js or uv, the window says so and links to it. Install it, then press **Check again**.',
+          'Some also need something in the other app: Blender’s, for example, needs its add-on in Blender. The description says so.',
+          'Keys and passwords are kept by Claude Code. **Settings…** under **Installed** changes them; an empty field keeps what is saved. To delete one, remove the extension and add it again.',
+          '**Update…** shows when Anthropic’s directory has a newer version.',
+        ],
       },
       {
         heading: 'Change or remove one',
@@ -4774,7 +4818,8 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Claude Code loads plugins when a session starts. After a change, **Reload in running sessions** makes the sessions Mother Claude runs read them again; a session that works is left until it finishes.',
           'A session started elsewhere loads them when you type `/reload-plugins` in it.',
-          'When a reload would change a session’s tools, its next message re-reads the whole conversation, which costs more: Mother Claude asks first.',
+          'When a reload would change a session’s tools, its next message re-reads the whole conversation, which costs more: Mother Claude leaves such a session as it is until you press **Reload them anyway**.',
+          'A connector you removed stays in a running session until that session starts again.',
         ],
       },
       {

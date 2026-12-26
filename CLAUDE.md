@@ -1230,6 +1230,32 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
 
 ## Claude Code's plugins (docs/PLUGINS.md)
 
+- **Three kinds, one search** (`plugins::search`): the marketplaces' plugins,
+  and from Anthropic's public directory (`plugins::directory`: no account,
+  held in memory, searched here; asked only once `lib.rs` called
+  `enable_for_real()`) the connectors (remote MCP servers) and the desktop
+  extensions (`.mcpb` programs made for the Claude app), which no marketplace
+  lists.
+- **A connector** (`plugins::connectors`) is added, removed and checked with
+  `claude mcp add|remove|get`. Its address is the directory's, or fits the
+  pattern the directory gives; an OAuth client's secret goes in the
+  environment, never as an argument. What is configured is served as name and
+  host only; a project's own is filed under its repository's top
+  (`filed_under`). Its sign-in is `claude mcp login` in a terminal nobody sees
+  (`plugins::signin`): Claude Code opens the page and keeps the sign-in.
+- **A desktop extension** (`plugins::extensions`) becomes a plugin of our own
+  marketplace, `<app data>/extensions` (`mother-claude-extensions`), which
+  Claude Code runs in place. Its files come from the Claude app here, a GitHub
+  release of the repository the directory names (held to GitHub's SHA-256) or
+  a chosen file, are unpacked into a folder of their own and shown first, and
+  start nothing before the person adds it. Secrets go to `claude plugin
+  configure --values-stdin`, run where the plugin is on (a project's folder),
+  and are kept by Claude Code alone, for each account (it cannot delete one
+  alone, only with the plugin: never offer that); the other settings are
+  one set for all. A change Claude Code refuses is undone whole
+  (`extensions::undo`); its files go with the last account that has it, and
+  while an account cannot be asked, nothing goes. After a change to how a
+  manifest is read: `real_bundles_are_understood`.
 - **What takes its time answers meanwhile** (`server::late`): WebKit gives up a
   request it hears nothing of for a minute, so from 15 s on such a route
   answers `200` with spaces, then the JSON or `{"lateError"}`, which
@@ -1241,10 +1267,11 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   install|uninstall|enable|disable|update` or `marketplace add|remove` on an
   explicit action from the desktop (`DesktopOnly` + `ctx.local`), with the
   account's environment and, for the `project`/`local` scopes, in the
-  project's folder. Never a settings file of ours, never `claude plugin
-  configure`. Every id and source is checked first (nothing that reads as an
-  option); a marketplace's command runs only with the `--accept-command`
-  SHA-256 of the command the person was shown (`409 confirm_command`).
+  project's folder. Never a settings file of ours, and `claude plugin
+  configure` only for an extension's secrets, as the person gave them. Every id
+  and source is checked first (nothing that reads as an option); a
+  marketplace's command runs only with the `--accept-command` SHA-256 of the
+  command the person was shown (`409 confirm_command`).
   Mother Claude's own plugin is `409 plugin_is_ours` there. A plugin's MCP
   servers are shown as name, kind, host or program only.
 - **A session reloads through its own channel.** Owned sessions:

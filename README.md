@@ -132,6 +132,12 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
   signed in to another Claude account cannot authorize the wrong one), one
   sign-in at a time, and a sign-in that lands in a different Claude account
   than expected says so. See [docs/ACCOUNTS.md](docs/ACCOUNTS.md).
+- **Everything in Claude's directory, for Claude Code.** **Plugins** searches the
+  marketplaces and Anthropic's directory at once: plugins, connectors (Notion,
+  Slack, …) and desktop extensions made for the Claude app (Blender, …), which
+  Claude Code does not list itself. Add one for every session or for one
+  project; Mother Claude helps with the sign-in and the settings. See
+  [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Move data anywhere, in bulk.** **Select** on the Sessions list, or *Move or
   copy data…* on an account, moves or copies any number of conversations,
   whole projects or everything an account has — between accounts, between the
