@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::Body;
-use crate::claude::plugins::{self, Change, OfferKind, Scope};
+use crate::claude::plugins::{self, connectors, signin, Change, OfferKind, Scope};
 use crate::server::auth::{Authed, DesktopOnly};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
@@ -43,8 +43,8 @@ fn project_of(state: &AppState, raw: Option<&str>) -> ApiResult<Option<std::path
         .transpose()
 }
 
-/// `GET /api/plugins?account=&project=` → `{installed, marketplaces,
-/// project}`.
+/// `GET /api/plugins?account=&project=` → `{installed, connectors,
+/// marketplaces, project}`.
 pub async fn list(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
@@ -143,12 +143,17 @@ async fn changed(
 ) -> ApiResult<Value> {
     on_this_computer(ctx)?;
     let scope = body.scope.unwrap_or(Scope::User);
-    let project = if scope.needs_project() {
-        Some(project_of(state, body.project.as_deref())?.ok_or_else(|| {
-            ApiError::unprocessable("invalid_project", "Choose the project this is for.")
-        })?)
-    } else {
-        None
+    let raw = body.project.as_deref().map(str::trim);
+    let project = match raw.filter(|p| !p.is_empty()) {
+        _ if !scope.needs_project() => None,
+        Some(p) if change == Change::Uninstall => Some(plugins::check_project_to_leave(state, p)?),
+        Some(p) => Some(plugins::check_project(state, p)?),
+        None => {
+            return Err(ApiError::unprocessable(
+                "invalid_project",
+                "Choose the project this is for.",
+            ))
+        }
     };
     let action = format!("plugins.{change:?}").to_lowercase();
     let v = plugins::change(
@@ -336,4 +341,104 @@ pub async fn reload_everywhere(
         "busy": busy,
         "failed": failed,
     })))
+}
+
+// ─────────────────────────────── connectors ───────────────────────────────
+
+fn scope_of(scope: Option<Scope>) -> &'static str {
+    scope.unwrap_or(Scope::User).as_str()
+}
+
+/// `POST /api/plugins/connectors {id, scope?, project?, account?, url?,
+/// fields?, clientId?, clientSecret?}` (desktop) → `{name, title, signsIn}`.
+pub async fn add_connector(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(body): Body<connectors::Add>,
+) -> ApiResult<Response> {
+    on_this_computer(&ctx)?;
+    let detail = json!({
+        "id": body.id,
+        "scope": scope_of(body.scope),
+        "account": body.account,
+    });
+    to_its_end(async move {
+        let v = connectors::add(&state, body).await?;
+        audit(&state, &ctx, "plugins.connector.add", detail);
+        Ok(v)
+    })
+    .await
+}
+
+/// `POST /api/plugins/connectors/remove {name, scope?, project?, account?}`
+/// (desktop).
+pub async fn remove_connector(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(which): Body<connectors::Which>,
+) -> ApiResult<Response> {
+    on_this_computer(&ctx)?;
+    to_its_end(async move {
+        let v = connectors::remove(&state, &which).await?;
+        let detail = json!({
+            "name": which.name,
+            "scope": scope_of(which.scope),
+            "account": which.account,
+        });
+        audit(&state, &ctx, "plugins.connector.remove", detail);
+        Ok(v)
+    })
+    .await
+}
+
+/// `POST /api/plugins/connectors/check {name, scope?, project?, account?}`
+/// (desktop) → `{status, issue?}`: Claude Code asks the service.
+pub async fn check_connector(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(which): Body<connectors::Which>,
+) -> ApiResult<Json<connectors::Check>> {
+    on_this_computer(&ctx)?;
+    which.check()?;
+    let scope = which.scope.unwrap_or(Scope::User);
+    let project = connectors::place(&state, scope, which.project.as_deref())?;
+    let account = which.account.as_deref();
+    let check = connectors::check(&state, &which.name, project.as_deref(), account);
+    Ok(Json(check.await?))
+}
+
+/// `POST /api/plugins/connectors/sign-in {name, scope?, project?, account?}`
+/// (desktop): Claude Code opens the service's page and waits.
+pub async fn start_sign_in(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(which): Body<connectors::Which>,
+) -> ApiResult<Json<signin::View>> {
+    on_this_computer(&ctx)?;
+    let view = signin::start(&state, &which)?;
+    let detail = json!({ "name": which.name, "account": which.account });
+    audit(&state, &ctx, "plugins.connector.signin", detail);
+    Ok(Json(view))
+}
+
+/// `GET /api/plugins/connectors/sign-in` (desktop) → `{signIn}`: the one that
+/// runs, or ran last.
+pub async fn sign_in(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    Ok(Json(json!({ "signIn": state.connector_sign_ins.view() })))
+}
+
+/// `DELETE /api/plugins/connectors/sign-in` (desktop): stop it.
+pub async fn stop_sign_in(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    let stopped = state
+        .connector_sign_ins
+        .stop(None, signin::State::Stopped, None);
+    Ok(Json(json!({ "signIn": stopped })))
 }

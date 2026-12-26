@@ -141,6 +141,8 @@ pub struct Inner {
     /// Anthropic's directory of connectors and desktop extensions; nothing is
     /// asked until the app turns it on (`claude/plugins/directory.rs`).
     pub plugin_directory: crate::claude::plugins::directory::Directory,
+    /// The sign-in to a connector that runs (`claude/plugins/signin.rs`).
+    pub connector_sign_ins: crate::claude::plugins::signin::SignIns,
     /// tmux sockets/panes. B4 (`claude/tmux.rs`).
     pub tmux: TmuxState,
     /// Web Push. B5 (`server/push.rs`).
@@ -275,6 +277,7 @@ impl Inner {
             plugin: PluginManager::new(),
             plugin_catalogs: Default::default(),
             plugin_directory: Default::default(),
+            connector_sign_ins: Default::default(),
             tmux: TmuxState::new(),
             push: PushService::new(data_dir),
             usage: UsageStore::new(data_dir),

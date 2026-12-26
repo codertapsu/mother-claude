@@ -473,6 +473,10 @@ fn directory(kind: &str) -> Value {
     ]})
 }
 
+fn sha256(bytes: &[u8]) -> String {
+    mother_claude_lib::claude::secrets::sha256_hex(bytes)
+}
+
 /// Stands in for Anthropic's directory: its address.
 async fn stand_in() -> String {
     use axum::extract::Query;
@@ -510,8 +514,20 @@ async fn no(a: &App, method: &str, path: &str, body: Option<Value>) -> String {
     v["error"]["code"].as_str().unwrap_or_default().to_string()
 }
 
+fn last_argv() -> String {
+    let argv = calls().last().unwrap()["argv"].clone();
+    let words: Vec<&str> = argv
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    words.join(" ")
+}
+
+#[cfg(unix)]
 #[tokio::test]
-async fn what_no_marketplace_has_is_found_in_the_directory() {
+async fn connectors_are_found_added_signed_in_and_removed() {
     let _one = alone().await;
     let a = app_with_a_directory().await;
 
@@ -530,14 +546,212 @@ async fn what_no_marketplace_has_is_found_in_the_directory() {
         (json!(6), json!(11))
     );
 
+    // One with an OAuth client of its own, for every session.
     let v = ok(&a, "GET", &format!("/plugins/directory/{SLACK}"), None).await;
     assert_eq!(v["connector"]["host"], "mcp.slack.com");
-    let v = ok(&a, "GET", &format!("/plugins/directory/{BLENDER}"), None).await;
-    assert_eq!(v["extension"]["version"], "1.0.1");
+    let v = ok(
+        &a,
+        "POST",
+        "/plugins/connectors",
+        Some(json!({"id": SLACK})),
+    )
+    .await;
     assert_eq!(
-        no(&a, "GET", "/plugins/directory/none", None).await,
-        "entry_not_found"
+        v,
+        json!({"name": "slack-signs-in", "title": "Slack", "signsIn": true})
     );
+    assert_eq!(
+        last_argv(),
+        "mcp add --transport http --scope user --client-id 1601.8899 --callback-port 3118 \
+         slack-signs-in https://mcp.slack.com/mcp"
+    );
+    let v = ok(&a, "GET", "/plugins", None).await;
+    assert_eq!(
+        v["connectors"],
+        json!([{"name": "slack-signs-in", "scope": "user", "host": "mcp.slack.com",
+                "entry": SLACK, "title": "Slack", "signsIn": true}])
+    );
+    let code = no(
+        &a,
+        "POST",
+        "/plugins/connectors",
+        Some(json!({"id": SLACK})),
+    )
+    .await;
+    assert_eq!(code, "connector_exists");
+
+    // One of several addresses, for one project and only this person.
+    let project = kept::tempdir().unwrap();
+    let dir = dunce::canonicalize(project.path()).unwrap();
+    let dir = dir.to_string_lossy().into_owned();
+    let datadog = |url: &str| json!({"id": "dd", "url": url, "scope": "local", "project": dir});
+    let us3 = "https://mcp.us3.datadoghq.com/mcp";
+    let elsewhere = Some(datadog("https://evil.example.com/mcp"));
+    let before = calls().len();
+    let code = no(&a, "POST", "/plugins/connectors", elsewhere).await;
+    assert_eq!((code.as_str(), calls().len()), ("invalid_address", before));
+    ok(&a, "POST", "/plugins/connectors", Some(datadog(us3))).await;
+    assert_eq!(calls().last().unwrap()["cwd"], dir.as_str());
+    let v = ok(&a, "GET", &format!("/plugins?project={}", enc(&dir)), None).await;
+    assert_eq!(v["connectors"][0]["name"], "datadog");
+    assert_eq!(v["connectors"][0]["scope"], "local");
+
+    // One's own address and OAuth client; its secret is no argument.
+    let own = json!({"id": "sf", "url": "https://org.snowflakecomputing.com/api/mcp",
+                     "clientId": "me", "clientSecret": "s3cret"});
+    let missing = Some(json!({"id": "sf", "url": own["url"]}));
+    assert_eq!(
+        no(&a, "POST", "/plugins/connectors", missing).await,
+        "invalid_client"
+    );
+    ok(&a, "POST", "/plugins/connectors", Some(own)).await;
+    assert_eq!(
+        last_argv(),
+        "mcp add --transport http --scope user --client-id me --client-secret snowflake-down \
+         https://org.snowflakecomputing.com/api/mcp"
+    );
+    assert_eq!(calls().last().unwrap()["secret"], sha256(b"s3cret"));
+
+    // Only for the Claude apps, or in no directory.
+    for (id, why) in [
+        ("at", "connector_elsewhere"),
+        ("zz", "connector_not_found"),
+        (BLENDER, "invalid_connector"),
+    ] {
+        assert_eq!(
+            no(&a, "POST", "/plugins/connectors", Some(json!({ "id": id }))).await,
+            why
+        );
+    }
+
+    // How they stand.
+    let check = |name: &str| Some(json!({ "name": name }));
+    let v = ok(
+        &a,
+        "POST",
+        "/plugins/connectors/check",
+        check("slack-signs-in"),
+    )
+    .await;
+    assert_eq!(v, json!({"status": "needsSignIn"}));
+    let v = ok(
+        &a,
+        "POST",
+        "/plugins/connectors/check",
+        check("snowflake-down"),
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"status": "failed", "issue": "ECONNREFUSED: nobody is there"})
+    );
+
+    // Signed in, in a terminal nobody sees; the page's address to copy.
+    let v = ok(
+        &a,
+        "POST",
+        "/plugins/connectors/sign-in",
+        check("slack-signs-in"),
+    )
+    .await;
+    assert_eq!(
+        (v["name"].clone(), v["state"].clone()),
+        (json!("slack-signs-in"), json!("starting"))
+    );
+    let v = until(&a, "done").await;
+    assert_eq!(
+        v["link"],
+        "https://auth.example.com/authorize?state=slack-signs-in"
+    );
+    let v = ok(
+        &a,
+        "POST",
+        "/plugins/connectors/check",
+        check("slack-signs-in"),
+    )
+    .await;
+    assert_eq!(v["status"], "connected");
+
+    // Refused by the service; then one nobody finishes, which is stopped.
+    for name in ["denied", "waits"] {
+        let id = if name == "denied" { "no" } else { "wt" };
+        ok(&a, "POST", "/plugins/connectors", Some(json!({ "id": id }))).await;
+    }
+    // (The fake knows by the name; the real one by the service.)
+    let json_at = config().join(".claude.json");
+    let mut c: Value = serde_json::from_slice(&std::fs::read(&json_at).unwrap()).unwrap();
+    for name in ["denied", "waits"] {
+        let v = c["mcpServers"][name].take();
+        c["mcpServers"][format!("x-{name}")] = v;
+    }
+    std::fs::write(&json_at, c.to_string()).unwrap();
+    ok(&a, "POST", "/plugins/connectors/sign-in", check("x-denied")).await;
+    let v = until(&a, "failed").await;
+    assert_eq!(v["error"], "OAuth error: access_denied - no thanks");
+    ok(&a, "POST", "/plugins/connectors/sign-in", check("x-waits")).await;
+    until(&a, "waiting").await;
+    let code = no(&a, "POST", "/plugins/connectors/sign-in", check("x-denied")).await;
+    assert_eq!(code, "sign_in_running");
+    let v = ok(&a, "DELETE", "/plugins/connectors/sign-in", None).await;
+    assert_eq!(v["signIn"]["state"], "stopped");
+
+    // Gone, where it was.
+    let gone = json!({"name": "datadog", "scope": "local", "project": dir});
+    ok(&a, "POST", "/plugins/connectors/remove", Some(gone)).await;
+    assert_eq!(last_argv(), "mcp remove --scope local datadog");
+    let v = ok(&a, "GET", &format!("/plugins?project={}", enc(&dir)), None).await;
+    assert!(!v["connectors"].to_string().contains("datadog"), "{v}");
+    let option = no(&a, "POST", "/plugins/connectors/remove", check("--all")).await;
+    assert_eq!(option, "invalid_connector");
+
+    // Nobody but the desktop, and nothing of it in the audit.
+    let script = a.st.auth.script_token.clone();
+    let before = calls().len();
+    for (method, path) in [
+        ("POST", "/plugins/connectors"),
+        ("POST", "/plugins/connectors/remove"),
+        ("POST", "/plugins/connectors/sign-in"),
+        ("GET", "/plugins/connectors/sign-in"),
+    ] {
+        let body = (method != "GET").then(|| json!({ "id": SLACK, "name": "x" }));
+        let (s, v) = a.call_as(&script, method, path, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {v}");
+    }
+    assert_eq!(calls().len(), before);
+    let told = audit(&a);
+    assert!(told.contains("plugins.connector.add"), "{told}");
+    for never in ["s3cret", "snowflakecomputing", dir.as_str()] {
+        assert!(!told.contains(never), "{never}: {told}");
+    }
+}
+
+/// One name is one server: a program of the person's own keeps its name, and
+/// a project's connector is not called as one that is on everywhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connector_gets_a_name_nobody_has() {
+    let _one = alone().await;
+    let a = app_with_a_directory().await;
+    let mine = json!({"mcpServers": {"datadog": {"command": "my-datadog", "args": []}}});
+    std::fs::create_dir_all(config()).unwrap();
+    std::fs::write(config().join(".claude.json"), mine.to_string()).unwrap();
+    let us1 = json!({"id": "dd", "url": "https://mcp.datadoghq.com/mcp"});
+    let v = ok(&a, "POST", "/plugins/connectors", Some(us1.clone())).await;
+    assert_eq!(v["name"], "datadog-2");
+
+    let project = kept::tempdir().unwrap();
+    let dir = dunce::canonicalize(project.path()).unwrap();
+    let mut there = us1;
+    there["scope"] = json!("project");
+    there["project"] = json!(dir);
+    let v = ok(&a, "POST", "/plugins/connectors", Some(there)).await;
+    assert_eq!(v["name"], "datadog-3");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let gone = json!({"name": "datadog-3", "scope": "project", "project": dir});
+    let code = no(&a, "POST", "/plugins/connectors/remove", Some(gone)).await;
+    assert_eq!(code, "project_gone");
+    let kept = std::fs::read_to_string(config().join(".claude.json")).unwrap();
+    assert!(kept.contains("my-datadog"), "{kept}");
 }
 
 /// Everything the audit has.
@@ -547,4 +761,17 @@ fn audit(a: &App) -> String {
         .filter(|e| e.file_name().to_string_lossy().contains("audit"))
         .map(|e| std::fs::read_to_string(e.path()).unwrap())
         .collect()
+}
+
+/// Wait until the sign-in is in `state`.
+async fn until(a: &App, state: &str) -> Value {
+    for _ in 0..200 {
+        let v = ok(a, "GET", "/plugins/connectors/sign-in", None).await["signIn"].take();
+        if v["state"] == state {
+            return v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let v = ok(a, "GET", "/plugins/connectors/sign-in", None).await;
+    panic!("never {state}: {v}");
 }

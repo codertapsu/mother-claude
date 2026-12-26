@@ -11,11 +11,15 @@
 //! plugin is shown but changed only from *Sessions started elsewhere*.
 //!
 //! What a search finds are three kinds of things: the marketplaces' plugins,
-//! and from Anthropic's directory ([`directory`]) services on the internet
-//! and programs made for the Claude app, which no marketplace lists.
+//! and from Anthropic's directory ([`directory`]) the services
+//! ([`connectors`]) and programs made for the Claude app, which no
+//! marketplace lists.
 
+pub mod connectors;
 pub mod directory;
 mod fetch;
+pub mod signin;
+mod terminal;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -110,50 +114,94 @@ impl CliRun {
     }
 }
 
-/// Runs `claude <args>` with the account's environment (and none of the
-/// variables that would make it think it runs inside a session), stdin
-/// closed, in `cwd` when given, within `timeout`.
+/// One run of `claude <args>` with the account's environment (and none of
+/// the variables that would make it think it runs inside a session), in `cwd`
+/// when given, within `timeout`.
+struct Call<'a> {
+    args: &'a [String],
+    env: &'a AccountEnv,
+    cwd: Option<&'a Path>,
+    timeout: Duration,
+    /// What it reads on its standard input (none: closed).
+    input: Option<&'a str>,
+    /// A secret it reads from its environment: never an argument, which every
+    /// program here can see.
+    secret: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Call<'a> {
+    fn new(args: &'a [String], env: &'a AccountEnv, timeout: Duration) -> Self {
+        Self {
+            args,
+            env,
+            cwd: None,
+            timeout,
+            input: None,
+            secret: None,
+        }
+    }
+
+    async fn run(self) -> ApiResult<CliRun> {
+        use tokio::io::AsyncWriteExt as _;
+        let mut cmd = crate::proc::command(crate::claude::claude_bin());
+        cmd.args(self.args)
+            .stdin(match self.input {
+                Some(_) => std::process::Stdio::piped(),
+                None => std::process::Stdio::null(),
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(dir) = self.cwd {
+            cmd.current_dir(dir);
+        }
+        for k in crate::claude::hooks::ENV_DENYLIST {
+            cmd.env_remove(k);
+        }
+        self.env.apply(&mut cmd);
+        if let Some((name, value)) = self.secret {
+            cmd.env(name, value);
+        }
+        let mut child = cmd.spawn().map_err(|e| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "claude_unavailable",
+                format!("Claude Code could not be started: {e}"),
+            )
+        })?;
+        if let (Some(input), Some(mut to)) = (self.input, child.stdin.take()) {
+            // One that ended before it read it says so by itself.
+            let _ = to.write_all(input.as_bytes()).await;
+        }
+        let out = tokio::time::timeout(self.timeout, child.wait_with_output())
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "plugin_cli_timeout",
+                    format!(
+                        "Claude Code did not finish within {} s.",
+                        self.timeout.as_secs()
+                    ),
+                )
+            })?
+            .map_err(|e| ApiError::internal(format!("`claude` failed: {e}")))?;
+        Ok(CliRun {
+            ok: out.status.success(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}
+
 async fn run(
     args: &[String],
     env: &AccountEnv,
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> ApiResult<CliRun> {
-    let mut cmd = crate::proc::command(crate::claude::claude_bin());
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    for k in crate::claude::hooks::ENV_DENYLIST {
-        cmd.env_remove(k);
-    }
-    env.apply(&mut cmd);
-    let child = cmd.spawn().map_err(|e| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "claude_unavailable",
-            format!("Claude Code could not be started: {e}"),
-        )
-    })?;
-    let out = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "plugin_cli_timeout",
-                format!("Claude Code did not finish within {} s.", timeout.as_secs()),
-            )
-        })?
-        .map_err(|e| ApiError::internal(format!("`claude plugin` failed: {e}")))?;
-    Ok(CliRun {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    let call = Call::new(args, env, timeout);
+    Call { cwd, ..call }.run().await
 }
 
 fn failed(run: &CliRun) -> ApiError {
@@ -287,6 +335,24 @@ pub fn check_project(state: &AppState, raw: &str) -> ApiResult<PathBuf> {
         ));
     }
     Ok(dir)
+}
+
+/// [`check_project`], to take something away from it. Claude Code does that
+/// only in the folder it is on for (an empty one in its place will do,
+/// verified on CLI 2.1.358).
+pub fn check_project_to_leave(state: &AppState, raw: &str) -> ApiResult<PathBuf> {
+    let at = Path::new(raw.trim());
+    if at.is_absolute() && !at.exists() {
+        return Err(ApiError::unprocessable(
+            "project_gone",
+            format!(
+                "The project's folder is not there any more, and Claude Code takes this away \
+                 only in it. Make an empty folder at {}, then try again.",
+                at.display()
+            ),
+        ));
+    }
+    check_project(state, raw)
 }
 
 /// Two paths name the same folder (as written, or once resolved).
@@ -721,7 +787,8 @@ impl Catalogs {
         }
     }
 
-    /// A change of plugins or marketplaces: read the catalog again.
+    /// A change of plugins, connectors or marketplaces: read the catalog
+    /// again.
     pub fn forget(&self) {
         *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         self.by_account
@@ -777,8 +844,10 @@ pub async fn overview(
     } else {
         Vec::new()
     };
+    let connectors = connectors::list(state, account, project).await?;
     Ok(json!({
         "installed": installed,
+        "connectors": connectors,
         "marketplaces": marketplaces,
         "project": project.map(|p| p.to_string_lossy().into_owned()),
     }))

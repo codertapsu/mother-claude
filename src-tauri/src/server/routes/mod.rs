@@ -321,6 +321,15 @@ pub fn api_router() -> Router<AppState> {
         .route("/plugins/marketplaces/{name}", delete(plugins::remove_marketplace))
         .route("/plugins/reload", post(plugins::reload_everywhere))
         .route("/plugins/directory/{id}", get(plugins::entry))
+        .route("/plugins/connectors", post(plugins::add_connector))
+        .route("/plugins/connectors/remove", post(plugins::remove_connector))
+        .route("/plugins/connectors/check", post(plugins::check_connector))
+        .route(
+            "/plugins/connectors/sign-in",
+            get(plugins::sign_in)
+                .post(plugins::start_sign_in)
+                .delete(plugins::stop_sign_in),
+        )
         // ── skills: for a session, a project, every session (docs/SKILLS.md) ──
         .route(
             "/skills",

@@ -171,8 +171,111 @@ def fake_plugin(args):
     fail(f"unknown plugin command: {' '.join(args)}")
 
 
+# `claude mcp …` (CLI 2.1.358): its servers live in the `.claude.json` of
+# CLAUDE_CONFIG_DIR and a project's `.mcp.json`, both only inside the temp
+# directory. A server says by its name how it stands: `…-signs-in` needs a
+# sign-in until `login` made one, `…-down` fails, `…-denied` is refused as it
+# signs in, `…-waits` waits for somebody who never comes.
+def fake_mcp(args):
+    root = os.path.realpath(tempfile.gettempdir())
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    here = os.path.realpath(os.getcwd())
+    if not os.path.realpath(config or "/").startswith(root + os.sep):
+        print("no CLAUDE_CONFIG_DIR in the temp directory", file=sys.stderr)
+        sys.exit(1)
+    state = os.environ["FAKE_PLUGINS_STATE"]
+    try:
+        with open(state, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {"installed": [], "marketplaces": [], "calls": []}
+    call = {"argv": args, "cwd": os.getcwd(), "configDir": config}
+    if "MCP_CLIENT_SECRET" in os.environ:
+        call["secret"] = hashlib.sha256(os.environ["MCP_CLIENT_SECRET"].encode()).hexdigest()
+    st["calls"].append(call)
+
+    def save():
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+
+    save()
+
+    def opt(name):
+        return args[args.index(name) + 1] if name in args else None
+
+    def read(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    own, shared = os.path.join(config, ".claude.json"), os.path.join(here, ".mcp.json")
+
+    def servers(d, scope):
+        if scope == "local":
+            d = d.setdefault("projects", {}).setdefault(here, {})
+        return d.setdefault("mcpServers", {})
+
+    def change(scope, with_):
+        path = shared if scope == "project" else own
+        d = read(path)
+        with_(servers(d, scope))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+
+    verb = args[1]
+    if verb == "add":
+        name, url = args[-2:]
+        scope = opt("--scope") or "local"
+        if name in servers(read(shared if scope == "project" else own), scope):
+            print(f"MCP server {name} already exists in {scope} config", file=sys.stderr)
+            sys.exit(1)
+        entry = {"type": opt("--transport"), "url": url}
+        if opt("--client-id"):
+            entry["oauth"] = {"clientId": opt("--client-id")}
+        change(scope, lambda s: s.update({name: entry}))
+        print(f"Added {entry['type'].upper()} MCP server {name} with URL: {url} to {scope} config")
+        sys.exit(0)
+    name = args[-1]
+    all_ = {**servers(read(own), "user"), **servers(read(shared), "project"), **servers(read(own), "local")}
+    if name in all_:
+        if verb == "remove":
+            change(opt("--scope"), lambda s: s.pop(name, None))
+            print(f"Removed MCP server {name}")
+            sys.exit(0)
+        if verb == "get":
+            signed = name in st.get("signedIn", [])
+            how = ("✘ Failed to connect\n  Issue: ECONNREFUSED: nobody is there" if name.endswith("-down") else
+                   "! Needs authentication" if name.endswith("-signs-in") and not signed else "✔ Connected")
+            print(f"{name}:\n  Scope: User config\n  Status: {how}\n  Type: http")
+            sys.exit(0)
+        if verb == "login":
+            if not sys.stdin.isatty():
+                print("this isn't an interactive terminal", file=sys.stderr)
+                sys.exit(1)
+            print(f'Starting authentication for "{name}"…\nIf the browser didn\'t open, visit:\n'
+                  f"  https://auth.example.com/authorize?state={name}\n\nWaiting for authorization… (^C to cancel)")
+            sys.stdout.flush()
+            if name.endswith("-waits"):
+                time.sleep(60)
+            time.sleep(0.4)
+            if name.endswith("-denied"):
+                print(f"Couldn't complete authentication for \"{name}\": OAuth error: access_denied - no thanks\n")
+                sys.exit(1)
+            st.setdefault("signedIn", []).append(name)
+            save()
+            print(f'Authenticated with "{name}". Its tools are now available in Claude Code.')
+            sys.exit(0)
+    print(f'No MCP server named "{name}". Configured servers: {", ".join(all_)}', file=sys.stderr)
+    sys.exit(1)
+
+
 if ARGS[:1] == ["plugin"]:
     fake_plugin(ARGS)
+if ARGS[:1] == ["mcp"]:
+    fake_mcp(ARGS)
 
 # Job subcommands run in the server's own cwd: answer them without logging.
 if ARGS and ARGS[0] in ("stop", "rm", "respawn"):
