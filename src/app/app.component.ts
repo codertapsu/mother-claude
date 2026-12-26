@@ -3,6 +3,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
 
+import { ExternalLinksService } from './core/external-links.service';
 import { ApiService } from './core/api.service';
 import { PendingPair } from './core/models';
 import { NoticeService } from './core/notice.service';
@@ -160,6 +161,7 @@ export class AppComponent {
   private lastToken = '';
 
   constructor() {
+    inject(ExternalLinksService).start();
     void this.boot();
 
     // Server notices become toasts.

@@ -761,9 +761,11 @@ decides it is headless, opens no browser and prints its link to nobody — with
 from the screen (`accounts/capture.rs`) and **Mother Claude opens it**
 (`claude/browser.rs`): only an `https` link to `claude.ai`, `claude.com` or
 `anthropic.com` (or a subdomain) is ever taken, shown or opened, in the default
-browser, Chrome or a private Chrome window. A login opens the default browser
-on its own; a token sign-in never does (the desktop asks first). The opener only
-records until `lib.rs` turns it on, so no test ever opens a browser. One
+browser, Chrome or a private Chrome window (the one other link that module
+opens is a web page's the person pressed in the window, `Link::pressed`). A
+login opens the default browser on its own; a token sign-in never does (the
+desktop asks first). The opener only records until `lib.rs` turns it on, so no
+test ever opens a browser. One
 sign-in runs at a time across all accounts, bound to its account from the start:
 a token goes into that account's secret only. **Who signed in** is checked with
 `claude auth status` (after a login and at every check): the registry keeps the
@@ -943,8 +945,11 @@ their proxy, `view`), each changed on the computer that keeps it.
   Tauri `invoke`.** Tauri `invoke` is allowed only for desktop-only OS concerns
   (e.g. opening System Settings for Full Disk Access, the folder picker, the
   Save dialog: `save_file` writes text or a picture only where the person
-  chose, never into a config directory or our data folder, `user_file`).
-  Dashboard data: HTTP/WS.
+  chose, never into a config directory or our data folder, `user_file`; the
+  web page of a link the person pressed: `open_link`, since the window opens no
+  second one and drops every `target="_blank"` silently —
+  `core/external-links.service.ts` hands them over, so write outside links
+  that way). Dashboard data: HTTP/WS.
 - **Who is asking is decided once per request.** Every listener's router is
   built with its `Ingress` (`server::context`); a middleware builds a
   `ClientContext {ingress, effective_ingress, peer, client_ip, local,

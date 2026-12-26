@@ -129,6 +129,17 @@ async fn save_file(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// Desktop-only: open the web page of a link the person pressed in their
+/// browser (an OS concern: the window opens no second one, so a link that asks
+/// for one did nothing).
+#[tauri::command]
+fn open_link(state: tauri::State<'_, state::AppState>, url: String) -> Result<(), String> {
+    use claude::browser::{Browser, Link};
+    let link = Link::pressed(&url).ok_or("That is not a web page's address.")?;
+    let opened = state.opener.open(Browser::Default, &link);
+    opened.map_err(|e| e.to_string())
+}
+
 /// Desktop-only: how the webview should reach the embedded dashboard server
 /// (host, port, scheme, and the API token). This is the one piece of bootstrap
 /// data the webview needs before it can talk to the server over HTTP/WS.
@@ -433,6 +444,7 @@ pub fn run() {
             server_info,
             pick_folder,
             save_file,
+            open_link,
             // The tray menu's language (an OS concern: its labels).
             tray::tray_language
         ])

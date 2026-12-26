@@ -7,7 +7,10 @@
 //! itself; the link it shows is opened here, and only a [`Link`]: an `https`
 //! link to `claude.ai`, `claude.com` or `anthropic.com` (or a subdomain; for
 //! ChatGPT's own sign-in `openai.com` or `chatgpt.com`, docs/CHATGPT.md),
-//! without credentials or a port. Nothing else can be turned into a command.
+//! without credentials or a port. Nothing else can be turned into a command —
+//! but the web page of a link the person pressed in the app's window
+//! ([`Link::pressed`]), in the default browser: the window opens no second
+//! one, and a link that asks for one did nothing.
 //!
 //! The command is built by a pure function per platform and browser, so it is
 //! tested without spawning anything; [`Opener`] runs it. Unlike
@@ -52,6 +55,19 @@ impl Link {
     /// ChatGPT's sign-in link: the same rules, OpenAI's own sites.
     pub fn parse_openai(raw: &str) -> Option<Self> {
         Self::among(raw, &OPENAI_HOSTS)
+    }
+
+    /// The link of a page or a text that the person pressed: any web page's.
+    pub fn pressed(raw: &str) -> Option<Self> {
+        if raw.len() > LINK_MAX || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        let url = reqwest::Url::parse(raw).ok()?;
+        let web = matches!(url.scheme(), "https" | "http")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none();
+        web.then(|| Self(url.as_str().to_string()))
     }
 
     fn among(raw: &str, hosts: &[&str]) -> Option<Self> {
@@ -492,6 +508,33 @@ mod tests {
         }
         // Nor does Claude's sign-in go there.
         assert!(Link::parse(ok).is_none());
+    }
+
+    #[test]
+    fn a_pressed_link_is_a_web_page_and_nothing_else() {
+        for ok in [
+            "https://github.com/o/r/pull/1#issuecomment-2",
+            "http://127.0.0.1:5612/docs/",
+            "https://example.com:8443/a?b=c&d=%22e%22",
+        ] {
+            assert_eq!(Link::pressed(ok).unwrap().as_str(), ok);
+        }
+        // What the address holds stays one argument.
+        let quoted = Link::pressed("https://example.com/\"&calc").unwrap();
+        assert_eq!(quoted.as_str(), "https://example.com/%22&calc");
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ms-settings:privacy",
+            "claude://x",
+            "https://me:pw@example.com/",
+            "https://example.com/a b",
+            "https://",
+            "-a",
+            "",
+        ] {
+            assert!(Link::pressed(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]
