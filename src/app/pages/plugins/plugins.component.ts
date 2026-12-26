@@ -33,6 +33,7 @@ import { IconComponent, IconName } from '../../shared/icon.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
 import { ConnectorRowsComponent } from './connector-rows.component';
 import { ConnectorSheetComponent } from './connector-sheet.component';
+import { ExtensionSheetComponent, ExtensionTask } from './extension-sheet.component';
 import { PluginInstallSheetComponent } from './install-sheet.component';
 
 /** How long typing waits before the catalog is searched. */
@@ -82,9 +83,9 @@ export function reloadAllText(r: ReloadAllResult): string {
  * updated or removed; everything that can be added, searched at once: the
  * marketplaces' plugins (`mc-plugin-install-sheet`: where, and a
  * marketplace's command shown first), and from Anthropic's directory the
- * connectors (`mc-connector-sheet`) and the desktop extensions, shown only;
- * the marketplaces, added (GitHub owner/repo, a git URL or a folder) or
- * removed. Every change is made by Claude Code on this
+ * connectors (`mc-connector-sheet`) and the desktop extensions
+ * (`mc-extension-sheet`); the marketplaces, added (GitHub owner/repo, a git
+ * URL or a folder) or removed. Every change is made by Claude Code on this
  * computer, from the desktop; a phone sees the same, read only. After a
  * change, the sessions Mother Claude runs can read their plugins again at
  * once. Mother Claude's own plugin is shown with a link to its place.
@@ -95,6 +96,7 @@ export function reloadAllText(r: ReloadAllResult): string {
   imports: [
     ConnectorRowsComponent,
     ConnectorSheetComponent,
+    ExtensionSheetComponent,
     IconComponent,
     PageHeadComponent,
     PluginInstallSheetComponent,
@@ -290,7 +292,35 @@ export function reloadAllText(r: ReloadAllResult): string {
                           {{ 'Show {project}' | t: { project: folderName(p.project) } }}
                         </button>
                       }
-                      @if (!p.extension) {
+                      @if (p.extension; as x) {
+                        <button
+                          class="btn ghost small"
+                          type="button"
+                          [disabled]="!!busy()"
+                          [attr.aria-label]="'Settings of {name}' | t: { name: x.title }"
+                          (click)="extension.set({ do: 'settings', name: p.name, title: x.title })"
+                        >
+                          {{ 'Settings…' | t }}
+                        </button>
+                        @if (x.newer && x.entry; as entry) {
+                          <button
+                            class="btn ghost small"
+                            type="button"
+                            [disabled]="!!busy()"
+                            [attr.aria-label]="'Update {name}' | t: { name: x.title }"
+                            (click)="
+                              extension.set({
+                                do: 'add',
+                                id: entry,
+                                title: x.title,
+                                update: true,
+                              })
+                            "
+                          >
+                            {{ 'Update…' | t }}
+                          </button>
+                        }
+                      } @else {
                         <button
                           class="btn ghost small"
                           type="button"
@@ -420,7 +450,7 @@ export function reloadAllText(r: ReloadAllResult): string {
                   <span class="chip">{{
                     a.kind === 'plugin' ? ('Installed' | t) : ('Added' | t)
                   }}</span>
-                } @else if (canChange() && a.kind !== 'extension') {
+                } @else if (canChange()) {
                   <button
                     class="btn small"
                     type="button"
@@ -443,6 +473,14 @@ export function reloadAllText(r: ReloadAllResult): string {
                 'Showing {shown} of {total}: search to narrow it down.'
                   | t: { shown: catalog()!.plugins.length, total: catalog()!.total }
               }}
+            </p>
+          }
+          @if (canChange()) {
+            <p class="small file">
+              {{ 'You have an extension’s file (.mcpb)?' | t }}
+              <button class="btn ghost small" type="button" (click)="extension.set({ do: 'file' })">
+                {{ 'Add it from the file…' | t }}
+              </button>
             </p>
           }
         }
@@ -539,6 +577,14 @@ export function reloadAllText(r: ReloadAllResult): string {
         (closed)="closeConnector()"
         (changed)="somethingChanged($event)"
       />
+      <mc-extension-sheet
+        [task]="extension()"
+        [account]="accountParam()"
+        [accountName]="accountName()"
+        [initialProject]="project()"
+        (closed)="extension.set(null)"
+        (changed)="somethingChanged($event)"
+      />
     </div>
   `,
   styleUrl: './rows.scss',
@@ -575,6 +621,9 @@ export function reloadAllText(r: ReloadAllResult): string {
         align-items: center;
         justify-content: space-between;
         gap: 0.5rem;
+        margin: 0.6rem 0 0;
+      }
+      .file {
         margin: 0.6rem 0 0;
       }
       .field {
@@ -643,6 +692,8 @@ export class PluginsComponent {
   /** The connector being added, or signed in to. */
   protected readonly connecting = signal<Offer | null>(null);
   protected readonly signingIn = signal<Connector | null>(null);
+  /** What the extension window is open for. */
+  protected readonly extension = signal<ExtensionTask | null>(null);
   /** What the search is narrowed to ('' : nothing). */
   protected readonly kind = signal<OfferKind | ''>('');
   /** The accounts something changed for, so that their running sessions may
@@ -812,7 +863,8 @@ export class PluginsComponent {
   /** Open the window that adds it. */
   protected take(a: Offer): void {
     if (a.kind === 'plugin') this.installing.set(a);
-    else this.connecting.set(a);
+    else if (a.kind === 'connector') this.connecting.set(a);
+    else this.extension.set({ do: 'add', id: a.id, title: a.name });
   }
 
   protected closeConnector(): void {

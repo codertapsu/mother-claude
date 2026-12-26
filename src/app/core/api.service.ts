@@ -124,8 +124,20 @@ import {
   ConnectorRef,
   ConnectorSignIn,
   DirectoryEntry,
+  ExtensionAdd,
+  ExtensionAdded,
+  ExtensionRead,
+  ExtensionRelease,
+  ExtensionSettings,
+  ReadProgress,
+  SettingValues,
+  normalizeAdded,
   normalizeCheck,
   normalizeEntry,
+  normalizeExtensionRead,
+  normalizeExtensionSettings,
+  normalizeProgress,
+  normalizeReleases,
   normalizeSignIn,
 } from './plugin-directory';
 import {
@@ -972,6 +984,88 @@ export class ApiService {
 
   stopConnectorSignIn(): Promise<unknown> {
     return this.req('/plugins/connectors/sign-in', { method: 'DELETE' });
+  }
+
+  /** The versions of an extension its developers publish on GitHub
+   * (desktop). */
+  async getExtensionReleases(id: string): Promise<ExtensionRelease[]> {
+    return normalizeReleases(await this.req<unknown>(`/plugins/directory/${enc(id)}/releases`));
+  }
+
+  /** Get an extension's files and say what it is (desktop); nothing is added
+   * yet. `signal`: nobody waits for it any more. */
+  async readExtension(
+    source:
+      { from: 'claudeApp'; id: string } | { from: 'github'; id: string; tag: string; file: string },
+    signal?: AbortSignal,
+  ): Promise<ExtensionRead> {
+    return extensionRead(
+      await this.req<unknown>('/plugins/extensions/read', {
+        method: 'POST',
+        body: JSON.stringify(source),
+        signal,
+      }),
+    );
+  }
+
+  /** The same for a file the person chose; `id`: the entry it is for. */
+  async readExtensionFile(file: Blob, id?: string, signal?: AbortSignal): Promise<ExtensionRead> {
+    return extensionRead(
+      await this.req<unknown>(`/plugins/extensions/file${id ? `?id=${enc(id)}` : ''}`, {
+        method: 'POST',
+        body: file,
+        headers: { 'Content-Type': 'application/octet-stream' },
+        signal,
+      }),
+    );
+  }
+
+  /** How far the read is that runs (desktop). */
+  async getExtensionProgress(): Promise<ReadProgress | null> {
+    return normalizeProgress(await this.req<unknown>('/plugins/extensions/read'));
+  }
+
+  /** What was read, once more: a program it needs may be here by now. */
+  async lookAtExtension(read: string): Promise<ExtensionRead> {
+    return extensionRead(await this.req<unknown>(`/plugins/extensions/read/${enc(read)}`));
+  }
+
+  /** What was read is not added. */
+  dropExtension(read: string): Promise<unknown> {
+    return this.req(`/plugins/extensions/read/${enc(read)}`, { method: 'DELETE' });
+  }
+
+  /** Add an extension, or put a newer version in its place (desktop). */
+  async addExtension(add: ExtensionAdd): Promise<ExtensionAdded> {
+    return normalizeAdded(await this.post<unknown>('/plugins/extensions', add));
+  }
+
+  /** An added extension's settings (desktop); a secret is only said to be
+   * there. `again`: the program it needs is looked for now. */
+  async getExtensionSettings(
+    name: string,
+    account?: string,
+    again = false,
+  ): Promise<ExtensionSettings> {
+    const qs = query({ account, again: again || undefined });
+    const s = normalizeExtensionSettings(
+      await this.req<unknown>(`/plugins/extensions/${enc(name)}${qs}`),
+    );
+    if (!s) throw unreadable();
+    return s;
+  }
+
+  /** Change them; a secret that is not given stays as it is. */
+  async setExtensionSettings(
+    name: string,
+    settings: SettingValues,
+    account?: string,
+  ): Promise<ConnectorCheck | undefined> {
+    const r = await this.req<{ check?: unknown }>(`/plugins/extensions/${enc(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(account ? { settings, account } : { settings }),
+    });
+    return normalizeCheck(r?.check);
   }
 
   // ──────────────────────────────────────────────────────────── Skills
@@ -3254,6 +3348,13 @@ function machineQuery(machine?: string | null): string {
 /** An answer that should have been JSON of a known shape, and was not. */
 function unreadable(): ApiError {
   return new ApiError(tr('The server sent a response this app could not read.'), 200, 'parse');
+}
+
+/** What was read of an extension, or the reason it is nothing. */
+function extensionRead(v: unknown): ExtensionRead {
+  const r = normalizeExtensionRead(v);
+  if (!r) throw unreadable();
+  return r;
 }
 
 /** A move's record, or the reason it is none. */
