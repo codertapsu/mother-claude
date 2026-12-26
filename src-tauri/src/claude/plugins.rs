@@ -12,11 +12,12 @@
 //!
 //! What a search finds are three kinds of things: the marketplaces' plugins,
 //! and from Anthropic's directory ([`directory`]) the services
-//! ([`connectors`]) and programs made for the Claude app, which no
-//! marketplace lists.
+//! ([`connectors`]) and the programs made for the Claude app
+//! ([`extensions`]), which no marketplace lists.
 
 pub mod connectors;
 pub mod directory;
+pub mod extensions;
 mod fetch;
 pub mod signin;
 mod terminal;
@@ -462,6 +463,9 @@ pub struct Installed {
     pub mcp_servers: Vec<ServerView>,
     /// Mother Claude's own (changed from Sessions started elsewhere).
     pub ours: bool,
+    /// It is a desktop extension added here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<extensions::About>,
     /// Its scope is one this page changes (user, project, local).
     pub changeable: bool,
     /// What Claude Code notes about it.
@@ -504,6 +508,7 @@ pub fn parse_installed(v: &Value) -> Vec<Installed> {
                 .unwrap_or_default();
             Some(Installed {
                 ours: id == crate::claude::hooks::PLUGIN_ID,
+                extension: None,
                 changeable: matches!(scope.as_str(), "user" | "project" | "local"),
                 version: text(p, "folderVersion").or_else(|| text(p, "version")),
                 enabled: p.get("enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -542,6 +547,12 @@ pub struct Marketplace {
     pub ours: bool,
 }
 
+/// Mother Claude's own: its plugin's, and the one of the extensions added
+/// here.
+fn is_our_marketplace(name: &str) -> bool {
+    name == crate::claude::hooks::MARKETPLACE || name == extensions::MARKETPLACE
+}
+
 pub fn parse_marketplaces(v: &Value) -> Vec<Marketplace> {
     let Some(list) = v.as_array() else {
         return Vec::new();
@@ -550,7 +561,7 @@ pub fn parse_marketplaces(v: &Value) -> Vec<Marketplace> {
         .filter_map(|m| {
             let name = text(m, "name")?;
             Some(Marketplace {
-                ours: name == crate::claude::hooks::MARKETPLACE,
+                ours: is_our_marketplace(&name),
                 source: text(m, "source").unwrap_or_default(),
                 location: text(m, "repo")
                     .or_else(|| text(m, "url"))
@@ -657,7 +668,13 @@ impl From<&directory::Entry> for Offer {
             marketplace: String::new(),
             publisher: e.publisher.clone(),
             install_count: None,
-            works_here: e.connector().is_none_or(|c| c.works_here),
+            works_here: match &e.what {
+                directory::What::Connector(c) => c.works_here,
+                directory::What::Extension(x) => {
+                    let here = extensions::manifest::System::here();
+                    extensions::manifest::not_for(&x.platforms, here).is_none()
+                }
+            },
         }
     }
 }
@@ -711,7 +728,10 @@ pub fn search(
     // (how well, the place among its kind, the offer)
     let mut hits: Vec<(u8, f64, Offer)> = Vec::new();
 
-    let mut by_use: Vec<&Available> = plugins.iter().collect();
+    let mut by_use: Vec<&Available> = plugins
+        .iter()
+        .filter(|p| p.marketplace != extensions::MARKETPLACE)
+        .collect();
     by_use.sort_by_key(|p| std::cmp::Reverse(p.install_count.unwrap_or(0)));
     let most = by_use.len().max(1) as f64;
     for (i, p) in by_use.iter().enumerate() {
@@ -823,9 +843,13 @@ pub async fn overview(
                 "Claude Code's list of plugins could not be read.",
             )
         })?;
+    let known = state.plugin_directory.known();
+    let records = extensions::Place::of(state).map(|p| p.records());
+    let records = records.unwrap_or_default();
     // A project's own plugin is on or off for that project: known only
     // when the list was read there.
     for p in &mut installed {
+        p.extension = extensions::about(&records, &known, &p.id);
         if let Some(theirs) = &p.project {
             p.enabled_known = project.is_some_and(|here| same_folder(here, Path::new(theirs)));
         }
@@ -941,11 +965,20 @@ pub async fn entry(state: &AppState, id: &str) -> ApiResult<Value> {
             });
         }
         directory::What::Extension(x) => {
+            // What it needs is looked for by the time its files are here.
+            state.machines.resources.look_if_old(state);
             v["extension"] = json!({
                 "version": x.version,
                 "size": x.size,
                 "repository": x.repository,
+                "onGithub": extensions::source::repository(&e).is_some(),
                 "appPage": e.app_page(),
+                "inApp": extensions::source::in_app(state, &e.id).await,
+                "problem": extensions::manifest::not_for(
+                    &x.platforms,
+                    extensions::manifest::System::here(),
+                ),
+                "here": extensions::here(state, &e.id),
             });
         }
     }
@@ -1061,6 +1094,13 @@ pub async fn change(
             "Mother Claude's own plugin is turned on and off in Sessions started elsewhere.",
         ));
     }
+    let extension = plugin.ends_with(&format!("@{}", extensions::MARKETPLACE));
+    if extension && matches!(change, Change::Install | Change::Update) {
+        return Err(ApiError::unprocessable(
+            "invalid_plugin",
+            "A desktop extension is added and updated with its settings.",
+        ));
+    }
     if scope.needs_project() != project.is_some() {
         return Err(ApiError::unprocessable(
             "invalid_project",
@@ -1100,6 +1140,9 @@ pub async fn change(
             .with("sha256", json!(sha)));
         }
         return Err(failed(&out));
+    }
+    if extension && change == Change::Uninstall {
+        extensions::after_uninstall(state, account, plugin).await;
     }
     Ok(json!({ "ok": true, "result": sanitize_result(&result) }))
 }
@@ -1173,6 +1216,12 @@ pub async fn remove_marketplace(
         return Err(ApiError::conflict(
             "plugin_is_ours",
             "Mother Claude's own marketplace goes with its plugin, in Sessions started elsewhere.",
+        ));
+    }
+    if name == extensions::MARKETPLACE {
+        return Err(ApiError::conflict(
+            "plugin_is_ours",
+            "The desktop extensions you added are in it: it goes with the last of them.",
         ));
     }
     let env = account_env(state, account)?;

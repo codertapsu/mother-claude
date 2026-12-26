@@ -1,19 +1,22 @@
-//! `/api/plugins…`: Claude Code's plugins (docs/PLUGINS.md,
-//! `claude::plugins`). Reading — what is installed and where, the
-//! marketplaces, the catalog — is for any signed-in caller. Every change is
-//! the desktop's, on this computer (`DesktopOnly` + local): it runs
-//! `claude plugin …`, which installs code that runs here, and Claude Code
-//! writes its own settings. Each change is audited (the plugin, the scope,
-//! never a project's path).
+//! `/api/plugins…`: Claude Code's plugins, connectors and desktop extensions
+//! (docs/PLUGINS.md, `claude::plugins`). Reading — what is installed and
+//! where, the marketplaces, what can be added — is for any signed-in caller.
+//! Every change is the desktop's, on this computer (`DesktopOnly` + local): it
+//! runs `claude plugin …` or `claude mcp …`, which adds code that runs here or
+//! a service Claude talks to, and Claude Code writes its own settings. So is
+//! everything that reads an extension's files. Each change is audited: its
+//! name, the scope — never a project's path, an address, a setting or a
+//! secret.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::Body;
-use crate::claude::plugins::{self, connectors, signin, Change, OfferKind, Scope};
+use crate::claude::plugins::extensions::source;
+use crate::claude::plugins::{self, connectors, extensions, signin, Change, OfferKind, Scope};
 use crate::server::auth::{Authed, DesktopOnly};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
@@ -32,7 +35,8 @@ pub struct ListQuery {
     pub q: Option<String>,
     /// `plugin`, `connector` or `extension` (none: all of them).
     pub kind: Option<OfferKind>,
-    /// The person asks once more for what could not be read just now.
+    /// The person asks once more: for what could not be read just now, for a
+    /// program they have installed meanwhile.
     pub again: bool,
 }
 
@@ -441,4 +445,145 @@ pub async fn stop_sign_in(
         .connector_sign_ins
         .stop(None, signin::State::Stopped, None);
     Ok(Json(json!({ "signIn": stopped })))
+}
+
+// ─────────────────────────────── extensions ───────────────────────────────
+
+/// `GET /api/plugins/directory/{id}/releases` (desktop) → `{releases}`: the
+/// ones its developers publish on GitHub.
+pub async fn releases(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    let releases = source::releases(&state, &id).await?;
+    Ok(Json(json!({ "releases": releases })))
+}
+
+/// `POST /api/plugins/extensions/read {from: "claudeApp", id}` or `{from:
+/// "github", id, tag, file}` (desktop): get its files and say what it is.
+/// Nothing is added yet.
+pub async fn read_extension(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(body): Body<source::Source>,
+) -> ApiResult<Response> {
+    on_this_computer(&ctx)?;
+    let run = async move { source::read(&state, body).await };
+    Ok(late::answer(Unheard::Ends, run).await)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct FileQuery {
+    /// The directory's entry it is for (none: whatever it is).
+    pub id: Option<String>,
+}
+
+/// `POST /api/plugins/extensions/file?id=` (desktop), the `.mcpb` file as the
+/// body: the same for a file the person chose.
+pub async fn read_extension_file(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Query(q): Query<FileQuery>,
+    request: Request,
+) -> ApiResult<Response> {
+    on_this_computer(&ctx)?;
+    let length = request.headers().get(axum::http::header::CONTENT_LENGTH);
+    let length = length
+        .and_then(|l| l.to_str().ok()?.parse().ok())
+        .unwrap_or(0);
+    let id = q.id.filter(|i| !i.is_empty());
+    let file = request.into_body();
+    let run = async move { source::read_file(&state, id, length, file).await };
+    Ok(late::answer(Unheard::Ends, run).await)
+}
+
+/// `GET /api/plugins/extensions/read` (desktop) → `{progress}`: how far the
+/// read is that runs.
+pub async fn read_progress(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    let progress = state.extensions.reads.progress();
+    Ok(Json(json!({ "progress": progress })))
+}
+
+/// `GET /api/plugins/extensions/read/{read}` (desktop): what was read, once
+/// more (a program it needs may be here by now).
+pub async fn look_at_read(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path(read): Path<String>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    Ok(Json(source::look(&state, &read).await?))
+}
+
+/// `DELETE /api/plugins/extensions/read/{read}` (desktop): it is not added.
+pub async fn drop_read(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path(read): Path<String>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    state.extensions.reads.drop_read(&read);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `POST /api/plugins/extensions {read | name, settings, scope?, project?,
+/// account?}` (desktop) → `{plugin, name, title, version, check?}`: add it, or
+/// put it in its older one's place.
+pub async fn install_extension(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(body): Body<extensions::Install>,
+) -> ApiResult<Response> {
+    on_this_computer(&ctx)?;
+    to_its_end(async move {
+        let (scope, account) = (body.scope.map(Scope::as_str), body.account.clone());
+        let v = extensions::install(&state, body).await?;
+        let detail = json!({
+            "plugin": v["plugin"],
+            "version": v["version"],
+            "scope": scope,
+            "account": account,
+        });
+        audit(&state, &ctx, "plugins.extension.add", detail);
+        Ok(v)
+    })
+    .await
+}
+
+/// `GET /api/plugins/extensions/{name}?account=&again=` (desktop): its
+/// settings; a secret is only said to be there.
+pub async fn extension_settings(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<Json<Value>> {
+    on_this_computer(&ctx)?;
+    let v = extensions::settings(&state, &name, q.account.as_deref(), q.again);
+    Ok(Json(v.await?))
+}
+
+/// `PUT /api/plugins/extensions/{name} {settings, account?}` (desktop) →
+/// `{check?}`.
+pub async fn change_extension(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Body(body): Body<extensions::Change>,
+) -> ApiResult<Response> {
+    on_this_computer(&ctx)?;
+    to_its_end(async move {
+        let detail = json!({ "name": name, "account": body.account });
+        let v = extensions::change(&state, &name, body).await?;
+        audit(&state, &ctx, "plugins.extension.change", detail);
+        Ok(v)
+    })
+    .await
 }

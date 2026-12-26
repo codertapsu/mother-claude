@@ -60,10 +60,28 @@ def arg(name):
     return None
 
 
-# `claude plugin …` (CLI 2.1.325's argv and --json shapes). Its state lives
-# only in the file FAKE_PLUGINS_STATE names, and only inside the temp
-# directory: a test's, never the real configuration. Every call is recorded
-# there with its cwd and CLAUDE_CONFIG_DIR.
+def folder_plugin(st, plugin):
+    """The plugin.json of a plugin whose marketplace is a folder, and where."""
+    name, _, market = plugin.partition("@")
+    for m in st["marketplaces"]:
+        root = m.get("path", "")
+        listing = os.path.join(root, ".claude-plugin", "marketplace.json")
+        if m["name"] != market or not os.path.isfile(listing):
+            continue
+        with open(listing, encoding="utf-8") as f:
+            for p in json.load(f)["plugins"]:
+                if p["name"] == name:
+                    at = os.path.normpath(os.path.join(root, p["source"]))
+                    with open(os.path.join(at, ".claude-plugin", "plugin.json"), encoding="utf-8") as g:
+                        return json.load(g)
+    return None
+
+
+# `claude plugin …` (CLI 2.1.325's argv and --json shapes; `configure` and a
+# folder as a marketplace: 2.1.358). Its state lives only in the file
+# FAKE_PLUGINS_STATE names, and only inside the temp directory: a test's,
+# never the real configuration. Every call is recorded there with its cwd and
+# CLAUDE_CONFIG_DIR.
 def fake_plugin(args):
     path = os.environ.get("FAKE_PLUGINS_STATE", "")
     root = os.path.realpath(tempfile.gettempdir())
@@ -128,6 +146,14 @@ def fake_plugin(args):
         if verb == "add":
             source = args[3]
             name = os.path.basename(source.rstrip("/").replace(".git", "")) or "market"
+            listing = os.path.join(source, ".claude-plugin", "marketplace.json")
+            if os.path.isfile(listing):
+                with open(listing, encoding="utf-8") as f:
+                    name = json.load(f)["name"]
+                if any(m["name"] == name for m in st["marketplaces"]):
+                    save()
+                    print(json.dumps({"outcome": "ok", "marketplace": name, "message": "already on disk"}))
+                    sys.exit(0)
             st["marketplaces"].append({"name": name, "source": "github" if "/" in source and not source.startswith("/") else "directory",
                                        "repo" if not source.startswith("/") else "path": source})
             save()
@@ -142,6 +168,31 @@ def fake_plugin(args):
             save()
             print(json.dumps({"ok": True}))
             sys.exit(0)
+    if sub == "configure":
+        plugin = args[2]
+        p = folder_plugin(st, plugin)
+        # One that is on for a project is known in that project's folder only.
+        if not p or not any(x["id"] == plugin and x["project"] in (None, here) for x in st["installed"]):
+            fail(f'No installed plugin has the id "{plugin}".')
+        options = p.get("userConfig") or {}
+        mine = st.setdefault("options", {}).setdefault(plugin, {})
+        if "--values-stdin" in args:
+            given = json.load(sys.stdin)
+            for k in given:
+                if k not in options:
+                    fail(f'This plugin has no option "{k}".')
+                if given[k].startswith("refuse"):
+                    fail(f"The store did not take {given[k]}")
+            mine.update({k: v for k, v in given.items() if v})
+            save()
+            print(json.dumps({"pluginId": plugin, "saved": sorted(given),
+                              "unconfigured": [k for k in options if k not in mine]}, indent=2))
+            sys.exit(0)
+        save()
+        print(json.dumps({"pluginId": plugin, "schema": options,
+                          "configured": [k for k in options if k in mine],
+                          "unconfigured": [k for k in options if k not in mine]}, indent=2))
+        sys.exit(0)
     if sub in ("install", "uninstall", "enable", "disable", "update"):
         plugin = args[2]
         scope = opt("--scope") or "user"
@@ -153,8 +204,14 @@ def fake_plugin(args):
                      shownCommand={"command": "npx needs-command-installer --global", "sha256": "c" * 64})
             if mine:
                 fail(f"Plugin '{plugin}' is already installed")
-            st["installed"].append({"id": plugin, "version": "1.0.0", "scope": scope, "enabled": True,
-                                    "project": project, "mcpServers": {"srv": {"type": "http",
+            if plugin.startswith("broken@"):
+                fail("This plugin is broken")
+            theirs = folder_plugin(st, plugin)
+            if plugin.endswith("@mother-claude-extensions") and not theirs:
+                fail(f"Plugin '{plugin}' not found in its marketplace")
+            st["installed"].append({"id": plugin, "version": theirs["version"] if theirs else "1.0.0",
+                                    "scope": scope, "enabled": True, "project": project,
+                                    "mcpServers": theirs["mcpServers"] if theirs else {"srv": {"type": "http",
                                     "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer t0ken"}}}})
             save()
             print(json.dumps({"ok": True, "plugin": plugin, "scope": scope}))
@@ -163,6 +220,12 @@ def fake_plugin(args):
             fail(f"Plugin '{plugin}' is not installed in scope {scope}")
         if sub == "uninstall":
             st["installed"] = [p for p in st["installed"] if p is not mine[0]]
+            if not any(p["id"] == plugin for p in st["installed"]):
+                st.get("options", {}).pop(plugin, None)
+        elif sub == "update":
+            theirs = folder_plugin(st, plugin)
+            if theirs:
+                mine[0].update(version=theirs["version"], mcpServers=theirs["mcpServers"])
         elif sub in ("enable", "disable"):
             mine[0]["enabled"] = sub == "enable"
         save()
@@ -240,7 +303,14 @@ def fake_mcp(args):
         sys.exit(0)
     name = args[-1]
     all_ = {**servers(read(own), "user"), **servers(read(shared), "project"), **servers(read(own), "local")}
-    if name in all_:
+    if verb == "get" and name.startswith("plugin:"):
+        plugin = next((p for p in st["installed"] if p["id"].split("@")[0] == name.split(":")[1]), None)
+        options = (folder_plugin(st, plugin["id"]) or {}).get("userConfig") or {} if plugin else {}
+        given = st.get("options", {}).get(plugin["id"], {}) if plugin else {}
+        if plugin and all(k in given for k, o in options.items() if o.get("required")):
+            print(f"{name}:\n  Status: ✔ Connected\n  Type: stdio")
+            sys.exit(0)
+    elif name in all_:
         if verb == "remove":
             change(opt("--scope"), lambda s: s.pop(name, None))
             print(f"Removed MCP server {name}")

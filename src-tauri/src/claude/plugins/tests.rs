@@ -187,10 +187,11 @@ fn the_catalog_is_searched_by_name_first_then_most_installed() {
         offer("notion@m", "Notes, also from Figma", 900),
         offer("figma-extra@m", "More", 50),
         offer("postman@m", "API testing", 500),
+        offer("mine@mother-claude-extensions", "Figma", 0),
     ];
     let f = search(&all, &[], "figma", None, 10);
     assert_eq!(found(&f), ["figma", "figma-extra", "notion"]);
-    assert_eq!((f.total, f.plugins), (3, 3));
+    assert_eq!((f.total, f.plugins), (3, 3), "never what was added here");
     let f = search(&all, &[], "", None, 2);
     assert_eq!(found(&f), ["notion", "postman"]);
     assert_eq!(f.total, 4);
@@ -237,6 +238,26 @@ fn connectors_and_extensions_are_found_beside_the_plugins() {
     assert_eq!(found(&f), ["Blender", "blender-toolkit", "Slack"]);
     let airtable = search(&plugins, &known, "airtable", None, 1);
     assert!(!airtable.offers[0].works_here, "the directory says so");
+
+    // One program listed once for each system: this computer's comes first,
+    // however much the others are used.
+    let of = |id: &str, platform: &str, used: u64| {
+        let mut v = entries::blender();
+        v["id"] = json!(id);
+        v["popularity_score"] = json!(used);
+        v["local"]["platforms"] = json!([platform]);
+        entries::entry(v)
+    };
+    let here = extensions::manifest::System::here().id();
+    let elsewhere = if here == "win32" { "darwin" } else { "win32" };
+    let known = [of("other", elsewhere, 9000), of("mine", here, 10)];
+    let f = search(&[], &known, "blender", None, 10);
+    let order: Vec<(&str, bool)> = f
+        .offers
+        .iter()
+        .map(|o| (o.id.as_str(), o.works_here))
+        .collect();
+    assert_eq!(order, [("mine", true), ("other", false)]);
 }
 
 #[test]

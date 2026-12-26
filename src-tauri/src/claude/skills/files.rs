@@ -292,7 +292,7 @@ pub fn read_sha(file: &Path) -> Option<String> {
     std::fs::read(file).ok().map(|b| sha(&b))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

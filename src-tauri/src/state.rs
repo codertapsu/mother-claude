@@ -143,6 +143,9 @@ pub struct Inner {
     pub plugin_directory: crate::claude::plugins::directory::Directory,
     /// The sign-in to a connector that runs (`claude/plugins/signin.rs`).
     pub connector_sign_ins: crate::claude::plugins::signin::SignIns,
+    /// Desktop extensions read and not added yet
+    /// (`claude/plugins/extensions.rs`).
+    pub extensions: crate::claude::plugins::extensions::Extensions,
     /// tmux sockets/panes. B4 (`claude/tmux.rs`).
     pub tmux: TmuxState,
     /// Web Push. B5 (`server/push.rs`).
@@ -278,6 +281,7 @@ impl Inner {
             plugin_catalogs: Default::default(),
             plugin_directory: Default::default(),
             connector_sign_ins: Default::default(),
+            extensions: Default::default(),
             tmux: TmuxState::new(),
             push: PushService::new(data_dir),
             usage: UsageStore::new(data_dir),

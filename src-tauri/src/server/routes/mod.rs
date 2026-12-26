@@ -321,6 +321,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/plugins/marketplaces/{name}", delete(plugins::remove_marketplace))
         .route("/plugins/reload", post(plugins::reload_everywhere))
         .route("/plugins/directory/{id}", get(plugins::entry))
+        .route("/plugins/directory/{id}/releases", get(plugins::releases))
         .route("/plugins/connectors", post(plugins::add_connector))
         .route("/plugins/connectors/remove", post(plugins::remove_connector))
         .route("/plugins/connectors/check", post(plugins::check_connector))
@@ -329,6 +330,24 @@ pub fn api_router() -> Router<AppState> {
             get(plugins::sign_in)
                 .post(plugins::start_sign_in)
                 .delete(plugins::stop_sign_in),
+        )
+        .route("/plugins/extensions", post(plugins::install_extension))
+        .route(
+            "/plugins/extensions/read",
+            get(plugins::read_progress).post(plugins::read_extension),
+        )
+        .route(
+            "/plugins/extensions/read/{read}",
+            get(plugins::look_at_read).delete(plugins::drop_read),
+        )
+        .route(
+            "/plugins/extensions/file",
+            // As large as a file may be: it goes to disk as it comes.
+            post(plugins::read_extension_file).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/plugins/extensions/{name}",
+            get(plugins::extension_settings).put(plugins::change_extension),
         )
         // ── skills: for a session, a project, every session (docs/SKILLS.md) ──
         .route(
