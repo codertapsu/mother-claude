@@ -119,7 +119,18 @@ import {
   normalizeRoutines,
 } from './routines';
 import {
+  ConnectorAdd,
+  ConnectorCheck,
+  ConnectorRef,
+  ConnectorSignIn,
+  DirectoryEntry,
+  normalizeCheck,
+  normalizeEntry,
+  normalizeSignIn,
+} from './plugin-directory';
+import {
   CatalogView,
+  OfferKind,
   PluginChange,
   PluginReload,
   PluginsView,
@@ -877,11 +888,17 @@ export class ApiService {
     return normalizePlugins(await this.req<unknown>(`/plugins${qs ? `?${qs}` : ''}`));
   }
 
-  /** `GET /api/plugins/available?q=`: the marketplaces' plugins matching,
-   * most installed first. */
-  async searchPlugins(query: string, account?: string): Promise<CatalogView> {
-    const q = new URLSearchParams({ q: query, kind: 'plugin' });
-    if (account) q.set('account', account);
+  /** `GET /api/plugins/available?q=&kind=`: the plugins, connectors and
+   * desktop extensions matching, the best name first, then the most used. */
+  async searchPlugins(
+    query: string,
+    opts: { account?: string; kind?: OfferKind; again?: boolean } = {},
+  ): Promise<CatalogView> {
+    const q = new URLSearchParams({ q: query });
+    if (opts.account) q.set('account', opts.account);
+    if (opts.kind) q.set('kind', opts.kind);
+    // The person asks once more for what could not be read just now.
+    if (opts.again) q.set('again', 'true');
     return normalizeCatalog(await this.req<unknown>(`/plugins/available?${q.toString()}`));
   }
 
@@ -912,6 +929,49 @@ export class ApiService {
   removeMarketplace(name: string, account?: string): Promise<unknown> {
     const qs = account ? `?account=${enc(account)}` : '';
     return this.req(`/plugins/marketplaces/${enc(name)}${qs}`, { method: 'DELETE' });
+  }
+
+  /** Everything about a connector or an extension of Anthropic's directory. */
+  async getDirectoryEntry(id: string): Promise<DirectoryEntry> {
+    const e = normalizeEntry(await this.req<unknown>(`/plugins/directory/${enc(id)}`));
+    if (!e) throw unreadable();
+    return e;
+  }
+
+  /** Add a connector (desktop): the name it got, and whether it wants a
+   * sign-in. */
+  async addConnector(add: ConnectorAdd): Promise<{ name: string; signsIn: boolean }> {
+    const r = await this.post<{ name?: unknown; signsIn?: unknown }>('/plugins/connectors', add);
+    return { name: String(r?.name ?? ''), signsIn: r?.signsIn !== false };
+  }
+
+  /** Remove one, its sign-in with it (desktop). */
+  removeConnector(which: ConnectorRef): Promise<unknown> {
+    return this.post('/plugins/connectors/remove', which);
+  }
+
+  /** How one stands: Claude Code asks the service now (desktop). */
+  async checkConnector(which: ConnectorRef): Promise<ConnectorCheck> {
+    const c = normalizeCheck(await this.post<unknown>('/plugins/connectors/check', which));
+    return c ?? { status: 'unknown' };
+  }
+
+  /** Claude Code opens the service's page and waits for the sign-in
+   * (desktop). `409 sign_in_running`: another one is open. */
+  async startConnectorSignIn(which: ConnectorRef): Promise<ConnectorSignIn> {
+    const s = normalizeSignIn(await this.post<unknown>('/plugins/connectors/sign-in', which));
+    if (!s) throw unreadable();
+    return s;
+  }
+
+  /** The sign-in that runs, or ran last (desktop). */
+  async getConnectorSignIn(): Promise<ConnectorSignIn | null> {
+    const r = await this.req<{ signIn?: unknown }>('/plugins/connectors/sign-in');
+    return normalizeSignIn(r?.signIn);
+  }
+
+  stopConnectorSignIn(): Promise<unknown> {
+    return this.req('/plugins/connectors/sign-in', { method: 'DELETE' });
   }
 
   // ──────────────────────────────────────────────────────────── Skills

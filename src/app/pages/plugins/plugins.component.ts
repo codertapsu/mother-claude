@@ -16,22 +16,44 @@ import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { ProjectInfo } from '../../core/models';
 import { NoticeService } from '../../core/notice.service';
+import { Connector } from '../../core/plugin-directory';
 import {
-  AvailablePlugin,
   CatalogView,
   InstalledPlugin,
   Marketplace,
+  Offer,
+  OfferKind,
   PluginScope,
   PluginsView,
   ReloadAllResult,
+  offerKindText,
   scopeText,
 } from '../../core/plugins';
-import { IconComponent } from '../../shared/icon.component';
+import { IconComponent, IconName } from '../../shared/icon.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
+import { ConnectorRowsComponent } from './connector-rows.component';
+import { ConnectorSheetComponent } from './connector-sheet.component';
 import { PluginInstallSheetComponent } from './install-sheet.component';
 
 /** How long typing waits before the catalog is searched. */
 const SEARCH_DEBOUNCE_MS = 300;
+
+/** How long after a search the directory did not make it into, the next is. */
+const READING_MS = 2500;
+
+/** What the search can be narrowed to (English, translated where shown). */
+const KINDS: { kind: OfferKind | ''; label: string }[] = [
+  { kind: '', label: 'All' },
+  { kind: 'plugin', label: 'Plugins' },
+  { kind: 'connector', label: 'Connectors' },
+  { kind: 'extension', label: 'Desktop extensions' },
+];
+
+const KIND_ICONS: Record<OfferKind, IconName> = {
+  plugin: 'puzzle',
+  connector: 'cloud',
+  extension: 'monitor',
+};
 
 /** What a reload of every running session did, in words. */
 export function reloadAllText(r: ReloadAllResult): string {
@@ -57,24 +79,34 @@ export function reloadAllText(r: ReloadAllResult): string {
  * *Plugins* (docs/PLUGINS.md): Claude Code's plugins — what is installed
  * and where it is on (everywhere, a project for everyone, a project only
  * for you; a project's own read with *Show a project*), turned on or off,
- * updated or removed; the marketplace's plugins, searched and installed
- * (`mc-plugin-install-sheet`: where, and a marketplace's command shown
- * first); the marketplaces, added (GitHub owner/repo, a git URL or a folder)
- * or removed. Every change runs `claude plugin …` on this computer, from
- * the desktop; a phone sees the same, read only. After a change, the
- * sessions Mother Claude runs can read their plugins again at once.
- * Mother Claude's own plugin is shown with a link to its place.
+ * updated or removed; everything that can be added, searched at once: the
+ * marketplaces' plugins (`mc-plugin-install-sheet`: where, and a
+ * marketplace's command shown first), and from Anthropic's directory the
+ * connectors (`mc-connector-sheet`) and the desktop extensions, shown only;
+ * the marketplaces, added (GitHub owner/repo, a git URL or a folder) or
+ * removed. Every change is made by Claude Code on this
+ * computer, from the desktop; a phone sees the same, read only. After a
+ * change, the sessions Mother Claude runs can read their plugins again at
+ * once. Mother Claude's own plugin is shown with a link to its place.
  */
 @Component({
   selector: 'mc-plugins',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, PageHeadComponent, PluginInstallSheetComponent, RouterLink, TPipe],
+  imports: [
+    ConnectorRowsComponent,
+    ConnectorSheetComponent,
+    IconComponent,
+    PageHeadComponent,
+    PluginInstallSheetComponent,
+    RouterLink,
+    TPipe,
+  ],
   template: `
     <div class="page narrow">
       <mc-page-head
         [heading]="'Plugins' | t"
         [lede]="
-          'Plugins add skills, commands, agents, hooks and MCP servers to Claude Code. Install one for every session, or for one project.'
+          'Add abilities to Claude Code: plugins, connectors to services on the internet, and desktop extensions. For every session, or for one project.'
             | t
         "
         help="plugins"
@@ -166,14 +198,14 @@ export function reloadAllText(r: ReloadAllResult): string {
           <p class="muted small">{{ 'Loading…' | t }}</p>
         } @else {
           <ul class="list">
-            @for (p of view()!.installed; track p.id + p.scope) {
+            @for (p of view()!.installed; track key(p)) {
               <li class="plugin" [attr.data-id]="p.id" [attr.data-scope]="p.scope">
-                <mc-icon name="puzzle" [size]="16" />
+                <mc-icon [name]="p.extension ? 'monitor' : 'puzzle'" [size]="16" />
                 <div class="grow">
                   <div class="line">
-                    <strong>{{ p.name }}</strong>
-                    @if (p.version) {
-                      <span class="muted small">{{ p.version }}</span>
+                    <strong>{{ title(p) }}</strong>
+                    @if (p.extension?.version || p.version; as version) {
+                      <span class="muted small">{{ version }}</span>
                     }
                     <span class="chip">{{ scope(p.scope) }}</span>
                     @if (p.project) {
@@ -185,12 +217,24 @@ export function reloadAllText(r: ReloadAllResult): string {
                       <span class="chip off">{{ 'Off' | t }}</span>
                     }
                   </div>
-                  @if (p.marketplace) {
+                  @if (p.extension; as x) {
+                    <span class="muted small">
+                      {{ 'Desktop extension' | t }}
+                      @if (x.publisher) {
+                        · {{ 'By {name}' | t: { name: x.publisher } }}
+                      }
+                    </span>
+                    @if (x.newer && x.entry) {
+                      <span class="small">{{
+                        'Version {version} is out.' | t: { version: x.newer }
+                      }}</span>
+                    }
+                  } @else if (p.marketplace) {
                     <span class="muted small">{{
                       'From {marketplace}' | t: { marketplace: p.marketplace }
                     }}</span>
                   }
-                  @if (p.mcpServers.length) {
+                  @if (p.mcpServers.length && !p.extension) {
                     <span class="muted small">
                       {{ 'MCP servers: {names}' | t: { names: serverNames(p) } }}
                     </span>
@@ -229,7 +273,8 @@ export function reloadAllText(r: ReloadAllResult): string {
                           type="button"
                           [disabled]="!!busy()"
                           [attr.aria-label]="
-                            (p.enabled ? 'Turn {name} off' : 'Turn {name} on') | t: { name: p.name }
+                            (p.enabled ? 'Turn {name} off' : 'Turn {name} on')
+                              | t: { name: title(p) }
                           "
                           (click)="setEnabled(p, !p.enabled)"
                         >
@@ -245,19 +290,21 @@ export function reloadAllText(r: ReloadAllResult): string {
                           {{ 'Show {project}' | t: { project: folderName(p.project) } }}
                         </button>
                       }
+                      @if (!p.extension) {
+                        <button
+                          class="btn ghost small"
+                          type="button"
+                          [disabled]="!!busy()"
+                          (click)="update(p)"
+                        >
+                          {{ busy() === 'update:' + key(p) ? ('Updating…' | t) : ('Update' | t) }}
+                        </button>
+                      }
                       <button
                         class="btn ghost small"
                         type="button"
                         [disabled]="!!busy()"
-                        (click)="update(p)"
-                      >
-                        {{ busy() === 'update:' + key(p) ? ('Updating…' | t) : ('Update' | t) }}
-                      </button>
-                      <button
-                        class="btn ghost small"
-                        type="button"
-                        [disabled]="!!busy()"
-                        [attr.aria-label]="'Remove {name}' | t: { name: p.name }"
+                        [attr.aria-label]="'Remove {name}' | t: { name: title(p) }"
                         (click)="confirming.set(key(p))"
                       >
                         {{ 'Remove…' | t }}
@@ -270,16 +317,32 @@ export function reloadAllText(r: ReloadAllResult): string {
               <li class="muted small">{{ 'No plugins installed yet. Find one below.' | t }}</li>
             }
           </ul>
+          @if (view()!.connectors.length) {
+            <h3>{{ 'Connectors' | t }}</h3>
+            <mc-connector-rows
+              [connectors]="view()!.connectors"
+              [canChange]="canChange()"
+              [account]="accountParam()"
+              (signIn)="signingIn.set($event)"
+              (changed)="somethingChanged($event)"
+            />
+          }
         }
       </section>
 
       <!-- Find -->
       <section class="card" aria-labelledby="pl-find">
         <h2 id="pl-find">{{ 'Find a plugin' | t }}</h2>
+        <p class="muted small">
+          {{
+            'Everything in Anthropic’s directory and in your marketplaces: plugins, connectors (services on the internet) and desktop extensions (programs made for the Claude app).'
+              | t
+          }}
+        </p>
         <input
           class="search"
           type="search"
-          [attr.aria-label]="'Search the marketplaces' | t"
+          [attr.aria-label]="'Search everything you can add' | t"
           [placeholder]="'Search by name or what it does' | t"
           [value]="query()"
           (input)="search($any($event.target).value)"
@@ -289,14 +352,60 @@ export function reloadAllText(r: ReloadAllResult): string {
         } @else if (!catalog()) {
           <p class="muted small">{{ 'Loading…' | t }}</p>
         } @else {
+          <div class="segmented kinds" role="group" [attr.aria-label]="'Show' | t">
+            @for (k of kinds; track k.kind) {
+              <button
+                type="button"
+                [attr.aria-pressed]="kind() === k.kind"
+                (click)="pickKind(k.kind)"
+              >
+                {{ k.label | t }} <span class="muted">{{ count(k.kind) }}</span>
+              </button>
+            }
+          </div>
+          @if (catalog()!.directory === 'reading') {
+            <p class="muted small" role="status">
+              {{ 'Reading Anthropic’s directory: connectors and extensions follow…' | t }}
+            </p>
+          }
+          @if (catalog()!.directory === 'unreachable') {
+            <p class="notice small away">
+              <span>{{
+                'Anthropic’s directory could not be reached: connectors and desktop extensions may be missing here.'
+                  | t
+              }}</span>
+              <button
+                class="btn small"
+                type="button"
+                [disabled]="trying()"
+                (click)="tryDirectory()"
+              >
+                {{ trying() ? ('Trying…' | t) : ('Try again' | t) }}
+              </button>
+            </p>
+          }
           <ul class="list">
-            @for (a of catalog()!.plugins; track a.id) {
-              <li class="offer" [attr.data-id]="a.id">
-                <mc-icon name="puzzle" [size]="16" />
+            @for (a of catalog()!.plugins; track a.kind + a.id) {
+              <li class="offer" [attr.data-id]="a.id" [attr.data-kind]="a.kind">
+                <mc-icon [name]="icons[a.kind]" [size]="16" />
                 <div class="grow">
                   <div class="line">
                     <strong>{{ a.name }}</strong>
-                    <span class="muted small">{{ a.marketplace }}</span>
+                    @if (a.kind === 'plugin') {
+                      <span class="muted small">{{ a.marketplace }}</span>
+                    } @else {
+                      <span class="chip">{{ kindText(a.kind) }}</span>
+                      @if (!a.worksHere) {
+                        <span class="chip off">{{
+                          (a.kind === 'extension' ? 'Not for this system' : 'Through claude.ai') | t
+                        }}</span>
+                      }
+                      @if (a.publisher && a.publisher !== a.name) {
+                        <span class="muted small">{{
+                          'By {name}' | t: { name: a.publisher }
+                        }}</span>
+                      }
+                    }
                     @if (a.installCount) {
                       <span class="muted small">{{
                         '{n} installs' | t: { n: a.installCount }
@@ -308,15 +417,24 @@ export function reloadAllText(r: ReloadAllResult): string {
                   }
                 </div>
                 @if (installedIds().has(a.id)) {
-                  <span class="chip">{{ 'Installed' | t }}</span>
-                } @else if (canChange()) {
-                  <button class="btn small" type="button" (click)="installing.set(a)">
-                    {{ 'Install…' | t }}
+                  <span class="chip">{{
+                    a.kind === 'plugin' ? ('Installed' | t) : ('Added' | t)
+                  }}</span>
+                } @else if (canChange() && a.kind !== 'extension') {
+                  <button
+                    class="btn small"
+                    type="button"
+                    [attr.aria-label]="
+                      (a.kind === 'plugin' ? 'Install {name}' : 'Add {name}') | t: { name: a.name }
+                    "
+                    (click)="take(a)"
+                  >
+                    {{ a.kind === 'plugin' ? ('Install…||a plugin' | t) : ('Add…' | t) }}
                   </button>
                 }
               </li>
             } @empty {
-              <li class="muted small">{{ 'No plugin matches.' | t }}</li>
+              <li class="muted small">{{ 'Nothing matches.' | t }}</li>
             }
           </ul>
           @if (catalog()!.total > catalog()!.plugins.length) {
@@ -406,12 +524,24 @@ export function reloadAllText(r: ReloadAllResult): string {
       <mc-plugin-install-sheet
         [plugin]="installing()"
         [account]="accountParam()"
+        [accountName]="accountName()"
         [initialProject]="project()"
         (closed)="installing.set(null)"
         (installed)="installed($event)"
       />
+      <mc-connector-sheet
+        [offer]="connecting()"
+        [connector]="signingIn()"
+        [account]="accountParam()"
+        [accountName]="accountName()"
+        [initialProject]="project()"
+        (added)="addedConnector($event)"
+        (closed)="closeConnector()"
+        (changed)="somethingChanged($event)"
+      />
     </div>
   `,
+  styleUrl: './rows.scss',
   styles: [
     `
       .intro p {
@@ -430,6 +560,22 @@ export function reloadAllText(r: ReloadAllResult): string {
       }
       h2 {
         margin: 0 0 0.4rem;
+      }
+      h3 {
+        font-size: 1rem;
+        margin: 1rem 0 0;
+      }
+      .kinds {
+        flex-wrap: wrap;
+        margin: 0.6rem 0 0;
+      }
+      .away {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin: 0.6rem 0 0;
       }
       .field {
         display: flex;
@@ -452,63 +598,9 @@ export function reloadAllText(r: ReloadAllResult): string {
         gap: 0.5rem;
         margin: 0 0 0.75rem;
       }
-      .list {
-        list-style: none;
-        margin: 0.5rem 0 0;
-        padding: 0;
-      }
-      .list li {
-        display: flex;
-        align-items: flex-start;
-        gap: 0.6rem;
-        padding: 0.6rem 0;
-        border-top: 1px solid var(--border);
-      }
-      .list li:first-child {
-        border-top: 0;
-      }
-      .list mc-icon {
-        color: var(--muted);
-        margin-top: 0.15rem;
-        flex: 0 0 auto;
-      }
-      .grow {
-        flex: 1 1 auto;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 0.15rem;
-      }
-      .line {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 0.45rem;
-      }
-      .line strong {
-        font-weight: 500;
-      }
       .desc,
       .loc {
         overflow-wrap: anywhere;
-      }
-      .chip {
-        font-size: 0.72rem;
-        padding: 0.05rem 0.45rem;
-        border-radius: 1rem;
-        border: 1px solid var(--border);
-        color: var(--muted);
-        white-space: nowrap;
-      }
-      .chip.off {
-        border-color: var(--amber-border);
-        color: var(--amber);
-      }
-      .acts {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.35rem;
-        justify-content: flex-end;
       }
       .search {
         width: 100%;
@@ -524,15 +616,6 @@ export function reloadAllText(r: ReloadAllResult): string {
       }
       .add p {
         margin: 0.3rem 0 0.5rem;
-      }
-      @media (max-width: 767px) {
-        .list li {
-          flex-wrap: wrap;
-        }
-        .acts {
-          width: 100%;
-          justify-content: flex-start;
-        }
       }
     `,
   ],
@@ -556,7 +639,12 @@ export class PluginsComponent {
   /** What runs now: a plugin's key, `update:<key>`, `market`, `reload`. */
   protected readonly busy = signal<string | null>(null);
   protected readonly confirming = signal<string | null>(null);
-  protected readonly installing = signal<AvailablePlugin | null>(null);
+  protected readonly installing = signal<Offer | null>(null);
+  /** The connector being added, or signed in to. */
+  protected readonly connecting = signal<Offer | null>(null);
+  protected readonly signingIn = signal<Connector | null>(null);
+  /** What the search is narrowed to ('' : nothing). */
+  protected readonly kind = signal<OfferKind | ''>('');
   /** The accounts something changed for, so that their running sessions may
    * read their plugins again: how many of them a reload left as they are, for
    * what it would cost. */
@@ -575,24 +663,53 @@ export class PluginsComponent {
   protected readonly accountParam = computed(() =>
     this.account() === DEFAULT_ACCOUNT ? '' : this.account(),
   );
-  protected readonly installedIds = computed(
-    () => new Set((this.view()?.installed ?? []).map((p) => p.id)),
-  );
+  /** The account's name, when there are several to tell apart. */
+  protected readonly accountName = computed(() => {
+    const homes = this.homes();
+    return homes.length > 1 ? (homes.find((a) => a.id === this.account())?.name ?? '') : '';
+  });
+  /** What this account has already: plugins by their id, the directory's by
+   * theirs. A connector or an extension of one project may still be added
+   * everywhere, or to another. */
+  protected readonly installedIds = computed(() => {
+    const v = this.view();
+    const ids = new Set<string | undefined>((v?.installed ?? []).map((p) => p.id));
+    for (const p of v?.installed ?? []) if (p.scope === 'user') ids.add(p.extension?.entry);
+    for (const c of v?.connectors ?? []) if (c.scope === 'user') ids.add(c.entry);
+    return ids;
+  });
   protected readonly scope = scopeText;
+  protected readonly kindText = offerKindText;
+  protected readonly kinds = KINDS;
+  protected readonly icons = KIND_ICONS;
 
+  protected readonly trying = signal(false);
   private searchTimer?: ReturnType<typeof setTimeout>;
   private searchGen = 0;
+  /** Counts the lists asked for: a late one is dropped. */
+  private loadGen = 0;
+  /** The list was read when the directory was not: names were missing. */
+  private loadedBefore = true;
 
   constructor() {
     void this.accounts.ensureLoaded();
     void this.load();
     void this.runSearch('');
     void this.loadProjects();
-    inject(DestroyRef).onDestroy(() => clearTimeout(this.searchTimer));
+    inject(DestroyRef).onDestroy(() => {
+      this.searchGen++;
+      this.loadGen++;
+      clearTimeout(this.searchTimer);
+    });
   }
 
   protected key(p: InstalledPlugin): string {
-    return `${p.id}|${p.scope}`;
+    return `${p.id}|${p.scope}|${p.project ?? ''}`;
+  }
+
+  /** Its name for people: an extension's own title. */
+  protected title(p: InstalledPlugin): string {
+    return p.extension?.title ?? p.name;
   }
 
   protected serverNames(p: InstalledPlugin): string {
@@ -608,16 +725,17 @@ export class PluginsComponent {
   }
 
   protected async load(): Promise<void> {
+    const gen = ++this.loadGen;
     try {
-      this.view.set(
-        await this.api.getPlugins({
-          account: this.accountParam() || undefined,
-          project: this.project() || undefined,
-        }),
-      );
+      const view = await this.api.getPlugins({
+        account: this.accountParam() || undefined,
+        project: this.project() || undefined,
+      });
+      if (gen !== this.loadGen) return;
+      this.view.set(view);
       this.loadError.set('');
     } catch (e) {
-      this.loadError.set(describeError(e).text);
+      if (gen === this.loadGen) this.loadError.set(describeError(e).text);
     }
   }
 
@@ -639,17 +757,80 @@ export class PluginsComponent {
     this.searchTimer = setTimeout(() => void this.runSearch(q), SEARCH_DEBOUNCE_MS);
   }
 
-  private async runSearch(q: string): Promise<void> {
+  private async runSearch(q: string, again = false): Promise<void> {
     const gen = ++this.searchGen;
     try {
-      const c = await this.api.searchPlugins(q, this.accountParam() || undefined);
+      const c = await this.api.searchPlugins(q, {
+        account: this.accountParam() || undefined,
+        kind: this.kind() || undefined,
+        again,
+      });
       if (gen !== this.searchGen) return;
       this.catalog.set(c);
       this.catalogError.set('');
+      // Now that the directory is known, the list has its names too.
+      if (c.directory === 'read' && this.loadedBefore) {
+        this.loadedBefore = false;
+        void this.load();
+      }
+      // The directory is still being read: the same search again has it.
+      if (c.directory === 'reading') {
+        clearTimeout(this.searchTimer);
+        this.searchTimer = setTimeout(() => void this.runSearch(this.query()), READING_MS);
+      }
     } catch (e) {
       if (gen !== this.searchGen) return;
       this.catalogError.set(describeError(e).text);
     }
+  }
+
+  protected pickKind(kind: OfferKind | ''): void {
+    this.kind.set(kind);
+    this.searchAgain();
+  }
+
+  protected searchAgain(): void {
+    clearTimeout(this.searchTimer);
+    void this.runSearch(this.query());
+  }
+
+  /** Ask for the directory once more, now. */
+  protected async tryDirectory(): Promise<void> {
+    if (this.trying()) return;
+    this.trying.set(true);
+    await this.runSearch(this.query(), true);
+    this.trying.set(false);
+  }
+
+  /** How many match of a kind. */
+  protected count(kind: OfferKind | ''): number {
+    const n = this.catalog()?.kinds;
+    if (!n) return 0;
+    return kind ? n[kind] : n.plugin + n.connector + n.extension;
+  }
+
+  /** Open the window that adds it. */
+  protected take(a: Offer): void {
+    if (a.kind === 'plugin') this.installing.set(a);
+    else this.connecting.set(a);
+  }
+
+  protected closeConnector(): void {
+    this.connecting.set(null);
+    this.signingIn.set(null);
+  }
+
+  /** Something was added, changed or removed for `account` ('' : the
+   * Default). */
+  protected somethingChanged(account: string): void {
+    this.changes.update((c) => ({ ...c, [account || DEFAULT_ACCOUNT]: 0 }));
+    void this.load();
+  }
+
+  /** One of a project shows with that project: it is chosen. */
+  protected addedConnector(e: { name: string; project: string }): void {
+    this.notices.success(tr('{name} is added.', { name: e.name }));
+    if (e.project && e.project !== this.project()) this.pickProject(e.project);
   }
 
   /** The scope and project a change of `p` names: a project's own plugin
@@ -698,8 +879,8 @@ export class PluginsComponent {
     return this.act(
       this.key(p),
       () => this.api.setPluginEnabled({ plugin: p.id, enabled, ...this.where(p) }),
-      enabled ? tr('{name} is on.', { name: p.name }) : tr('{name} is off.', { name: p.name }),
-      p.name,
+      tr(enabled ? '{name} is on.' : '{name} is off.', { name: this.title(p) }),
+      this.title(p),
     );
   }
 
@@ -716,18 +897,20 @@ export class PluginsComponent {
     return this.act(
       this.key(p),
       () => this.api.uninstallPlugin({ plugin: p.id, ...this.where(p) }),
-      tr('{name} is removed.', { name: p.name }),
-      tr('Remove {name}', { name: p.name }),
+      tr('{name} is removed.', { name: this.title(p) }),
+      tr('Remove {name}', { name: this.title(p) }),
     );
   }
 
-  protected removeMarket(m: Marketplace): Promise<boolean> {
-    return this.act(
+  protected async removeMarket(m: Marketplace): Promise<void> {
+    const gone = await this.act(
       `m:${m.name}`,
       () => this.api.removeMarketplace(m.name, this.accountParam() || undefined),
       tr('{name} is removed.', { name: m.name }),
       tr('Remove {name}', { name: m.name }),
     );
+    // Its plugins are no longer to be had.
+    if (gone) this.searchAgain();
   }
 
   protected async addMarket(e: Event): Promise<void> {
@@ -746,13 +929,13 @@ export class PluginsComponent {
     }
   }
 
-  protected installed(e: { plugin: AvailablePlugin; scope: PluginScope }): void {
-    this.installing.set(null);
-    this.changes.update((c) => ({ ...c, [this.account()]: 0 }));
+  protected installed(e: { plugin: Offer; scope: PluginScope; account: string }): void {
+    // (Its window may be open for another one by now.)
+    if (this.installing() === e.plugin) this.installing.set(null);
     this.notices.success(
       tr('{name} is installed ({where}).', { name: e.plugin.name, where: scopeText(e.scope) }),
     );
-    void this.load();
+    this.somethingChanged(e.account);
   }
 
   /** `force`: also the ones that then re-read their whole conversation. */

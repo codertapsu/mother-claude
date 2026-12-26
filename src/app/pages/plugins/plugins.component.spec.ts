@@ -2,9 +2,11 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
+import { buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { NoticeService } from '../../core/notice.service';
 import { PluginsComponent, reloadAllText } from './plugins.component';
+import { PROJECTS, SITE, button, openPlugins, words } from './plugins.testing';
 
 const installed = (over: Record<string, unknown> = {}) => ({
   id: 'figma@claude-plugins-official',
@@ -55,6 +57,64 @@ const catalog = {
   catalog: 4045,
 };
 
+describe('PluginsComponent, with everything there is to add', () => {
+  afterEach(() => setActiveMock(null));
+
+  it('finds what no marketplace has, and narrows the search to one kind', async () => {
+    const { el, find, press } = await openPlugins();
+    const kinds = el.querySelector('.kinds')!;
+    expect(words(kinds)).toContain('Connectors 6');
+    const blender = await find('blender');
+    expect(blender.getAttribute('data-kind')).toBe('extension');
+    expect(words(blender)).toMatch(/^Blender ?Desktop extension ?By Blender Lab/);
+    expect(words(kinds)).toContain('Desktop extensions 1');
+    await press(kinds, 'Connectors');
+    expect(words(el)).toContain('Nothing matches.');
+    // One that Claude Code cannot have by itself is marked before it is opened.
+    await press(kinds, 'All');
+    expect(words(await find('airtable'))).toContain('Through claude.ai');
+  });
+
+  it('keeps the window that was opened after an install went on by itself', async () => {
+    let done: (() => void) | undefined;
+    const { fixture, el, dialog, find, press, settle } = await openPlugins({
+      routes: {
+        '/plugins/install': () =>
+          new Promise((r) => (done = () => r({ status: 200, body: { ok: true } }))),
+      },
+    });
+    await press(await find('postman'), 'Install…');
+    await press(dialog(), 'Install');
+    await press(dialog(), 'Cancel');
+    await press(await find('sentry'), 'Install…');
+    done!();
+    await settle();
+    fixture.detectChanges();
+    expect(words(dialog())).toContain('Install sentry');
+    expect(el.querySelector('.changed')).not.toBeNull();
+  });
+
+  it('knows for each account what its running sessions have not loaded', async () => {
+    const accounts = buildAccounts(Date.now(), true);
+    const work = accounts.accounts.find((a) => a.name === 'Work')!;
+    const { backend, el, pick, press } = await openPlugins({ accounts });
+    const account = () => el.querySelector('.account select');
+    const changed = () => el.querySelector('.changed');
+    await pick(account(), work.id);
+    await press(el.querySelector('.plugin[data-id^="figma"]')!, 'Turn off');
+    await press(changed()!, 'Reload in running sessions');
+    expect(backend.bodyOf('POST /plugins/reload')).toEqual({ account: work.id });
+    expect(words(changed())).toContain('Running sessions left as they are: 1.');
+    // Nothing of that is the Default's.
+    await pick(account(), 'default');
+    expect(changed()).toBeNull();
+    await pick(account(), work.id);
+    await press(changed()!, 'Reload them anyway');
+    expect(backend.bodyOf('POST /plugins/reload')).toEqual({ account: work.id, force: true });
+    expect(changed()).toBeNull();
+  });
+});
+
 describe('PluginsComponent', () => {
   let backend: FakeBackend;
   let list: unknown[];
@@ -83,10 +143,7 @@ describe('PluginsComponent', () => {
     ];
     backend.routes.set('/plugins', () => ({ status: 200, body: view(list) }));
     backend.routes.set('/plugins/available', () => ({ status: 200, body: catalog }));
-    backend.routes.set('/projects', () => ({
-      status: 200,
-      body: { projects: [{ path: '/Users/me/dev/site', name: 'site' }] },
-    }));
+    backend.routes.set('/projects', () => ({ status: 200, body: PROJECTS }));
   });
   afterEach(() => setActiveMock(null));
 
@@ -99,10 +156,6 @@ describe('PluginsComponent', () => {
     }
     return { fixture, el: fixture.nativeElement as HTMLElement };
   };
-  const words = (el: Element | null | undefined) =>
-    (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
-  const button = (el: ParentNode | null, text: string) =>
-    [...(el?.querySelectorAll('button') ?? [])].find((b) => words(b).startsWith(text));
   const settle = async (fixture: { detectChanges(): void }) => {
     for (let i = 0; i < 4; i++) {
       await flush();
@@ -175,7 +228,7 @@ describe('PluginsComponent', () => {
     (sheet().querySelector('input[value="local"]') as HTMLInputElement).click();
     fixture.detectChanges();
     const select = sheet().querySelector('select') as HTMLSelectElement;
-    select.value = '/Users/me/dev/site';
+    select.value = SITE;
     select.dispatchEvent(new Event('change'));
     fixture.detectChanges();
     button(sheet(), 'Install')!.click();
@@ -183,7 +236,7 @@ describe('PluginsComponent', () => {
     expect(backend.bodyOf('POST /plugins/install')).toEqual({
       plugin: 'postman@claude-plugins-official',
       scope: 'local',
-      project: '/Users/me/dev/site',
+      project: SITE,
     });
     expect(words(sheet())).toContain('npx postman-installer');
     button(sheet(), 'Run it and install')!.click();
@@ -267,21 +320,20 @@ describe('PluginsComponent', () => {
 
   it("shows a project's own plugin with its project, and switches it in that project", async () => {
     asDesktop();
-    const site = '/Users/me/dev/site';
     const local = (known: boolean) =>
       installed({
         id: 'tokens@team',
         name: 'tokens',
         marketplace: 'team',
         scope: 'local',
-        project: site,
+        project: SITE,
         enabled: known,
         enabledKnown: known,
         mcpServers: [],
       });
     backend.routes.set('/plugins', (_m, _b, url) => ({
       status: 200,
-      body: view([installed(), local(url?.searchParams.get('project') === site)]),
+      body: view([installed(), local(url?.searchParams.get('project') === SITE)]),
     }));
     backend.routes.set('/plugins/enabled', () => ({ status: 200, body: { ok: true } }));
     const { fixture, el } = await render();
@@ -293,15 +345,55 @@ describe('PluginsComponent', () => {
     expect(button(tokens(), 'Turn off')).toBeUndefined();
     button(tokens(), 'Show site')!.click();
     await settle(fixture);
-    expect(backend.urls).toContain(`/plugins?project=${encodeURIComponent(site)}`);
+    expect(backend.urls).toContain(`/plugins?project=${encodeURIComponent(SITE)}`);
     button(tokens(), 'Turn off')!.click();
     await settle(fixture);
     expect(backend.bodyOf('POST /plugins/enabled')).toEqual({
       plugin: 'tokens@team',
       enabled: false,
       scope: 'local',
-      project: site,
+      project: SITE,
     });
+  });
+
+  it('asks again for the directory it could not reach, and waits for one that is read', async () => {
+    asDesktop();
+    let directory = 'unreachable';
+    backend.routes.set('/plugins/available', () => ({
+      status: 200,
+      body: { ...catalog, directory },
+    }));
+    const { fixture, el } = await render();
+    expect(words(el.querySelector('.away'))).toContain(
+      'connectors and desktop extensions may be missing here',
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const later = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      fixture.detectChanges();
+    };
+    try {
+      directory = 'reading';
+      button(el.querySelector('.away'), 'Try again')!.click();
+      fixture.detectChanges();
+      expect(button(el.querySelector('.away'), 'Trying…')!.disabled).toBe(true);
+      await later(10);
+      expect(backend.urls.at(-1)).toBe('/plugins/available?q=&again=true');
+      expect(el.querySelector('.away')).toBeNull();
+      expect(words(el)).toContain('Reading Anthropic’s directory');
+      // It is there now: the search has it, and the list its names.
+      directory = 'read';
+      const lists = backend.calls.filter((c) => c === 'GET /plugins').length;
+      await later(2600);
+      await later(10);
+      expect(words(el)).not.toContain('Reading Anthropic’s directory');
+      expect(backend.calls.filter((c) => c === 'GET /plugins').length).toBe(lists + 1);
+      const searches = backend.calls.length;
+      await later(10_000);
+      expect(backend.calls.length).toBe(searches);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reloads the sessions it left alone only when that is said once more', async () => {

@@ -59,6 +59,8 @@ export class FakeBackend implements MockBackend {
   /** Every request's path with its query (`/backup/index?account=x`). */
   readonly urls: string[] = [];
   readonly routes = new Map<string, Route>();
+  /** Answers the paths no route names: a mock of the demo's, say. */
+  fallback?: (method: string, path: string, body: unknown, url: URL) => Promise<RouteReply | null>;
 
   async fetch(url: string, init?: RequestInit): Promise<Response> {
     const u = new URL(url);
@@ -69,9 +71,10 @@ export class FakeBackend implements MockBackend {
     this.bodies.push(sent);
     this.urls.push(`${path}${u.search}`);
     const route = this.routes.get(path);
-    const { status, body, headers } = route
+    const reply = route
       ? await route(method, sent, u)
-      : ({ status: 404, body: {} } as RouteReply);
+      : await this.fallback?.(method, path, sent, u);
+    const { status, body, headers }: RouteReply = reply ?? { status: 404, body: {} };
     return new Response(JSON.stringify(body), {
       status,
       headers: { 'content-type': 'application/json', ...headers },

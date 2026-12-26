@@ -6,6 +6,8 @@
 // and a session's `figma-mcp-node` failed at start until it is reconnected.
 // Never bundled in production builds.
 
+import { MockDirectory } from './mock-directory';
+
 const D = 24 * 60 * 60 * 1000;
 
 function json(body: unknown, status = 200): Response {
@@ -29,6 +31,7 @@ interface Installed {
   project?: string;
   mcpServers: { name: string; kind: string; host?: string; program?: string }[];
   ours: boolean;
+  extension?: Record<string, unknown>;
   changeable: boolean;
   notes: string[];
   installedAt: string;
@@ -42,6 +45,7 @@ const CATALOG = [
   ['playwright', 'Drive a browser to test web apps.', 6_100],
   ['needs-command', 'A plugin its marketplace installs by running a command.', 120],
 ].map(([name, description, installCount]) => ({
+  kind: 'plugin',
   id: `${name}@claude-plugins-official`,
   name: String(name),
   description: String(description),
@@ -75,6 +79,31 @@ export class MockPlugins {
     },
   ];
   private readonly sessions = new Map<string, SessionState>();
+  /** Connectors and desktop extensions. */
+  private readonly directory = new MockDirectory(
+    ({ scope, ...p }) => {
+      // One set of files, wherever it is on: a newer version is everywhere.
+      const there = this.installed.filter((x) => x.id === p.id);
+      for (const x of there) x.extension = p.extension;
+      if (!scope || there.some((x) => x.scope === scope && x.project === p.project)) return;
+      this.installed = [
+        ...this.installed,
+        {
+          ...p,
+          scope,
+          marketplace: 'mother-claude-extensions',
+          version: String(p.extension['version']),
+          enabled: true,
+          mcpServers: [{ name: 'server', kind: 'stdio', program: 'node' }],
+          ours: false,
+          changeable: true,
+          notes: [],
+          installedAt: new Date().toISOString(),
+        },
+      ];
+    },
+    (name) => this.installed.some((p) => p.name === name),
+  );
 
   constructor(
     private readonly desktop: boolean,
@@ -124,14 +153,17 @@ export class MockPlugins {
     ];
   }
 
+  /** Every one there is, a project's own too: whether that is on is known
+   * only with its project. */
   private view(project: string | null) {
     return {
-      installed: this.installed
-        .filter((p) => !p.project || p.project === project)
-        .map(({ project: _p, ...p }) => ({
-          ...p,
-          ...(project ? { projectEnabled: !!_p } : {}),
-        })),
+      installed: this.installed.map((p) => {
+        const enabledKnown = !p.project || p.project === project;
+        return { ...p, enabled: enabledKnown && p.enabled, enabledKnown };
+      }),
+      connectors: this.directory
+        .configured()
+        .filter((c) => !c['project'] || c['project'] === project),
       marketplaces: this.markets,
       project,
     };
@@ -143,14 +175,29 @@ export class MockPlugins {
     if (path === '/plugins' && method === 'GET') return json(this.view(q.get('project')));
     if (path === '/plugins/available' && method === 'GET') {
       const words = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-      const hits = CATALOG.filter((p) =>
+      const plugins = CATALOG.filter((p) =>
         words.every((w) => `${p.name} ${p.description}`.toLowerCase().includes(w)),
       );
-      return json({ plugins: hits, total: hits.length, catalog: CATALOG.length });
+      const others = this.directory.search(words);
+      const kind = q.get('kind');
+      const all = [...others, ...plugins].filter((o) => !kind || o.kind === kind);
+      // The best name first, as the server does.
+      const asked = words.join(' ');
+      const first = (o: { name: string }) => (o.name.toLowerCase() === asked ? 0 : 1);
+      const of = (k: string) => others.filter((o) => o.kind === k).length;
+      return json({
+        plugins: all.sort((a, b) => first(a) - first(b)),
+        total: all.length,
+        catalog: 8712,
+        kinds: { plugin: plugins.length, connector: of('connector'), extension: of('extension') },
+        directory: 'read',
+      });
     }
     if (method !== 'GET' && method !== 'DELETE' && !this.desktop) {
       return err(403, 'desktop_only', 'Plugins are changed in Mother Claude on the computer.');
     }
+    const known = this.directory.route(path, method, body, q);
+    if (known) return json(known.body, known.status);
     if (path === '/plugins/reload' && method === 'POST') {
       // One of them would read its whole conversation again: only when told.
       return json({ reloaded: 2, held: b['force'] === true ? 0 : 1, busy: 1, failed: 0 });

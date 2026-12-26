@@ -21,7 +21,8 @@ import { IconComponent } from './icon.component';
  * dialog (a project's settings), `size="full"` fills the screen (long
  * plans, the terminal), `size="editor"` too, wider on a desktop (a canvas
  * and its panel: the template editor). Escape, a click on the backdrop and the
- * close button all emit `closed`; the parent owns `open`. The parent gives
+ * close button all emit `closed` (with `keeps` a click beside it does not: a
+ * form that took a while to fill in); the parent owns `open`. The parent gives
  * `title` in the language shown.
  */
 @Component({
@@ -149,6 +150,8 @@ export class SheetComponent {
   readonly title = input('');
   /** `sheet` (default), `wide`, `full` screen or `editor`. */
   readonly size = input<'sheet' | 'wide' | 'full' | 'editor'>('sheet');
+  /** A click beside it leaves it open. */
+  readonly keeps = input(false);
   readonly closed = output<void>();
 
   private readonly dlg = viewChild.required<ElementRef<HTMLDialogElement>>('dlg');
@@ -180,7 +183,7 @@ export class SheetComponent {
       let began: EventTarget | null = el;
       const onDown = (e: PointerEvent) => (began = e.target);
       const onClick = (e: MouseEvent) => {
-        if (e.target === el && began === el) this.closed.emit();
+        if (e.target === el && began === el && !this.keeps()) this.closed.emit();
         began = el;
       };
       el.addEventListener('pointerdown', onDown);

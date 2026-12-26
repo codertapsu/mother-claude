@@ -1,0 +1,68 @@
+// The rows of the Plugins page: what is installed, found, or a source.
+.list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+.list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--border);
+}
+.list li:first-child {
+  border-top: 0;
+}
+.list mc-icon {
+  color: var(--muted);
+  margin-top: 0.15rem;
+  flex: 0 0 auto;
+}
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+.line strong {
+  font-weight: 500;
+}
+.chip {
+  font-size: 0.72rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 1rem;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.chip.off {
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  justify-content: flex-end;
+}
+@media (max-width: 767px) {
+  .list li {
+    flex-wrap: wrap;
+  }
+  // The icon stays beside the name, however long the text is.
+  .grow {
+    flex-basis: calc(100% - 2.5rem);
+  }
+  .acts {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

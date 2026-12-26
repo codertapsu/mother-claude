@@ -6,7 +6,7 @@ import { SheetComponent } from './sheet.component';
 @Component({
   imports: [SheetComponent],
   template: `
-    <mc-sheet [open]="true" title="A sheet" (closed)="closed.set(closed() + 1)">
+    <mc-sheet [open]="true" [keeps]="keeps()" title="A sheet" (closed)="closed.set(closed() + 1)">
       <p>Some words</p>
       <input type="file" />
     </mc-sheet>
@@ -14,6 +14,7 @@ import { SheetComponent } from './sheet.component';
 })
 class HostComponent {
   readonly closed = signal(0);
+  readonly keeps = signal(false);
 }
 
 describe('SheetComponent', () => {
@@ -25,7 +26,12 @@ describe('SheetComponent', () => {
     const press = (at: Element) =>
       at.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     const click = (at: Element) => at.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    return { dialog, words, press, click, closed: () => fixture.componentInstance.closed() };
+    const host = fixture.componentInstance;
+    const keep = () => {
+      host.keeps.set(true);
+      fixture.detectChanges();
+    };
+    return { dialog, words, press, click, keep, closed: () => host.closed() };
   };
 
   it('closes on Escape, not when a file field inside was left without a file', () => {
@@ -55,6 +61,16 @@ describe('SheetComponent', () => {
 
     press(dialog);
     click(dialog);
+    expect(closed()).toBe(1);
+  });
+
+  it('keeps a form open on a click beside it, and closes it on Escape', () => {
+    const { dialog, press, click, keep, closed } = render();
+    keep();
+    press(dialog);
+    click(dialog);
+    expect(closed()).toBe(0);
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
     expect(closed()).toBe(1);
   });
 });
