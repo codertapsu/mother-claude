@@ -9,6 +9,13 @@
 //! adds; a plugin's MCP servers are named with their kind and host only (a
 //! header or an environment value can hold a secret). Mother Claude's own
 //! plugin is shown but changed only from *Sessions started elsewhere*.
+//!
+//! What a search finds are three kinds of things: the marketplaces' plugins,
+//! and from Anthropic's directory ([`directory`]) services on the internet
+//! and programs made for the Claude app, which no marketplace lists.
+
+pub mod directory;
+mod fetch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -525,43 +532,157 @@ pub fn parse_available(v: &Value) -> Vec<Available> {
         .collect()
 }
 
-/// The available plugins matching `q` (name, id, marketplace or
-/// description), most installed first, at most `limit`.
-pub fn search(all: &[Available], q: &str, limit: usize) -> (Vec<Available>, usize) {
-    let words: Vec<String> = q
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let mut hits: Vec<(u8, &Available)> = all
-        .iter()
-        .filter_map(|p| {
-            if words.is_empty() {
-                return Some((1, p));
+/// What an offer is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OfferKind {
+    /// A marketplace's plugin.
+    Plugin,
+    /// A service on the internet.
+    Connector,
+    /// A program made for the Claude app.
+    Extension,
+}
+
+/// Something a search found.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    pub kind: OfferKind,
+    /// `name@marketplace`, or the directory's id.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub marketplace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_count: Option<u64>,
+    /// Claude Code can have it on this computer, as far as the directory says.
+    pub works_here: bool,
+}
+
+impl From<&Available> for Offer {
+    fn from(p: &Available) -> Self {
+        Self {
+            kind: OfferKind::Plugin,
+            id: p.id.clone(),
+            name: p.name.clone(),
+            description: p.description.clone(),
+            marketplace: p.marketplace.clone(),
+            publisher: None,
+            install_count: p.install_count,
+            works_here: true,
+        }
+    }
+}
+
+impl From<&directory::Entry> for Offer {
+    fn from(e: &directory::Entry) -> Self {
+        Self {
+            kind: match e.kind() {
+                directory::Kind::Connector => OfferKind::Connector,
+                directory::Kind::Extension => OfferKind::Extension,
+            },
+            id: e.id.clone(),
+            name: e.name.clone(),
+            description: e.summary.clone(),
+            marketplace: String::new(),
+            publisher: e.publisher.clone(),
+            install_count: None,
+            works_here: e.connector().is_none_or(|c| c.works_here),
+        }
+    }
+}
+
+/// How well something fits a search: its name is that, starts with it, has
+/// all of it; or the rest about it does.
+fn fits(words: &[String], name: &str, rest: &str) -> Option<u8> {
+    if words.is_empty() {
+        return Some(1);
+    }
+    let name = name.to_lowercase();
+    let asked = words.join(" ");
+    let in_name = |w: &String| name.contains(w.as_str());
+    if name == asked {
+        return Some(4);
+    }
+    if words.iter().all(in_name) {
+        return Some(if name.starts_with(&asked) { 3 } else { 2 });
+    }
+    let rest = rest.to_lowercase();
+    let anywhere = |w: &String| in_name(w) || rest.contains(w.as_str());
+    words.iter().all(anywhere).then_some(1)
+}
+
+/// What a search found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub offers: Vec<Offer>,
+    /// How many there are of the kind asked for.
+    pub total: usize,
+    /// How many match of each kind.
+    pub plugins: usize,
+    pub connectors: usize,
+    pub extensions: usize,
+}
+
+/// Everything that matches `q` by its name, its maker or what it does, of
+/// one `kind` or of all: the best name first, then the most used. Plugins and
+/// the directory's entries are counted in different ways, so each is weighed
+/// among its own kind: the first of a hundred is as high as the first of a
+/// thousand.
+pub fn search(
+    plugins: &[Available],
+    entries: &[directory::Entry],
+    q: &str,
+    kind: Option<OfferKind>,
+    limit: usize,
+) -> Found {
+    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    let mut found = Found::default();
+    // (how well, the place among its kind, the offer)
+    let mut hits: Vec<(u8, f64, Offer)> = Vec::new();
+
+    let mut by_use: Vec<&Available> = plugins.iter().collect();
+    by_use.sort_by_key(|p| std::cmp::Reverse(p.install_count.unwrap_or(0)));
+    let most = by_use.len().max(1) as f64;
+    for (i, p) in by_use.iter().enumerate() {
+        let rest = format!("{} {}", p.id, p.description);
+        if let Some(level) = fits(&words, &p.name, &rest) {
+            found.plugins += 1;
+            hits.push((level, i as f64 / most, Offer::from(*p)));
+        }
+    }
+    for of in [directory::Kind::Connector, directory::Kind::Extension] {
+        let mut by_use: Vec<&directory::Entry> =
+            entries.iter().filter(|e| e.kind() == of).collect();
+        by_use.sort_by_key(|e| std::cmp::Reverse(e.popularity));
+        let most = by_use.len().max(1) as f64;
+        for (i, e) in by_use.iter().enumerate() {
+            let maker = e.publisher.as_deref().unwrap_or_default();
+            let rest = format!("{maker} {} {}", e.summary, e.description);
+            if let Some(level) = fits(&words, &e.name, &rest) {
+                match of {
+                    directory::Kind::Connector => found.connectors += 1,
+                    directory::Kind::Extension => found.extensions += 1,
+                }
+                hits.push((level, i as f64 / most, Offer::from(*e)));
             }
-            let name = p.name.to_lowercase();
-            let rest = format!("{} {} {}", p.id, p.marketplace, p.description).to_lowercase();
-            let all_match = words.iter().all(|w| name.contains(w) || rest.contains(w));
-            all_match.then(|| (u8::from(words.iter().all(|w| name.contains(w))) + 1, p))
-        })
-        .collect();
-    let total = hits.len();
-    hits.sort_by(|(ra, a), (rb, b)| {
-        rb.cmp(ra)
-            .then(
-                b.install_count
-                    .unwrap_or(0)
-                    .cmp(&a.install_count.unwrap_or(0)),
-            )
-            .then(a.name.cmp(&b.name))
+        }
+    }
+    hits.retain(|(_, _, o)| kind.is_none_or(|k| k == o.kind));
+    found.total = hits.len();
+    hits.sort_by(|(la, pa, a), (lb, pb, b)| {
+        lb.cmp(la)
+            // (One program may be listed once for each system.)
+            .then(b.works_here.cmp(&a.works_here))
+            .then(pa.total_cmp(pb))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    (
-        hits.into_iter()
-            .take(limit)
-            .map(|(_, p)| p.clone())
-            .collect(),
-        total,
-    )
+    found.offers = hits.into_iter().take(limit).map(|(_, _, o)| o).collect();
+    found
 }
 
 /// One account's catalog and when it was read (ms).
@@ -663,35 +784,108 @@ pub async fn overview(
     }))
 }
 
-/// The catalog's plugins matching `q`, each marked when installed.
-pub async fn available(state: &AppState, account: Option<&str>, q: &str) -> ApiResult<Value> {
+/// The marketplaces' plugins, as Claude Code lists them.
+async fn catalog(
+    state: &AppState,
+    account: Option<&str>,
+) -> ApiResult<std::sync::Arc<Vec<Available>>> {
     let key = account.unwrap_or("").to_string();
     let now = crate::claude::registry::now_ms();
-    let catalog = match state.plugin_catalogs.get(&key, now) {
-        Some(c) => c,
-        None => {
-            let env = account_env(state, account)?;
-            let out = run(
-                &args(&["plugin", "list", "--json", "--available"]),
-                &env,
-                None,
-                CHANGE_TIMEOUT,
-            )
-            .await?;
-            if !out.ok {
-                return Err(failed(&out));
-            }
-            let v = serde_json::from_str::<Value>(out.stdout.trim()).map_err(|_| {
-                ApiError::unprocessable(
-                    "plugin_cli_unreadable",
-                    "Claude Code's catalog of plugins could not be read.",
-                )
-            })?;
-            state.plugin_catalogs.put(&key, now, parse_available(&v))
+    if let Some(c) = state.plugin_catalogs.get(&key, now) {
+        return Ok(c);
+    }
+    let env = account_env(state, account)?;
+    let out = run(
+        &args(&["plugin", "list", "--json", "--available"]),
+        &env,
+        None,
+        CHANGE_TIMEOUT,
+    )
+    .await?;
+    if !out.ok {
+        return Err(failed(&out));
+    }
+    let v = serde_json::from_str::<Value>(out.stdout.trim()).map_err(|_| {
+        ApiError::unprocessable(
+            "plugin_cli_unreadable",
+            "Claude Code's catalog of plugins could not be read.",
+        )
+    })?;
+    Ok(state.plugin_catalogs.put(&key, now, parse_available(&v)))
+}
+
+/// Everything that can be added and matches `q`: plugins, connectors and
+/// desktop extensions. The directory being out of reach leaves the plugins.
+pub async fn available(
+    state: &AppState,
+    account: Option<&str>,
+    q: &str,
+    kind: Option<OfferKind>,
+) -> ApiResult<Value> {
+    let (catalog, listing) = tokio::join!(catalog(state, account), directory::listing(state));
+    let catalog = catalog?;
+    let found = search(&catalog, &listing.entries, q, kind, SEARCH_LIMIT);
+    Ok(json!({
+        "plugins": found.offers,
+        "total": found.total,
+        "catalog": catalog.len() + listing.entries.len(),
+        "kinds": {
+            "plugin": found.plugins,
+            "connector": found.connectors,
+            "extension": found.extensions,
+        },
+        "directory": listing.standing,
+    }))
+}
+
+/// Everything about one of the directory's entries, for the window that adds
+/// it.
+pub async fn entry(state: &AppState, id: &str) -> ApiResult<Value> {
+    let e = state.plugin_directory.entry(id).await.ok_or_else(|| {
+        ApiError::not_found(
+            "entry_not_found",
+            "Anthropic's directory has no such entry.",
+        )
+    })?;
+    let mut v = json!({
+        "kind": e.kind(),
+        "id": e.id,
+        "name": e.name,
+        "summary": e.summary,
+        "description": e.description,
+        "publisher": e.publisher,
+        "links": e.links,
+        "page": e.page(),
+        "tools": e.tools,
+    });
+    match &e.what {
+        directory::What::Connector(c) => {
+            v["connector"] = json!({
+                "host": c.url.as_deref().and_then(host_of),
+                "choices": c.choices,
+                "fields": c.fields,
+                "asksForAddress": c.url.is_none() && c.choices.is_empty() && c.template.is_none(),
+                "addressHelp": c.url_help,
+                "client": c.client,
+                "signsIn": c.signs_in,
+                "worksHere": c.works_here,
+            });
         }
-    };
-    let (hits, total) = search(&catalog, q, SEARCH_LIMIT);
-    Ok(json!({ "plugins": hits, "total": total, "catalog": catalog.len() }))
+        directory::What::Extension(x) => {
+            v["extension"] = json!({
+                "version": x.version,
+                "size": x.size,
+                "repository": x.repository,
+                "appPage": e.app_page(),
+            });
+        }
+    }
+    Ok(v)
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    url.host_str().map(str::to_string)
 }
 
 fn args(a: &[&str]) -> Vec<String> {

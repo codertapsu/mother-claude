@@ -169,30 +169,74 @@ fn marketplaces_say_where_they_come_from() {
 fn offer(id: &str, description: &str, installs: u64) -> Available {
     Available {
         id: id.into(),
-        name: id.split('@').next().unwrap().into(),
+        name: id.split('@').next().unwrap_or("").into(),
         description: description.into(),
-        marketplace: "m".into(),
+        marketplace: id.split_once('@').map_or("", |(_, m)| m).into(),
         install_count: Some(installs),
     }
+}
+
+fn found(f: &Found) -> Vec<&str> {
+    f.offers.iter().map(|o| o.name.as_str()).collect()
 }
 
 #[test]
 fn the_catalog_is_searched_by_name_first_then_most_installed() {
     let all = vec![
         offer("figma@m", "Design files", 10),
-        offer("pixel@m", "Works with Figma frames", 500),
-        offer("postman@m", "API testing", 900),
-        offer("figma-tokens@m", "Tokens", 20),
+        offer("notion@m", "Notes, also from Figma", 900),
+        offer("figma-extra@m", "More", 50),
+        offer("postman@m", "API testing", 500),
     ];
-    let (hits, total) = search(&all, "figma", 10);
-    assert_eq!(total, 3);
-    let ids: Vec<&str> = hits.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["figma-tokens@m", "figma@m", "pixel@m"]);
-    let (hits, total) = search(&all, "", 2);
-    assert_eq!(total, 4);
-    assert_eq!(hits[0].id, "postman@m");
-    let (hits, _) = search(&all, "api TESTING", 10);
-    assert_eq!(hits.len(), 1);
+    let f = search(&all, &[], "figma", None, 10);
+    assert_eq!(found(&f), ["figma", "figma-extra", "notion"]);
+    assert_eq!((f.total, f.plugins), (3, 3));
+    let f = search(&all, &[], "", None, 2);
+    assert_eq!(found(&f), ["notion", "postman"]);
+    assert_eq!(f.total, 4);
+    assert_eq!(
+        found(&search(&all, &[], "api TESTING", None, 10)),
+        ["postman"]
+    );
+}
+
+/// What the person asked for: Blender is in Anthropic's directory, and in no
+/// marketplace.
+#[test]
+fn connectors_and_extensions_are_found_beside_the_plugins() {
+    use directory::tests as entries;
+    let plugins = vec![
+        offer("blender-toolkit@m", "Scripts for Blender", 9000),
+        offer("slack@m", "Slack for Claude Code", 100),
+        offer("render@m", "Works with Blender", 20),
+    ];
+    let known = [
+        entries::entry(entries::slack()),
+        entries::entry(entries::airtable()),
+        entries::entry(entries::blender()),
+    ];
+    let f = search(&plugins, &known, "Blender", None, 10);
+    assert_eq!(found(&f), ["Blender", "blender-toolkit", "render"]);
+    assert_eq!((f.plugins, f.connectors, f.extensions), (2, 0, 1));
+    let blender = &f.offers[0];
+    assert_eq!(blender.kind, OfferKind::Extension);
+    assert_eq!(blender.publisher.as_deref(), Some("Blender Lab"));
+    assert!(blender.works_here);
+
+    // By its maker; one kind alone, the others still counted.
+    assert_eq!(
+        found(&search(&plugins, &known, "blender lab", None, 10)),
+        ["Blender"]
+    );
+    let f = search(&plugins, &known, "blender", Some(OfferKind::Plugin), 10);
+    assert_eq!(found(&f), ["blender-toolkit", "render"]);
+    assert_eq!((f.total, f.extensions), (2, 1));
+
+    // One kind does not push the others down for counting in thousands.
+    let f = search(&plugins, &known, "", None, 3);
+    assert_eq!(found(&f), ["Blender", "blender-toolkit", "Slack"]);
+    let airtable = search(&plugins, &known, "airtable", None, 1);
+    assert!(!airtable.offers[0].works_here, "the directory says so");
 }
 
 #[test]

@@ -424,11 +424,120 @@ async fn plugins_are_managed_through_claude_code_from_the_desktop_only() {
     );
 }
 
+// ─────────────────────────────── the directory ───────────────────────────────
+
+const SLACK: &str = "597f662f-36de-437e-836e-5a81013cbfbe";
+const BLENDER: &str = "ant.dir.gh.blender.blender-mcp";
+const FILES: &str = "ant.dir.gh.acme.files";
+
+fn directory(kind: &str) -> Value {
+    let connector = |id: &str, name: &str, works: &str, remote: Value| {
+        json!({"id": id, "name": name, "one_liner": format!("{name} for Claude"),
+               "works_with": ["claude", works], "popularity_score": 9000, "remote": remote})
+    };
+    if kind == "local" {
+        return json!({ "servers": [
+            {"id": BLENDER, "name": "Blender", "one_liner": "Blender's Python API", "popularity_score": 9875,
+             "author": {"name": "Blender Lab", "url": "https://www.blender.org/lab/"},
+             "local": {"version": "1.0.1", "size": 5553493, "platforms": [],
+                       "repository_url": "https://projects.blender.org/lab/blender_mcp"}},
+            {"id": FILES, "name": "Acme Files", "one_liner": "Reads files", "popularity_score": 10,
+             "author": {"name": "Acme"},
+             "local": {"version": "2.0.0", "size": 100, "platforms": ["darwin", "linux", "win32"],
+                       "repository_url": "https://github.com/acme/files"}},
+        ]});
+    }
+    let mut slack = connector(
+        SLACK,
+        "Slack",
+        "claude-code",
+        json!({"url": "https://mcp.slack.com/mcp", "is_authless": false}),
+    );
+    slack["claude_code_copy_text"] = json!(
+        "claude mcp add --transport http --client-id 1601.8899 --callback-port 3118 slack-signs-in \
+         https://mcp.slack.com/mcp"
+    );
+    json!({ "servers": [
+        slack,
+        connector("dd", "Datadog", "claude-code", json!({"is_authless": true, "url_options": [
+            {"url": "https://mcp.datadoghq.com/mcp", "label": "US1"},
+            {"url": "https://mcp.us3.datadoghq.com/mcp", "label": "US3"}]})),
+        connector("sf", "Snowflake down", "claude-code", json!({"is_authless": false,
+            "url_regex": "^https://[a-z0-9.-]+\\.snowflakecomputing\\.com/",
+            "required_fields": [{"field": "url", "source_url": "https://docs.snowflake.com/a"},
+                {"field": "custom_oauth_client_id", "required": true},
+                {"field": "custom_oauth_client_secret"}]})),
+        connector("at", "Airtable", "claude-api", json!({"url": "https://mcp.airtable.com/mcp"})),
+        connector("no", "Denied", "claude-code", json!({"url": "https://mcp.denied.example/mcp"})),
+        connector("wt", "Waits", "claude-code", json!({"url": "https://mcp.waits.example/mcp"})),
+    ]})
+}
+
+/// Stands in for Anthropic's directory: its address.
+async fn stand_in() -> String {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+    let app = axum::Router::new().route(
+        "/directory/servers",
+        axum::routing::get(|Query(q): Query<HashMap<String, String>>| async move {
+            axum::Json(directory(&q["type"]))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+async fn app_with_a_directory() -> App {
+    let a = app().await;
+    let base = stand_in().await;
+    a.st.plugin_directory.use_base(&format!("{base}/directory"));
+    a
+}
+
 /// A call that has to work: its answer.
 async fn ok(a: &App, method: &str, path: &str, body: Option<Value>) -> Value {
     let (s, v) = a.call(method, path, body).await;
     assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
     v
+}
+
+/// A call that has to be refused, and with what code.
+async fn no(a: &App, method: &str, path: &str, body: Option<Value>) -> String {
+    let (s, v) = a.call(method, path, body).await;
+    assert!(s.is_client_error(), "{method} {path}: {s} {v}");
+    v["error"]["code"].as_str().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn what_no_marketplace_has_is_found_in_the_directory() {
+    let _one = alone().await;
+    let a = app_with_a_directory().await;
+
+    // What the person asked for: found here, though no marketplace has it.
+    let v = ok(&a, "GET", "/plugins/available?q=blender", None).await;
+    assert_eq!(v["plugins"][0]["name"], "Blender");
+    assert_eq!(v["plugins"][0]["kind"], "extension");
+    assert_eq!(v["directory"], "read");
+    assert_eq!(
+        v["kinds"],
+        json!({"plugin": 0, "connector": 0, "extension": 1})
+    );
+    let v = ok(&a, "GET", "/plugins/available?kind=connector", None).await;
+    assert_eq!(
+        (v["total"].clone(), v["catalog"].clone()),
+        (json!(6), json!(11))
+    );
+
+    let v = ok(&a, "GET", &format!("/plugins/directory/{SLACK}"), None).await;
+    assert_eq!(v["connector"]["host"], "mcp.slack.com");
+    let v = ok(&a, "GET", &format!("/plugins/directory/{BLENDER}"), None).await;
+    assert_eq!(v["extension"]["version"], "1.0.1");
+    assert_eq!(
+        no(&a, "GET", "/plugins/directory/none", None).await,
+        "entry_not_found"
+    );
 }
 
 /// Everything the audit has.

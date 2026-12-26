@@ -333,6 +333,8 @@ pub fn run() {
     app_state.autostart.enable_for_real();
     // The ChatGPT app's Codex (a test uses its own stand-in).
     app_state.chatgpt.enable_for_real();
+    // The Plugins page reads Anthropic's directory (tests name a stand-in).
+    app_state.plugin_directory.enable_for_real();
     // Claude Code is asked for its list of models (never in a test).
     app_state.model_list.enable_for_real();
     // A deleted conversation's temporary files go too (tests name their own).

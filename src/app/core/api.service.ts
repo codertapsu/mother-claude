@@ -880,7 +880,7 @@ export class ApiService {
   /** `GET /api/plugins/available?q=`: the marketplaces' plugins matching,
    * most installed first. */
   async searchPlugins(query: string, account?: string): Promise<CatalogView> {
-    const q = new URLSearchParams({ q: query });
+    const q = new URLSearchParams({ q: query, kind: 'plugin' });
     if (account) q.set('account', account);
     return normalizeCatalog(await this.req<unknown>(`/plugins/available?${q.toString()}`));
   }

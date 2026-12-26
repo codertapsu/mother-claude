@@ -138,6 +138,9 @@ pub struct Inner {
     /// The catalogs of plugins the marketplaces offer, read lately
     /// (`claude/plugins.rs`, docs/PLUGINS.md).
     pub plugin_catalogs: crate::claude::plugins::Catalogs,
+    /// Anthropic's directory of connectors and desktop extensions; nothing is
+    /// asked until the app turns it on (`claude/plugins/directory.rs`).
+    pub plugin_directory: crate::claude::plugins::directory::Directory,
     /// tmux sockets/panes. B4 (`claude/tmux.rs`).
     pub tmux: TmuxState,
     /// Web Push. B5 (`server/push.rs`).
@@ -271,6 +274,7 @@ impl Inner {
             hooks: HookHub::load(data_dir),
             plugin: PluginManager::new(),
             plugin_catalogs: Default::default(),
+            plugin_directory: Default::default(),
             tmux: TmuxState::new(),
             push: PushService::new(data_dir),
             usage: UsageStore::new(data_dir),

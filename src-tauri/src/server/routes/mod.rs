@@ -320,6 +320,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/plugins/marketplaces", post(plugins::add_marketplace))
         .route("/plugins/marketplaces/{name}", delete(plugins::remove_marketplace))
         .route("/plugins/reload", post(plugins::reload_everywhere))
+        .route("/plugins/directory/{id}", get(plugins::entry))
         // ── skills: for a session, a project, every session (docs/SKILLS.md) ──
         .route(
             "/skills",

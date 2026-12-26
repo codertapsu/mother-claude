@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::Body;
-use crate::claude::plugins::{self, Change, Scope};
+use crate::claude::plugins::{self, Change, OfferKind, Scope};
 use crate::server::auth::{Authed, DesktopOnly};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
@@ -28,8 +28,12 @@ pub struct ListQuery {
     pub account: Option<String>,
     /// A project folder to see its own plugins from.
     pub project: Option<String>,
-    /// A search of the catalog.
+    /// A search of what can be added.
     pub q: Option<String>,
+    /// `plugin`, `connector` or `extension` (none: all of them).
+    pub kind: Option<OfferKind>,
+    /// The person asks once more for what could not be read just now.
+    pub again: bool,
 }
 
 fn project_of(state: &AppState, raw: Option<&str>) -> ApiResult<Option<std::path::PathBuf>> {
@@ -52,17 +56,31 @@ pub async fn list(
     ))
 }
 
-/// `GET /api/plugins/available?q=&account=` → `{plugins, total, catalog}`:
-/// the marketplaces' plugins matching the search, most installed first.
+/// `GET /api/plugins/available?q=&kind=&account=` → `{plugins, total,
+/// catalog, kinds, directory}`: the plugins, connectors and extensions that
+/// match, the best name first, then the most used.
 pub async fn available(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     let search: String = q.q.unwrap_or_default().chars().take(200).collect();
+    if q.again {
+        state.plugin_directory.try_again();
+    }
     Ok(Json(
-        plugins::available(&state, q.account.as_deref(), &search).await?,
+        plugins::available(&state, q.account.as_deref(), &search, q.kind).await?,
     ))
+}
+
+/// `GET /api/plugins/directory/{id}`: everything about a connector or an
+/// extension of Anthropic's directory.
+pub async fn entry(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(plugins::entry(&state, &id).await?))
 }
 
 #[derive(Debug, Default, Deserialize)]
