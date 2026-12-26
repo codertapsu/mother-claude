@@ -392,6 +392,12 @@ impl Inventory {
         self.programs.look_if_old(state);
     }
 
+    /// Look for one of them now, whatever was known of it: somebody says they
+    /// just installed it.
+    pub async fn look_again(&self, program: &str) {
+        self.programs.look_again(program).await;
+    }
+
     /// What this computer has, as it was last read ([`here`]); none before
     /// the first time. For somebody who waits for nothing.
     pub fn last_here(&self) -> Option<Arc<Resources>> {

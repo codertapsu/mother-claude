@@ -205,13 +205,27 @@ impl Programs {
         if here && old && !self.looking.swap(true, Ordering::SeqCst) {
             let state = state.clone();
             tokio::spawn(async move {
-                let path = std::env::var_os("PATH").unwrap_or_default();
-                let found = look(&path).await;
+                let found = look(&crate::proc::path()).await;
                 let programs = &state.machines.resources.programs;
                 *lock(&programs.known) = Some((Instant::now(), found));
                 programs.looking.store(false, Ordering::SeqCst);
                 crate::machines::publish(&state, "resources");
             });
+        }
+    }
+
+    /// Look for one of the list now, whatever was known of it: somebody says
+    /// they just installed it, or a newer version.
+    pub async fn look_again(&self, name: &str) {
+        let here = matches!(&*lock(&self.source), Source::Here);
+        let Some(k) = LIST.iter().find(|k| here && k.name == name) else {
+            return;
+        };
+        // Its installer may have made a folder of its own for it.
+        let _ = tokio::task::spawn_blocking(crate::proc::look_for_new_folders).await;
+        let found = find(k, &crate::proc::path(), apples_tools_are_there().await).await;
+        if let Some((_, all)) = lock(&self.known).as_mut() {
+            renew(all, name, found);
         }
     }
 
@@ -230,6 +244,13 @@ impl Programs {
         }
         Some(found)
     }
+}
+
+/// `found` in place of what was known of `name`, in the list's order.
+fn renew(all: &mut Vec<Program>, name: &str, found: Option<Program>) {
+    all.retain(|p| p.name != name);
+    all.extend(found);
+    all.sort_by_key(|p| LIST.iter().position(|k| k.name == p.name));
 }
 
 /// The programs of the list on `path`, in its order.
@@ -276,7 +297,7 @@ async fn find(k: &Known, path: &OsStr, apple: bool) -> Option<Program> {
 }
 
 /// The programs of these names on `path`, in its order.
-fn on_path(files: &[&str], path: &OsStr) -> Vec<PathBuf> {
+pub fn on_path(files: &[&str], path: &OsStr) -> Vec<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {
@@ -446,6 +467,33 @@ mod tests {
         assert_eq!(v("no numbers here"), "");
         let adb = "Android Debug Bridge version 1.0.41\nVersion 37.0.3-16887417\n";
         assert_eq!(version_in(adb, "Version ").unwrap(), "37.0.3-16887417");
+    }
+
+    #[test]
+    fn a_program_looked_for_again_takes_its_old_place() {
+        let p = |name: &str, version: &str| Program {
+            name: name.into(),
+            label: name.into(),
+            version: Some(version.into()),
+            running: None,
+        };
+        let mut all = vec![p("git", "2.1"), p("node", "18.0.0"), p("uv", "0.1")];
+        all.sort_by_key(|p| LIST.iter().position(|k| k.name == p.name));
+        let order: Vec<String> = all.iter().map(|p| p.name.clone()).collect();
+        renew(&mut all, "node", Some(p("node", "24.18.0")));
+        assert!(all.contains(&p("node", "24.18.0")) && !all.contains(&p("node", "18.0.0")));
+        assert_eq!(
+            all.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            order.iter().collect::<Vec<_>>()
+        );
+        // Gone, and there again.
+        renew(&mut all, "node", None);
+        assert_eq!(all.len(), 2);
+        renew(&mut all, "node", Some(p("node", "24.18.0")));
+        assert_eq!(
+            all.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            order.iter().collect::<Vec<_>>()
+        );
     }
 
     #[test]
