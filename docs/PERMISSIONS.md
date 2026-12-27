@@ -153,6 +153,12 @@ A team's own steps are not permissions (docs/TEAMS.md):
   later, is the consent for its roles to ask it and to read what it said. What
   its tools did and returned, a message to it and any other session are cards
   as ever, and so is everything while the permissions are paused.
+- **Tools of other apps** (docs/TEAMS.md): of the ones a team's template names,
+  whoever starts the team says which its roles use without a card, by their exact
+  names and with the dangerous right. It holds for that team's roles alone, is
+  changed on the team's page, and is answered where your permissions are, call by
+  call: never for one that names a place Mother Claude guards, such as Claude Code's
+  settings, nor while the permissions are paused.
 - **A goal's plan, a review's verdict and a goal's final verdict** are the
   team's own: states on the board, given by the lead, a role that reviews
   or you (on the goal's or the task's sheet), never a card, and no

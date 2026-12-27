@@ -50,11 +50,13 @@ principal is the paired key the connection authenticated (see
 | MCP token `mcm_…` — new on every launch, a 0600 file                    | Claude Code's sessions, through the plugin        | only local, only `/mcp`             | the session whose process holds the connection ([MCP.md](docs/MCP.md)); never a route, never dangerous by itself                                         |
 | ChatGPT token `mcg_…` — one for each conversation, kept in memory       | the Codex Mother Claude runs                      | only local, only `/mcp`             | that conversation, only on a connection that Codex holds ([ChatGPT](#chatgpt-beside-claude))                                                             |
 | browser token `mcx_…` — pinned to the extension's id                    | a paired browser                                  | only local, only `/ws/browser`      | Extension: its own channel ([BROWSER.md](docs/BROWSER.md)); never the HTTP routes                                                                        |
+| file address `mct_…` — one for each file a page plays or saves, in memory | the page that asked for it                      | the way it was asked for, only `GET /api/media` | none: that one file, while whoever asked may still ask (*Teams of sessions*)                                                                       |
 | machine key — Ed25519, kept in the OS secret store                      | your other computers, once paired                 | only on the Machines transport      | Peer: the peer routes, with the grants this computer gave it ([Machines](#machines-your-other-computers))                                                |
 
 Tokens travel as `Authorization: Bearer`. `?token=` is accepted only from a
 local request (local scripts, SSE), so no token ever rides in a URL through a
-tunnel or across the LAN. WebSockets authenticate with their first frame
+tunnel or across the LAN; the one address that carries a secret stands for a
+single file (`mct_…`, in its query, which no log writes). WebSockets authenticate with their first frame
 (within 5 s: a rejected or empty token closes the socket with 4401, a missing
 or late one with 4408 so the client retries); an upgrade whose `Origin` is
 neither local nor the page's own host is refused, and a device may hold at most
@@ -581,6 +583,23 @@ This is what a team adds.
   what their tools did and returned is a card —, and one that runs without
   permission prompts is asked so only when whoever named it has the dangerous
   right.
+- **Tools of other apps.** A template names the ones its roles use, and that
+  allows none: it may come from a file or a session. You tick, as you start the
+  team, which run without a card — by exact name, with the dangerous right, for
+  that team's roles alone. For the sessions Mother Claude runs, each call is decided
+  as it is made, in every permission mode but *Bypass permissions*, which asks about
+  nothing: a tick taken back holds from the next one on. A call that names a place
+  Mother Claude guards (Claude Code's settings, its own data, a startup file) asks
+  all the same, and so does each one while permissions are paused. On a paired
+  computer they need its *Dangerous* permission at each call.
+- **Files a team delivered** are read by the path its board kept, only once
+  Mother Claude found them, and never one whose name usually holds secrets or
+  one in a config directory or our data folder. A player and a download send no
+  sign-in, so a film is served from an address of its own: 32 random bytes that
+  stand for that file, for the device that asked over the way it asked, for an
+  hour after its last use and twelve at most, and no longer once the device is
+  revoked or the file is another one. Text comes escaped; a web page is only
+  ever saved.
 - **A team that works for another.** The lead of the leading team approves
   its plans, answers its questions and judges its work, and changes nothing
   else of it. You start each team, and say which one it works for and what it

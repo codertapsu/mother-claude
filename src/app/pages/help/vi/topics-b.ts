@@ -885,7 +885,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         intro:
           'Những gì các nhóm đang chạy của bạn chờ ở bạn nằm trong một danh sách, **Cần bạn**: đứng đầu thẻ **Nhóm** (của mọi nhóm, mỗi mục kèm nhóm của nó) và trên trang của một nhóm (của riêng nhóm đó, phía trên các vai trò). Mục **Nhóm** trên menu và thẻ **Nhóm** trên điện thoại cho biết có bao nhiêu.',
         points: [
-          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Nhóm được đề nghị** (**Bắt đầu hoặc từ chối**), **Chờ một nhóm** (**Mở nhóm đó**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**), **Chờ một máy tính** (**Xem các lệnh kiểm tra**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
+          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Nhóm được đề nghị** (**Bắt đầu hoặc từ chối**), **Chờ một nhóm** (**Mở nhóm đó**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**), **Việc ở nơi khác** (**Xong**), **Chờ một máy tính** (**Xem các lệnh kiểm tra**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
           'Trên trang của một nhóm, nút trả lời ngay tại đó; trên thẻ **Nhóm**, nút mở trang của nhóm tại mục tiêu, tác vụ hoặc đề nghị đó. Thẻ của mỗi nhóm cho biết có bao nhiêu mục là của nó, chẳng hạn **2 cần bạn**.',
           'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu, và một lời nhắc nếu nó vẫn còn chờ sau khoảng thời gian bạn chọn ở **Những gì vẫn cần bạn** trong **Nhóm › Công suất › Cài đặt** (một giờ, trừ khi bạn đổi).',
           'Danh sách được tính từ bảng tác vụ và nhóm mỗi lần được đọc: nó vẫn còn sau khi khởi động lại và giống nhau trên mọi thiết bị. Một nhóm đã dừng không cần gì.',
@@ -908,7 +908,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Tác vụ đi qua các cột **Cần làm**, **Đã nhận**, **Đang làm**, **Xem xét**, **Xong**, **Thất bại** và **Đã hủy**. Trên điện thoại, ô chọn **Trạng thái** hiện từng cột một.',
           'Khi bảng đã có mục tiêu, mỗi mục tiêu có một làn riêng: trạng thái, số tác vụ đã xong, và các tác vụ của nó. Mục tiêu đã kết thúc được thu gọn sẵn; nút trước tiêu đề của nó để thu gọn hoặc mở ra. **Tác vụ không thuộc mục tiêu nào** nằm cuối cùng.',
           'Trưởng nhóm viết các tác vụ, còn các phiên vai trò báo cáo về tác vụ của mình. Bạn cũng có thể thêm mục tiêu và tác vụ.',
-          'Ô của mỗi tác vụ cho biết điều gì đang giữ nó lại: **chờ kế hoạch**, **chờ #3** (một tác vụ mà nó dựa trên), **chờ gộp #3** (tác vụ đó đã xong nhưng kết quả chưa được gộp), **chờ mục tiêu #2** (một mục tiêu mà mục tiêu của nó làm sau), **không bắt đầu được** (một tác vụ mà nó dựa trên đã kết thúc mà chưa xong, hoặc một mục tiêu mà mục tiêu của nó làm sau đã bị hủy), **được đề xuất**, **cần một quyết định** (hoặc **cần bạn**), **bị chặn**, và khi đã xong thì **chờ gộp**, cùng **còn băn khoăn** nếu nó còn điều băn khoăn.',
+          'Ô của mỗi tác vụ cho biết điều gì đang giữ nó lại: **chờ kế hoạch**, **chờ #3** (một tác vụ mà nó dựa trên), **chờ gộp #3** (tác vụ đó đã xong nhưng kết quả chưa được gộp), **chờ mục tiêu #2** (một mục tiêu mà mục tiêu của nó làm sau), **không bắt đầu được** (một tác vụ mà nó dựa trên đã kết thúc mà chưa xong, hoặc một mục tiêu mà mục tiêu của nó làm sau đã bị hủy), **được đề xuất**, **cần một quyết định** (hoặc **cần bạn**), **xem lại lúc 14:30** (vai trò của nó đã tạm gác đến lúc đó, vì một việc bên ngoài), **chờ bạn ở nơi khác**, **bị chặn**, và khi đã xong thì **chờ gộp**, cùng **còn băn khoăn** nếu nó còn điều băn khoăn.',
           'Làn của một mục tiêu ghi **sau mục tiêu #2** khi các tác vụ của nó đang chờ mục tiêu đó, và **một câu hỏi cho bạn** khi trưởng nhóm hỏi bạn về nó.',
           'Tác vụ ở cột **Xem xét** cho biết việc xem xét nó đang ở đâu: **bước 2**, **cần bạn xem xét**, **cần phán quyết** hoặc **đang kiểm tra**. Tác vụ bị một lần xem xét trả lại ghi **bị trả lại**, còn tác vụ trượt cổng kiểm tra ghi **kiểm tra trượt**. Tác vụ xem xét nằm dưới tác vụ mà nó xem xét (**việc xem xét**), lần xem xét cuối của một mục tiêu nằm ở đầu làn của mục tiêu đó, và cả hai đều không được tính vào số tác vụ của bảng.',
         ],
@@ -1192,6 +1192,46 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Khi ChatGPT chạy một vai trò, câu trả lời của phiên có thể đến ChatGPT, tức là được gửi đến OpenAI. Những gì một vai trò hỏi một cuộc trò chuyện ChatGPT cũng vậy. Trang bắt đầu nhóm nói rõ điều này.',
           'Một phiên chạy không hỏi quyền được đánh dấu ở nơi bạn thêm nó: nó làm theo điều một vai trò yêu cầu mà không hỏi bạn.',
           'Khi bạn tạm dừng những gì được phép mà không hỏi, các câu hỏi của nhóm cũng là thẻ.',
+        ],
+      },
+      {
+        heading: 'Công cụ của ứng dụng khác',
+        intro:
+          'Một vai trò có thể làm việc với một ứng dụng của bạn mà Claude Code kết nối qua máy chủ MCP: một xưởng phim, một trình theo dõi vấn đề, một cửa hàng. Mẫu nêu các công cụ mà vai trò dùng, còn bạn chọn công cụ nào chạy không cần hỏi.',
+        steps: [
+          'Trong **Bắt đầu một nhóm**, xem mục **Công cụ của ứng dụng khác**. Mục này có khi mẫu nêu công cụ.',
+          'Đánh dấu những công cụ nhóm được dùng mà không hỏi bạn mỗi lần, hoặc nhấn **Tất cả** cho cả một ứng dụng.',
+          'Bắt đầu nhóm. Để thay đổi về sau, nhấn **Đổi…** cạnh **Công cụ của ứng dụng khác** trên trang của nhóm: thay đổi có hiệu lực ngay.',
+        ],
+        points: [
+          'Công cụ bạn không đánh dấu sẽ hỏi bạn ở mỗi lần gọi. Lần gọi nhắc tới nơi Mother Claude canh giữ, như cài đặt của Claude Code, cũng vậy, và mọi lần gọi khi bạn tạm dừng những gì được phép mà không hỏi.',
+          'Vai trò ở chế độ **Bỏ qua quyền** không hỏi gì cả: nó dùng mọi công cụ, dù có đánh dấu hay không.',
+          'Lưu hay nhập một mẫu không cho phép điều gì: chỉ bạn cho phép, khi bắt đầu nhóm hoặc trên trang của nhóm. Việc này cần ứng dụng máy tính, hoặc một thiết bị bạn đã cho phép thực hiện thao tác nguy hiểm.',
+          'Khi một tài khoản không có máy chủ MCP tên như vậy, trang bắt đầu nhóm nói rõ. Hãy thêm máy chủ đó vào Claude Code trước, nếu không mọi lần gọi đều thất bại.',
+          'Bạn nêu các công cụ trong trình soạn mẫu, theo đúng tên của chúng (`mcp__studio__film_status`), mỗi công cụ kèm việc nó dùng để làm và ai dùng.',
+          'Chúng dành cho các vai trò do Claude chạy. ChatGPT có các máy chủ riêng.',
+        ],
+      },
+      {
+        heading: 'Công việc chờ một điều bên ngoài',
+        intro:
+          'Có công việc chờ một điều mà nhóm không tự làm được: một bản dựng phim, một lần triển khai, một lần duyệt trong ứng dụng khác. Vai trò tạm gác tác vụ đến một giờ nhất định rồi xem lại.',
+        points: [
+          'Trong lúc đó không có gì chạy cho nó và không ai bị nhắc. Ô của nó ghi **xem lại lúc 14:30**, và tác vụ cho biết nó chờ điều gì.',
+          'Nhấn **Xem lại ngay** trên tác vụ để vai trò tiếp tục ngay, kèm một ghi chú nếu bạn muốn.',
+          'Khi nó chờ bạn, **Cần bạn** cho biết bạn cần làm gì ở nơi khác, kèm liên kết đến chỗ đó, và điện thoại của bạn được báo một lần. Hãy làm việc đó, rồi nhấn **Xong**: công việc tiếp tục ngay. Nếu không, nó tự tiếp tục khi vai trò xem lại. Việc đó ở lại trong danh sách cho đến khi bạn hoặc vai trò nói là đã xong.',
+          'Vai trò giữ tác vụ và không nhận tác vụ khác trong lúc đó. Muốn làm hai việc như vậy cùng lúc, hãy cho mẫu hai vai trò cùng loại.',
+        ],
+      },
+      {
+        heading: 'Phim và các tệp khác trong kết quả',
+        intro:
+          'Trong **Kết quả** của một mục tiêu, và trên từng tác vụ, một bộ phim hoặc bản ghi âm mà nhóm giao được phát ngay tại chỗ, trên điện thoại cũng vậy.',
+        points: [
+          'Phim MP4 và WebM cùng bản ghi âm M4A, MP3 và WAV phát được, và bạn có thể tua, dù tệp lớn đến đâu.',
+          '**Lưu thành…** lưu mọi tệp mà một tác vụ giao, kể cả tệp Mother Claude không hiển thị, như một trang web hay một tệp PDF.',
+          'Phim ở máy tính khác được đưa về đây khi bạn nhấn **Đưa về đây** hoặc **Lưu thành…**: trang cho biết đã về được bao nhiêu.',
+          'Nếu trình duyệt của bạn không phát được, hãy lưu lại rồi mở bằng một trình phát.',
         ],
       },
       {

@@ -3801,7 +3801,7 @@ const TOPICS: HelpTopicSource[] = [
         intro:
           "What your running teams wait for from you is one list, **Needs you**: first on the **Teams** tab (every team's, each with its team) and on a team's page (its own, above the roles). The menu's **Teams** item and the phone's **Teams** tab show how many.",
         points: [
-          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Team asked for** (**Start or decline**), **Waits for a team** (**Open that team**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**), **Waits for a computer** (**See the checks**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
+          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Team asked for** (**Start or decline**), **Waits for a team** (**Open that team**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**), **To do elsewhere** (**Done**), **Waits for a computer** (**See the checks**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
           "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
           'Your phone gets a notification when each one begins, and one reminder if it still waits after the time you chose under **What still needs you** in **Teams › Capacity › Settings** (an hour unless you change it).',
           'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
@@ -3824,7 +3824,7 @@ const TOPICS: HelpTopicSource[] = [
           'Tasks move through **To do**, **Claimed**, **In progress**, **Review**, **Done**, **Failed** and **Cancelled**. On a phone, a **Status** picker shows one column at a time.',
           'Once the board has goals, it has a lane for each: its status, how many of its tasks are done, and its tasks. A goal that ended starts folded; the button before its title folds or unfolds it. **Tasks of no goal** come last.',
           'The lead writes the tasks, and the role sessions report on theirs. You can add goals and tasks too.',
-          'A card says what holds its task: **waits for the plan**, **waits for #3** (a task it builds on), **waits for the merge of #3** (that task is done, its work not merged yet), **waits for goal #2** (a goal its goal comes after), **cannot start** (a task it builds on ended without being done, or a goal its goal comes after was cancelled), **proposed**, **needs a decision** (or **needs you**), **blocked**, and, once it is done, **to be merged** and **concerns** when it finished with some.',
+          'A card says what holds its task: **waits for the plan**, **waits for #3** (a task it builds on), **waits for the merge of #3** (that task is done, its work not merged yet), **waits for goal #2** (a goal its goal comes after), **cannot start** (a task it builds on ended without being done, or a goal its goal comes after was cancelled), **proposed**, **needs a decision** (or **needs you**), **looks again at 14:30** (its role set it aside until then, for something outside), **waits for you elsewhere**, **blocked**, and, once it is done, **to be merged** and **concerns** when it finished with some.',
           "A goal's lane says **after goal #2** while its tasks wait for that goal, and **a question for you** when the lead asks you about it.",
           'A task in **Review** says where its review stands: **stage 2**, **needs your review**, **ruling due** or **gate runs**. One a review sent back says **sent back**, and one whose gate failed **gate failed**. A review task shows under the task it reviews (**its review**), a goal’s final review at the head of its lane, and neither counts among the board’s tasks.',
         ],
@@ -4108,6 +4108,46 @@ const TOPICS: HelpTopicSource[] = [
           'When ChatGPT runs a role, what the session answers can reach it, and so goes to OpenAI. So does what a role asks a ChatGPT conversation. The start says so.',
           'A session that runs without permission prompts is marked where you add it: it does what a role asks of it without asking you.',
           'While you pause what is allowed without asking, its questions are cards too.',
+        ],
+      },
+      {
+        heading: 'Tools of other apps',
+        intro:
+          'A role can work with an app of yours that Claude Code reaches as an MCP server: a film studio, an issue tracker, a shop. A template names the tools its roles use, and you say which of them run without asking.',
+        steps: [
+          'In **Start a team**, look at **Tools of other apps**. It is there when the template names some.',
+          'Tick the ones the team may use without asking you each time, or press **All** for an app.',
+          'Start the team. To change them later, press **Change…** beside **Tools of other apps** on the team’s page: it holds at once.',
+        ],
+        points: [
+          'A tool you do not tick asks you at each call. So does a call that names a place Mother Claude guards, such as Claude Code’s settings, and every call while you pause what is allowed without asking.',
+          'A role with **Bypass permissions** asks about nothing: it uses every tool, ticked or not.',
+          'Saving or importing a template allows nothing: only you do, as you start a team or on its page. That needs the desktop app, or a device you let take dangerous actions.',
+          'When an account has no MCP server of that name, the start says so. Add the server to Claude Code first, or every call fails.',
+          'You name the tools in the template’s editor, by their exact names (`mcp__studio__film_status`), each with what it is for and who uses it.',
+          'They are for the roles Claude runs. ChatGPT has servers of its own.',
+        ],
+      },
+      {
+        heading: 'Work that waits for something outside',
+        intro:
+          'Some work waits for something the team cannot do itself: a render, a deployment, a sign-off in another app. Its role sets the task aside until a time, and looks at it again then.',
+        points: [
+          'Meanwhile nothing runs for it and nobody is reminded. Its card says **looks again at 14:30**, and the task says what it waits for.',
+          'Press **Look now** on the task to have its role go on at once, with a note if you like.',
+          'When it waits for you, **Needs you** says what you do elsewhere, with a link to the place, and your phone is told once. Do it there, then press **Done**: the work goes on at once. Without that it goes on by itself when the role looks again. It stays on the list until one of you says it is done.',
+          'The role keeps the task and takes no other meanwhile. For two such pieces of work at a time, give the template two roles of one kind.',
+        ],
+      },
+      {
+        heading: 'Films and other files among the results',
+        intro:
+          'Under **Results** on a goal, and on each task, a film or a recording a team delivered plays in place, on your phone too.',
+        points: [
+          'MP4 and WebM films and M4A, MP3 and WAV recordings play, and you can jump in them, whatever their size.',
+          '**Save as…** saves any file a task delivered, also one Mother Claude does not show, such as a web page or a PDF.',
+          'A film on another computer comes here once you press **Bring it here** or **Save as…**: the page says how much of it has come.',
+          'If your browser cannot play one, save it and open it in a player.',
         ],
       },
       {

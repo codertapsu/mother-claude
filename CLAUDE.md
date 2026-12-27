@@ -198,7 +198,17 @@ lead's decision (`Board::no_result`, `need: decision`). A quiet lead is
 reminded of each of its own moves once; one that has none is stopped as an
 idle role is, whoever still works, and its next move starts it again
 (`RoleSlot.rests`; so does one whose session ended by itself, never one a
-person stopped until its stopped team is resumed). **A stalled team**
+person stopped until its stopped team is resumed). **A task its role sets aside**
+(`board::aside`, `task_update` `later`, `WaitKind::Later`: 5 minutes to 7
+days, with a note) waits for something outside of the team: the role keeps it
+and takes no other, nobody is asked or reminded, its session may stop as
+idle, and at its time (`tick::look_again_due`) or at `now` (the holder's, the
+lead's, the user's) it goes back to the role with the note, in the same
+conversation (`Task.look`). `forUser` says what the user does elsewhere
+meanwhile: a need (`NeedKind::Outside`) in the role's words, told once, with
+nothing to answer, whose *Done* is that `now`; it stands (`Task.told_user`)
+until they or the role say it is done, never lost because a role left it out.
+**A stalled team**
 (`needs::stall`, `NeedKind::Stalled`): a role quiet 20 minutes with
 moves of its own still waiting after their reminder, or silent 30 in a
 turn (`teams::silent_since`: its stream's last work, never while a card
@@ -415,10 +425,22 @@ One is read from its task (`orchestration::deliverables`, `GET
 only once that check found it: the object it recorded, else the file as it
 is now (`changedSince` by its SHA-256; read on its computer for a role in
 place, `…/deliverable`) — UTF-8 text or a PNG, JPEG, GIF or WebP told by
-its first bytes, never a web page, a secret's name (`upload::secret_file`)
-or a file in a config directory or our data folder. The desktop alone has one
-shown in the file manager, whatever it is (`deliverables::place_of`,
-`…/deliverables/{n}/reveal`), and nothing opens it.
+its first bytes; a film or a recording (`media::plays`) is played, and any
+other file, a web page too, only saved; one Git LFS keeps is read where LFS has
+it. Never a secret's name (`upload::secret_file`), also behind a link, or a file
+in a config directory or our data folder.
+The desktop alone has one shown in the file manager, whatever it is
+(`deliverables::place_of`, `…/deliverables/{n}/reveal`), and nothing opens it.
+**What a page plays or saves goes by a ticket** (`server::media`, `mct_…`,
+`GET /api/media`): a player sends no token, so `…/deliverables/{n}/open` gives
+an address for that one file, bound to the device, the way it asked and the
+file as it was, for an hour after its last use and twelve at most, in memory
+and in the query only (never logged). A commit's file is taken out of the
+repository for it, one on another computer brought here in parts once somebody
+asks (`teamDeliverableBytes`), both on the shelf (`<app data>/shown/`, a day;
+4 GB each). A large file is hashed beside whoever asks (`code::hash_within`). The
+desktop's *Save as…* of one is the `save_media` invoke, which takes that
+address, never a path.
 **Review stages** (`Template.review`) are the
 board's, never a prompt's (one with `paths` takes only a task whose change
 touches them, or one Mother Claude could not read: `ReviewRule::stages_with`;
@@ -567,7 +589,22 @@ right (`Source.ungated`). It is never started, stopped, paused or given a
 task by the team, and is never a member. A change keeps the ones that stay
 as they were named. A role on another computer hears
 of those on its lead's computer and on its own, never a third's
-(`sources::for_computer`), and of a change at once (`lead::tell_sources`). **Where a role runs** when nobody named its
+(`sources::for_computer`), and of a change at once (`lead::tell_sources`).
+**Tools of other apps** (`orchestration::outside`; the user's MCP servers):
+the template names the ones its roles use (`Template.outsideTools`, exact
+`mcp__<server>__<tool>` names, never ours, 40 at most), which allows none;
+whoever starts the team says which run without a card
+(`Team.allowed_tools`, `allowTools`, later `PUT /api/teams/{id}/tools`: the
+dangerous right to let one more, or to name more roles for one that does).
+Each call is decided as it is made (`outside::verdict`), never handed over at a
+launch: at the one door (`pending::team_tools`), and where the mode asks nobody
+(`dontAsk`, `auto`) in the guard's `PreToolUse` callback, whose *ask* has a
+person asked in any mode (`outside::says`; verified on CLI 2.1.358) — never
+while permissions are paused, nor for a call that names a place Mother Claude
+guards (`danger::names_guarded`: nobody knows what another app's tool does with
+it). On another computer only with its `dangerous` grant, as it is at that call;
+ChatGPT's roles never. Whether the account
+has the server is read from Claude Code's settings and said before the start. **Where a role runs** when nobody named its
 computer (`Team::open_to`: it says what one must have, or its team spreads,
 `Team.spread`, at the start or `PUT /api/teams/{id}/spread`; new teams as
 `scheduler.json` `spreadTeams` says, off by default; turning it on for a
@@ -944,7 +981,8 @@ their proxy, `view`), each changed on the computer that keeps it.
 - **All data for both desktop and mobile flows through the axum server, never
   Tauri `invoke`.** Tauri `invoke` is allowed only for desktop-only OS concerns
   (e.g. opening System Settings for Full Disk Access, the folder picker, the
-  Save dialog: `save_file` writes text or a picture only where the person
+  Save dialog: `save_file`, or `save_media` for a file of any size by its
+  ticket, writes only where the person
   chose, never into a config directory or our data folder, `user_file`; the
   web page of a link the person pressed: `open_link`, since the window opens no
   second one and drops every `target="_blank"` silently —

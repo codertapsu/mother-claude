@@ -106,6 +106,8 @@ a goal's plan before its tasks start (`plan`: `lead`, the default, or
 (`finish`: `lead`, the default, or `user`; *Finishing a goal*), and who
 grants a role the lead asks for (`roles`: `user`, the default, or `lead`,
 whose role then joins at once; *A role the lead asks for*).
+`outsideTools`: the tools of other apps its roles use, of which whoever
+starts the team says which run without asking (*Tools of other apps*).
 `idleStopMinutes`: 0 never stops an idle role, unless another team waits
 for its place. `review`: the stages a
 worker's finished task goes through before it is accepted (`stages`: `id`,
@@ -737,6 +739,69 @@ a product, and you want posts about it with pictures, to publish yourself:
    brand reviewer: *Copy text*, *Copy picture* or *Save as…*, and publish them
    where you like. The team posts nothing.
 
+## Tools of other apps
+
+A role often works with an app of yours that Claude Code reaches as an MCP
+server: a film studio, an issue tracker, a shop's back office. Claude Code asks
+about each call of such a tool, and a piece of work may take dozens. A template
+names the ones its roles use, and you say when you start the team which of them
+run without asking (`orchestration::outside`).
+
+```json
+"outsideTools": [
+  { "tool": "mcp__studio__film_status", "description": "Asks how far a film is", "roles": ["producer"] },
+  { "tool": "mcp__studio__film_create", "description": "Orders a film from its script", "roles": ["producer"] }
+]
+```
+
+* **By their exact names**, as Claude Code has them (`mcp__<server>__<tool>`; at
+  most 40), each with a line on what for, and the roles that use it — every role
+  when none is named. No pattern and no whole server, and none of Mother Claude's
+  own tools (`422 invalid_template`).
+* **Naming one allows nothing.** A template may come from a file or a session. The
+  start sheet lists its tools under *Tools of other apps*, and you tick the ones
+  that run without a card in this team (`allowTools: [name]` on `POST
+  /api/teams`; `422 tool_not_named` for one the template does not name). That is a
+  standing permission, so it takes the dangerous right: the desktop's, or a
+  device's you gave it. A tool you leave out asks at each call.
+* **Each call is decided as it is made** (`outside::verdict`), at the one door
+  (`pending::raise`), as a permission of yours is
+  ([PERMISSIONS.md](PERMISSIONS.md)): no card, and the call's record says who
+  agreed. Never while you pause what is allowed without asking, nor for a call that
+  names a place Mother Claude guards (Claude Code's settings, its own data, a
+  startup file; `danger::names_guarded`), however it is written: nobody but the app
+  knows whether its tool reads such a file or writes it.
+* **In every permission mode.** In *Don't ask* and *Auto* Claude Code itself asks
+  nobody, so there the team guard's callback answers for these tools
+  (`outside::says`): one you ticked runs, one you did not asks you all the same. A
+  role with *Bypass permissions* asks about nothing: it uses every tool, ticked or
+  not, and the list says so.
+* **Whether the server is there** is said before the start (`POST
+  /api/teams/tools`, for each role by the account it runs under): *The account Work
+  has no MCP server called studio.* It is read from Claude Code's settings — your
+  user's servers, the project's and the ones you keep for the project alone. Of a
+  plugin's or claude.ai's own, and for a role that runs or may start on another
+  computer, nobody here can say. Whether a server answers shows only once a session
+  runs.
+* **What a role is told.** Its charter names its tools with what they are for, and
+  that one missing among its own means the app is not connected: it says so
+  (*blocked*, need *access*) rather than work around it.
+* **Changing them** (*Tools of other apps* › *Change…* on the team's page, `PUT
+  /api/teams/{id}/tools {allow: [name]}`) holds from the next call on, without a
+  restart. Letting one more run without asking needs the dangerous right, taking
+  one back does not. The list itself is a setting of the team (*Changing a running
+  team*); naming more roles for a tool that runs without asking needs that right
+  too. A tool taken out of the list is no longer allowed: named again, it asks. One
+  named for every role is also for a role added later.
+* **A role on another computer** has them there while that computer gives this one
+  its *Dangerous* permission, looked at for each call; without it each call is a card
+  there. A change reaches it at once, or as soon as it can be reached. An older
+  Mother Claude there knows nothing of it: each call is a card, and in the two modes
+  above Claude Code refuses it or has a model decide.
+* **A session started elsewhere that took a role** has them where Claude Code asks,
+  as its hooks answer then; in those two modes it is as with an older Mother Claude.
+  **ChatGPT's roles** do not get them: Codex has servers of its own.
+
 ## A team on a new project
 
 `POST /api/teams/projects {parent, name}` — the desktop only — makes a
@@ -1265,6 +1330,7 @@ team has none.
 | a task for another team | that team's; what its goal waits for (its plan, questions, last verdict) is a move of the lead's of its own |
 | a task a worker proposed | the lead's: accept or decline it |
 | a task whose holder needs something | the lead's, or yours once it was passed on to you |
+| a task its role set aside until later | Mother Claude's: hand it back at its time; yours while it waits for something you do elsewhere |
 | a task blocked by hand (by an older build) | the lead's |
 | a task held (claimed, in progress) | its holder's: its result with `task_done`, or say what it needs; a review task's, its verdict |
 | a task in review | Mother Claude's while its gate runs or its stage's review task is not open yet; yours at your stage; the lead's at its own, or in a team that reviews without stages |
@@ -1276,8 +1342,8 @@ its tasks'; a task that waits for its goal's plan or for other tasks moves
 when they do.
 Each has a kind besides its sentence (`MoveKind`: `plan`, `approve`,
 `answer`, `tasks`, `fix`, `work`, `handOut`, `checks`, `review`, `merge`,
-`finish`, `proposal`, `unblock`), for the page of an application (*One
-application in view*).
+`finish`, `proposal`, `unblock`, `later`), for the page of an application
+(*One application in view*).
 `team_status` gives the caller its own, oldest first (`yourMoves`: `what`,
 a sentence to it naming the tool to use, `since`, and the `goal` or
 `task`): a lead back from a restart or a compaction reads them instead of
@@ -1815,9 +1881,53 @@ A worker reports on the board as before, with four more things to say:
   (frontend): user (desktop) answered what it needed: «Email.».*). The
   answer ends the need, and so does the task's end.
 
+### A task that looks again later
+
+Some work waits for something outside of the team that nobody on the board can
+answer for: a render, a deployment, a sign-off in another app. The role that holds
+the task sets it aside until a time (`board::aside`):
+
+```
+task_update {"id": 5, "later": "30m", "note": "waits for the second sign-off"}
+```
+
+* **How long**: from `5m` to `7d` (`2h`, `1h30m`, `1d`), said again each time it
+  wants to wait longer. The note says what it waits for, and is required: the role
+  reads it again when the time comes.
+* **Meanwhile nothing runs for it.** The role keeps the task and takes no other
+  one, whoever starts it or hands it one (`Board::aside_of`): two such pieces of
+  work at a time are two roles of one
+  kind (*Several roles of one kind*). Nobody is asked or reminded, the team is not
+  stalled, and the role's session may be stopped as an idle one is. The board says
+  *looks again at 14:30*, and why (`wait: {kind: "later", until, note}`).
+* **At its time** the task goes back to the role with the note, in the same
+  conversation: said into its session, or in the packet its session starts with
+  again. Until it says something of the task, a session that starts anew hears of
+  it too (`Task.look`); one that stops with nothing said is asked once whether it
+  still waits, or for its result. A team that is paused or stopped then does it when
+  it goes on. However often it is set aside, its history has one line for as long as
+  nothing was worked on in between.
+* **Sooner** when somebody says so: `"later": "now"`, the holder's, the lead's, or
+  yours (*Look now* on the task, with a note if you like).
+* **When it waits for you**: `"forUser": "Sign off the script:
+  https://studio.example/films/a"` with `later` says in a line what you do elsewhere
+  for it. It stands under *What needs you* in the role's words, with its address as
+  a link, and you are told once. There is nothing to answer: *Done* there is
+  `"now"`, so that the work goes on at once. It stays on your list however often the
+  role sets the task aside meanwhile, also when it leaves the line out, until you
+  press *Done*, or the role says it is done (`"forUser": ""`) or asks for something
+  else — a question in between, or its session starting again, does not lose it. A
+  role that goes on working for more than ten minutes after its time waits for you no
+  more, until it says so again. Not done after all, the same line is news again.
+* A question (`blocked`) takes the place of the time, and a task that waits for an
+  answer is not set aside from it. Given to another role, or back to the board, it
+  goes on at once; so does one an older Mother Claude unblocks. A role whose lead's
+  computer has an older Mother Claude is told that its board sets nothing aside.
+* The time it was set aside is counted by itself (*Where the time goes*).
+
 A role on another computer says these only once that computer's Mother
 Claude takes them (*A role on another computer*; acceptance answers once
-it lists `teamBoard3`). A Mother Claude from
+it lists `teamBoard3`, setting a task aside once it lists `teamLater`). A Mother Claude from
 before this keeps a task's need as its *blocked* question, and a task
 finished with concerns in review.
 
@@ -2071,7 +2181,9 @@ playbook says when. The packet lists them and says how they are checked.
   in place) each file as it is in the folder, inside it once its links
   are resolved, not empty, and *unchanged* only when last written two
   minutes or more before the task was first handed out (a clock elsewhere
-  may be a little off); its SHA-256 is kept (up to 5 MB). A role in place
+  may be a little off); its SHA-256 is kept when it is known in time (all of
+  them together get 8 seconds: a large film takes longer, and is found there all
+  the same; `code::hash_within`). A role in place
   on another computer is checked by that computer (`teamDeliverables`;
   *A role in a folder of another computer*); without it, or when the
   check cannot run, a file reads as *not checked*.
@@ -2089,31 +2201,63 @@ playbook says when. The packet lists them and says how they are checked.
   task's order; `orchestration::deliverables`) goes by the path the board
   kept, never one a request names, and only once the task is finished and
   its check found the file there. From a commit it is the object the
-  check recorded, whatever the folder holds now; from a folder it is the
+  check recorded, whatever the folder holds now — of a file kept with Git
+  LFS, the file as LFS has it here, never the text that points at it nor another
+  in its place (`409 not_delivered` for one it has not fetched); from a folder it
+  is the
   file as it is now (on its computer for a role in place, `POST
   /peer/teams/roles/{binding}/deliverable`), said changed when its SHA-256
-  differs from the one the check kept (`changedSince`). The answer is
-  `{task, n, path, size, from: commit|folder, kind: text|image, mime, …}`:
-  UTF-8 text up to 256 KB (`format`: `markdown` for a `.md`, else
-  `plain`), or a PNG, JPEG, GIF or WebP image up to 5 MB, told by its
-  first bytes (`data`, base64). Never a web page (by its name or its
-  first bytes), anything else that is no text, a file whose name usually
-  holds secrets, or one in a config directory or Mother Claude's data
-  folder. The refusals: `404 deliverable_not_found`, `409 not_delivered`
-  (not finished, not found there, or gone since), `409
-  deliverable_elsewhere` (its computer cannot be reached, or cannot read
-  it yet), `403 deliverable_refused`, `413 deliverable_too_large`, `415
-  deliverable_not_shown`, `422 read_failed`.
+  or its size differs from what the check kept (`changedSince`). The answer is
+  `{task, n, path, size, from: commit|folder, kind, mime, …}`: UTF-8
+  `text` up to 256 KB (`format`: `markdown` for a `.md`, else `plain`),
+  or a PNG, JPEG, GIF or WebP `image` up to 5 MB, told by its first bytes
+  (`data`, base64). A film (`video`: MP4, WebM) or a recording (`audio`:
+  M4A, MP3, WAV) is played, and any other `file` only named, with `why` it
+  is not shown: a web page (by its name or its first bytes) never is.
+  Never either: a file whose name usually holds secrets, also where a link by
+  another name leads to it, or one in a
+  config directory or Mother Claude's data folder. The refusals: `404
+  deliverable_not_found`, `409 not_delivered` (not finished, not found
+  there, or gone since), `409 deliverable_elsewhere` (its computer cannot
+  be reached, or cannot read it yet), `403 deliverable_refused`, `422
+  read_failed`; and `413 deliverable_too_large`, `415
+  deliverable_not_shown` for a file on a computer that hands over no
+  larger one yet.
+* **Playing one, and saving any** (`GET …/deliverables/{k}/open`,
+  `server::media`). A player asks for a file in parts, so that one can
+  jump in it, and sends no sign-in. So the page asks for an address first:
+  `{url, mime, size}`, one that stands for this file alone, for whoever
+  asked and the way they came (the LAN, a tunnel, this computer). It ends
+  an hour after its last use, after twelve in any case, with the device's
+  pairing (also in the middle of an answer), and as soon as the file is
+  another one (`409 media_changed`); opened again, a file goes on playing
+  where it was opened before. The file is served from where it is, whatever
+  its size; one of a commit
+  is taken out of the repository first, and one on another computer brought
+  here in parts (`{coming: {have, size}}` meanwhile; the capability
+  `teamDeliverableBytes`) — of either kind, up to 4 GB —, both kept in `<app data
+  dir>/shown/` for a day after their last use, 8 GB of them at most. A transfer
+  that stops goes on from there when it is asked for again, which the page does by
+  itself, a few times without getting further. While that computer cannot be
+  reached, the file its check found is played from here, once it came. It comes
+  only once somebody asks for it (*Bring it
+  here*, *Save as…*): until then the answer names the computer that has it
+  (`elsewhere`). What no player plays is only ever sent to be saved.
 * **On the screens** *New task* takes *Deliverables (one per line)*. A
   task's sheet lists them under *Deliverables* with what Mother Claude
   found (*Delivered*, *Missing*, *Empty*, *Unchanged*, *Not a file*, *Not
   checked*, each saying why) and, for one delivered, *Read*: Markdown
-  rendered as on a session's page, plain text, or the image, with where
-  it was read from and whether it changed since.
-* **Taking one with you.** What *Read* shows is copied as it was written
-  (*Copy text*) or as a picture (*Copy picture*, always PNG, to paste into
-  another app or a page), or saved (*Save as…*: the system's dialog on the
-  desktop, a download elsewhere). The desktop also shows it in Finder or
+  rendered as on a session's page, plain text, the image, or a player for
+  a film or a recording, with where it was read from and whether it
+  changed since. A film goes on while its task changes, unless the file
+  did, and where it was when its address ended meanwhile. Where a player
+  cannot read it in parts (a tunnel's own page in between, a certificate it
+  does not take), the page gets a film of up to 200 MB whole and plays that.
+* **Taking one with you.** A text is copied as it was written (*Copy
+  text*), a picture as a picture (*Copy picture*, always PNG, to paste into
+  another app or a page), and any file saved, whatever its size (*Save as…*:
+  the system's dialog on the desktop, a download elsewhere). The desktop
+  also shows it in Finder or
   File Explorer, a file Mother Claude does not show too (`POST
   …/deliverables/{k}/reveal`): where its role's folder has it now, in the
   role's worktree while that work waits to be merged. Work no folder here has
@@ -2666,7 +2810,8 @@ from its tasks' histories at each read, never stored):
 * **What its tasks were in** (`parts`), the longest first: doing the work;
   doing it again after a review or a check; being reviewed; waiting for a
   reviewer who reads something else; being checked; waiting for the lead, for
-  you, or for their role to be free. Tasks run side by side, so it adds up to
+  you, or for their role to be free; set aside for something outside. Tasks run
+  side by side, so it adds up to
   more than the time that passed. Each role's row says how long it worked and
   how long its tasks waited.
 * **The longest row of tasks that build on one another** (`row`): none of
@@ -2813,7 +2958,7 @@ out of the audit log.
 | `task_create` | lead; a worker proposes | write a packet for one role (`role`), for any role of a kind (`kind`), or for a team that works for this one (`team`, the lead's: *Teams that work for a team*), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, set aside until `later` and what you do elsewhere meanwhile (`forUser`), give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, have one that was set aside looked at `now`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict; with `team` and `goal`, the lead's: a goal of a team that works for this one |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*); with `team` too, the leading lead's, the last in a goal it gave to a team in a repository of its own |
@@ -3460,7 +3605,7 @@ A running team's roles and settings change without stopping it
 | `POST /api/teams/{id}/roles {role, account?}` | adds a role (`201`, the team; `409 role_exists`); it starts when it has work, or with the team when it autostarts |
 | `PATCH /api/teams/{id}/roles/{role} {role, account?}` | changes one: `role` is a JSON merge patch (RFC 7386) on the role as the template has it, `null` taking a field back; its id and whether it leads stay (`422 role_id_fixed`, `lead_fixed`); `account` is its own account (`null` or `""`: the team's) |
 | `DELETE /api/teams/{id}/roles/{role}` | removes one |
-| `PATCH /api/teams/{id}/settings {…, acceptCommand?}` | who approves (`approvals`), the review stages (`review`), the flow (`flow`), the idle stop (`idleStopMinutes`), the files its teams share (`shared`, a list, replaced whole) and, of `integration`, `review`, `gate`, `gateRunner`, `gateMinutes`, `checks` (a list, replaced whole), `finish`, `target` and `mergeBy`, each merged in the same way. The team's branch stays (a goal's base and its final review are read on it); anything else is `422 invalid_settings` |
+| `PATCH /api/teams/{id}/settings {…, acceptCommand?}` | who approves (`approvals`), the review stages (`review`), the flow (`flow`), the idle stop (`idleStopMinutes`), the files its teams share (`shared`, a list, replaced whole), the tools of other apps its roles use (`outsideTools`, a list, replaced whole) and, of `integration`, `review`, `gate`, `gateRunner`, `gateMinutes`, `checks` (a list, replaced whole), `finish`, `target` and `mergeBy`, each merged in the same way. The team's branch stays (a goal's base and its final review are read on it); anything else is `422 invalid_settings` |
 
 Each one is the team's template changed, checked as a new template is
 (`422 invalid_template`, the template editor's messages) and as a start
@@ -3644,6 +3789,7 @@ shows on a phone as on the desktop, and is no approval card.
 | `gate` | the gate Mother Claude runs is not the command confirmed for the team, or its last run on a task still open could not start (*The gate*) | confirm the command (`PATCH …/settings` with `acceptCommand`), run it again, or give the gate back to the lead |
 | `checkWaits` | checks of a task or a goal have waited 10 minutes or more for a computer that is off, or that cannot run them now (*Checks on other computers*), one for each computer | have it run them (switch it on, give the permission it misses), or go on without it |
 | `stalled` | a role has sat quiet 20 minutes with moves of its own after Mother Claude reminded it of them, or its session has given no sign of life in a turn for 30 (*A role that stops without a result*) | look at its session: write to it, interrupt or stop it |
+| `outside` | a task is set aside until you have done something elsewhere, such as a sign-off in another app (*A task that looks again later*): the line its role wrote, its address a link | do it there, then *Done* here, which has the role go on at once; without it, it looks again at its time |
 | `budget` | a project the team works in on this computer has spent its daily budget, or a role session its own (docs/ROUTING.md) | raise it, or wait for tomorrow |
 
 Each one has its `kind`, `since` (when that is known), `title` (the goal,
@@ -3660,7 +3806,8 @@ back once it resumes.
 
 Each kind reaches a phone as a push when it begins: *A plan waits for
 your approval*, *Task ready for review*, *A goal waits for your final
-review*, *The lead asks for a role*, *A task needs your answer*, *The
+review*, *The lead asks for a role*, *A task needs your answer*, *A task
+waits for something you do elsewhere* (once for each line), *The
 lead has a question*, *A role waits to start* (after the 10 minutes), *A role could not start* (once
 for each new error, not at each try), *The gate could not run*, *A check
 waits for a computer* (after the 10 minutes, once for each computer however
@@ -3937,8 +4084,12 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
+| `…/tasks/{n}/deliverables/{k}/open` (`GET`) | any authenticated caller: the address to play or save that file from, or how much of it has come from another computer (*Deliverables*); refused as reading it is |
+| `GET /api/media?ticket=…` (`&save=1`) | whoever holds that address, while the one it was given to may use it: the file, whole or the part `Range` names (`404 media_gone`, `409 media_changed`) |
 | `…/tasks/{n}/deliverables/{k}/reveal` (`POST`) | the desktop only: that file selected in the file manager (`409 not_delivered` when no folder here has it) |
 | `…/sources` (`PUT {sources: [{session, machine?}]}`) | `ManageData`: the sessions the team may ask, all of them (*Sessions a team may ask*); `422 too_many_sessions`, `session_is_role`, `not_supported`, `unknown_session` |
+| `POST /api/teams/tools` (`{template, project, account?, folders?, overrides?}`), `…/tools` (`GET`) | any authenticated caller: the tools of other apps a team would use, or uses, which run without a card, and whether the roles' accounts have their servers (*Tools of other apps*) |
+| `…/tools` (`PUT {allow: [name]}`) | `ManageData`, and the dangerous right to let one more run without asking: all of those that do; `422 tool_not_named` |
 | `…/quick` (`PUT {quick}`) | `ManageData`: a first version soon, or with every review again (*A first version soon*) |
 | `…/spread` (`PUT {spread}`) | `ManageData`, and the dangerous right to turn it on: whether the workers that have not started yet go where there is room (*Where a role runs*) |
 | `POST /api/teams/assistants` (`{template, project, folders?, overrides?}`) | any authenticated caller: whom each role that is ChatGPT's where a computer has it would go to (*Who runs a role*); nothing starts |
