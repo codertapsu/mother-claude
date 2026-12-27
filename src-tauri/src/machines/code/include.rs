@@ -314,14 +314,15 @@ fn walk(
 }
 
 /// About how much what git ignores at `top` takes on the disk (dependencies,
-/// build output), looked at for `budget` at most; whether there is more.
+/// build output), looked at for `budget` at most once git has named it;
+/// whether there is more.
 pub fn ignored_bytes(op: &GitOp, top: &Path, budget: Duration) -> Result<(u64, bool), CodeError> {
-    let until = Instant::now() + budget;
-    let mut bytes = 0u64;
     let mut stack: Vec<PathBuf> = ignored(op, top)?
         .iter()
         .map(|p| at(top, p.trim_end_matches('/')))
         .collect();
+    let until = Instant::now() + budget;
+    let mut bytes = 0u64;
     while let Some(path) = stack.pop() {
         if Instant::now() > until {
             return Ok((bytes, true));
