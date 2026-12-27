@@ -20,6 +20,7 @@ import type {
   TeamSlotView,
 } from './team-links';
 import { pathWithin, samePath } from './paths';
+import { resetClock } from '../shared/util';
 
 /** Where a task is on the board. */
 export type TaskStatus =
@@ -767,8 +768,8 @@ export interface TaskWait {
   /** `goal` (its goal's plan is not approved yet), `after` (its goal comes
    * after goals that are not done), `deps` (tasks it builds on are not
    * done), `merge` (their work is not merged yet), `team` (another team
-   * does it), `proposal` (a worker proposed it), `need`; another kind a
-   * newer version wrote. */
+   * does it), `proposal` (a worker proposed it), `need`, `later` (its role
+   * set it aside until a time); another kind a newer version wrote. */
   kind: string;
   /** The goal, the goals or the tasks it waits for; for a team, its goal
    * there. */
@@ -781,6 +782,11 @@ export interface TaskWait {
   need?: string;
   /** The user is to answer it. */
   askUser?: boolean;
+  /** `later`: its role set it aside until then (epoch ms), for this. */
+  until?: number;
+  note?: string;
+  /** What you do elsewhere for it meanwhile, in a line. */
+  forUser?: string;
 }
 
 /** What the lead or the user decided, rather than let the work stall. */
@@ -932,6 +938,9 @@ export interface TimeParts {
   leadMs: number;
   youMs: number;
   queueMs: number;
+  /** Set aside by their roles: they waited for something outside. An older
+   * server says none. */
+  asideMs?: number;
 }
 
 /** Where a goal's time went (`timing::GoalTime`). */
@@ -1453,6 +1462,8 @@ export interface TeamTask {
   proposedBy?: string;
   /** What it waits for. */
   wait?: TaskWait;
+  /** It was set aside and is looked at again: until when, and for what. */
+  look?: { until: number; note: string; by?: string };
   priority: number;
   status: TaskStatus;
   files?: string[];
@@ -1734,7 +1745,8 @@ export type NeedKind =
   | 'gate'
   | 'checkWaits'
   | 'budget'
-  | 'stalled';
+  | 'stalled'
+  | 'outside';
 
 /** What each kind is called on the Teams pages and in the menu. */
 export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
@@ -1751,6 +1763,7 @@ export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
   checkWaits: 'Waits for a computer',
   budget: 'Budget',
   stalled: 'Stalled',
+  outside: 'To do elsewhere',
 };
 
 /** One thing a team waits for from the user (`needs::Need`). */
@@ -1965,6 +1978,8 @@ export interface TaskPatch {
   /** Non-empty: blocked, with the reason; empty: no longer blocked (a
    * proposal accepted, a need answered). */
   blocked?: string;
+  /** Set aside for so long (`30m`, `2h`, `1d`), or `now`: no longer. */
+  later?: string;
   priority?: number;
   role?: string;
   kind?: string;
@@ -2340,6 +2355,12 @@ export function isProposal(t: TeamTask): boolean {
   return t.wait?.kind === 'proposal';
 }
 
+/** Its role set the task aside until a time (docs/TEAMS.md "A task that looks
+ * again later"). */
+export function setAside(t: TeamTask): boolean {
+  return t.wait?.kind === 'later';
+}
+
 /** The task waits for Mother Claude (its goal's plan, the goals its goal
  * comes after, the tasks it builds on and the merge of their work): nobody
  * unblocks it by hand. */
@@ -2465,6 +2486,12 @@ export function waitLine(t: TeamTask, team?: TeamView): string {
       return w.askUser
         ? tr('Needs {need} from you: {question}', { need: needWords(w.need), question })
         : tr('Needs {need}: {question}', { need: needWords(w.need), question });
+    }
+    case 'later': {
+      const time = resetClock(w.until);
+      return w.note
+        ? tr('Looks again at {time}: {note}', { time, note: w.note })
+        : tr('Looks again at {time}.', { time });
     }
     default:
       return t.blocked ? tr('Blocked: {reason}', { reason: t.blocked }) : '';

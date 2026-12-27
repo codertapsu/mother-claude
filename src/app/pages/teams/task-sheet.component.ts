@@ -43,12 +43,14 @@ import {
   teamKinds,
   mayReadDeliverable,
   unmerged,
+  setAside,
   waitLine,
   waitsForBoard,
 } from '../../core/teams';
 import { LinksAsk } from '../../core/team-links';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { LinkedTextComponent } from '../../shared/linked-text.component';
 import { DeliverableViewComponent } from './deliverable-view.component';
 import { LinksAskComponent } from './links-ask.component';
 import { TaskGateComponent } from './task-gate.component';
@@ -74,6 +76,7 @@ const KIND = 'kind:';
 @Component({
   selector: 'mc-task-sheet',
   imports: [
+    LinkedTextComponent,
     DeliverableViewComponent,
     FormsModule,
     LinksAskComponent,
@@ -177,6 +180,11 @@ const KIND = 'kind:';
           }
           @if (wait(); as line) {
             <p class="notice" [class.warn]="!waitsQuietly()">{{ line }}</p>
+          }
+          @if (t.wait?.forUser; as line) {
+            <p class="notice warn" data-role="for-user">
+              {{ 'For you to do elsewhere:' | t }} <mc-linked-text [text]="line" />
+            </p>
           }
           @if (t.goal) {
             <p class="goal">{{ t.goal }}</p>
@@ -570,6 +578,16 @@ const KIND = 'kind:';
               >
                 {{ 'Answer' | t }}
               </button>
+            } @else if (aside()) {
+              <button
+                class="btn small"
+                type="button"
+                name="look-now"
+                [disabled]="busy()"
+                (click)="lookNow()"
+              >
+                {{ t.wait?.forUser ? ('Done' | t) : ('Look now' | t) }}
+              </button>
             } @else if (t.blocked && !proposal() && !boardWait()) {
               <button
                 class="btn small"
@@ -836,7 +854,7 @@ export class TaskSheetComponent {
   });
   /** …and nothing it builds on ended without being done: it just waits. */
   protected readonly waitsQuietly = computed(
-    () => this.boardWait() && !this.task()?.wait?.ended?.length,
+    () => this.aside() || (this.boardWait() && !this.task()?.wait?.ended?.length),
   );
   /** The task and what it builds on: the field starts again from them. */
   private readonly dependsKey = computed(() => {
@@ -852,6 +870,11 @@ export class TaskSheetComponent {
   protected readonly proposal = computed(() => {
     const t = this.task();
     return !!t && isProposal(t) && t.status === 'todo';
+  });
+  /** Its role set it aside until a time: you may have it look at once. */
+  protected readonly aside = computed(() => {
+    const t = this.task();
+    return !!t && setAside(t);
   });
   /** Its holder asked a question: the user may answer it. */
   protected readonly needsAnswer = computed(() => {
@@ -1115,6 +1138,13 @@ export class TaskSheetComponent {
 
   protected async addNote(): Promise<void> {
     await this.patch({ note: this.note().trim() });
+    if (!this.error()) this.note.set('');
+  }
+
+  /** Its role looks at the task it set aside now, with what the note says. */
+  protected async lookNow(): Promise<void> {
+    const note = this.note().trim();
+    await this.patch({ later: 'now', ...(note ? { note } : {}) });
     if (!this.error()) this.note.set('');
   }
 

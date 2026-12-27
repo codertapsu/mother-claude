@@ -814,10 +814,10 @@ describe('MockTeams', () => {
     expect((await call(`${base}/roles/lead`, 'DELETE')).body.error.message).toContain(
       'A team needs its lead',
     );
-    // The scout feeds the flow, and its task waits for a review.
+    // The scout feeds the flow; one task waits for a review, one is set aside.
     const scout = await call(`${base}/roles/scout`, 'DELETE');
     expect(scout.body.error.message).toBe(
-      'The Scout role is still part of how the team works: the flow hands work to it or on from it; task 9 is not over. Change that first.',
+      'The Scout role is still part of how the team works: the flow hands work to it or on from it; task 9, task 14 are not over. Change that first.',
     );
     expect((await call(`${base}/roles/docs`, 'DELETE')).status).toBe(200);
     expect((await template()).roles.some((r) => r.id === 'docs')).toBe(false);
@@ -845,7 +845,7 @@ describe('MockTeams', () => {
     expect((set.body as TeamView).integration.gate).toBe('npm run check');
     // Without the flow, only its task holds the scout.
     expect((await call(`${base}/roles/scout`, 'DELETE')).body.error.message).toBe(
-      'The Scout role is still part of how the team works: task 9 is not over. Change that first.',
+      'The Scout role is still part of how the team works: task 9, task 14 are not over. Change that first.',
     );
   });
 
@@ -976,7 +976,8 @@ describe('MockTeams', () => {
     // though reminded of the proposal it is to answer, a final review at
     // your stage, checks that wait for a computer that is off, a role that
     // waits for room, the plan that waits for you, the lead's questions on
-    // a goal, a role the lead asks for.
+    // a goal, a role the lead asks for, what a task waits for you to do
+    // elsewhere.
     expect(needs.shift()).toMatchObject({ kind: 'teamRequest', label: 'superapp', request: 1 });
     expect(needs.map((n) => n.kind)).toEqual([
       'question',
@@ -987,7 +988,9 @@ describe('MockTeams', () => {
       'plan',
       'question',
       'roleRequest',
+      'outside',
     ]);
+    expect(needs.at(-1)).toMatchObject({ task: 14, detail: expect.stringContaining('https://') });
     expect(needs.every((n) => n.team === id && n.label === 'storefront')).toBe(true);
     expect(needs[1]).toMatchObject({ kind: 'stalled', role: 'lead', goal: 1, task: 7 });
     expect(needs[1].detail).toBe(
@@ -1004,7 +1007,7 @@ describe('MockTeams', () => {
       'The lead asks you about goal 5: «Who must use the second step?» (and 1 more).',
     );
     const team = (await call(`/teams/${id}`)).body as TeamView;
-    expect(team.needs?.length).toBe(8);
+    expect(team.needs?.length).toBe(9);
     expect(team.roleRequests?.map((q) => q.role.id)).toEqual(['docs']);
 
     // Answered: refusals first, then a grant.
@@ -1028,6 +1031,16 @@ describe('MockTeams', () => {
     await Promise.resolve();
     const last = frames.filter((f) => f.team).at(-1)?.team;
     expect(last?.needs?.map((n) => n.kind)).not.toContain('plan');
+    // Done elsewhere: the task goes on, and nothing is left to do there.
+    const done = await call(`/teams/${id}/tasks/14`, 'PATCH', { later: 'now' });
+    expect([done.status, done.body.wait, done.body.look.until > Date.now()]).toEqual([
+      200,
+      undefined,
+      true,
+    ]);
+    expect((await call(`/teams/${id}`)).body.needs.map((n: TeamNeedOf) => n.kind)).not.toContain(
+      'outside',
+    );
     // A stopped team needs nothing.
     await call(`/teams/${id}/stop`, 'POST');
     const left = (await call('/teams/needs')).body.needs as TeamNeedOf[];

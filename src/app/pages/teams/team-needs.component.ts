@@ -1,6 +1,7 @@
-import { Component, input, output } from '@angular/core';
+import { Component, inject, input, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
@@ -11,6 +12,7 @@ import {
   needLink,
   needOnCapacity,
 } from '../../core/teams';
+import { LinkedTextComponent } from '../../shared/linked-text.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 
 /** What answering a need is called on its button. */
@@ -28,6 +30,7 @@ const ACTIONS: Readonly<Record<NeedKind, string>> = {
   checkWaits: 'See the checks',
   budget: 'Capacity',
   stalled: 'See the role',
+  outside: 'Open the task',
 };
 
 /** The badge tone of each kind: what you decide, or what went wrong. */
@@ -45,6 +48,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
   checkWaits: 'warn',
   budget: 'warn',
   stalled: 'danger',
+  outside: 'accent',
 };
 
 /**
@@ -56,7 +60,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
  */
 @Component({
   selector: 'mc-team-needs',
-  imports: [RouterLink, TimeAgoComponent, TPipe],
+  imports: [LinkedTextComponent, RouterLink, TimeAgoComponent, TPipe],
   template: `
     @if (needs().length) {
       <section class="needs" aria-labelledby="needs-you">
@@ -77,8 +81,27 @@ const TONES: Readonly<Record<NeedKind, string>> = {
                 }
               </div>
               <strong class="title">{{ n.title }}</strong>
-              <span class="small detail">{{ n.detail }}</span>
+              @if (n.kind === 'outside') {
+                <mc-linked-text class="small detail" [text]="n.detail" />
+              } @else {
+                <span class="small detail">{{ n.detail }}</span>
+              }
+              @if (failed()?.key === key(n)) {
+                <span class="small error" role="alert">{{ failed()?.why }}</span>
+              }
               <div class="row acts">
+                @if (n.kind === 'outside') {
+                  <button
+                    class="btn small primary"
+                    type="button"
+                    name="done"
+                    [title]="'You did it: the task goes on now, and not at its time' | t"
+                    [disabled]="busy() || telling()"
+                    (click)="done(n)"
+                  >
+                    {{ 'Done' | t }}
+                  </button>
+                }
                 @if (elsewhere(n) || onCapacity(n) || n.kind === 'teamStopped') {
                   <a
                     class="btn small"
@@ -210,9 +233,28 @@ export class TeamNeedsComponent {
   /** The gate goes back to the lead instead of being confirmed. */
   readonly gateToLead = output<TeamNeedOf>();
 
+  private readonly api = inject(ApiService);
+  /** A *Done* is on its way; what became of the last one, when it failed. */
+  protected readonly telling = signal(false);
+  protected readonly failed = signal<{ key: string; why: string } | null>(null);
+
   protected readonly key = needKey;
   protected readonly link = needLink;
   protected readonly onCapacity = needOnCapacity;
+
+  /** What a task waited for elsewhere is done: its role looks at it now. */
+  protected async done(n: TeamNeedOf): Promise<void> {
+    if (n.task === undefined || this.telling()) return;
+    this.telling.set(true);
+    this.failed.set(null);
+    try {
+      await this.api.updateTeamTask(n.team, n.task, { later: 'now' });
+    } catch (e) {
+      this.failed.set({ key: needKey(n), why: describeError(e).text });
+    } finally {
+      this.telling.set(false);
+    }
+  }
 
   /** Answered on another page. */
   protected elsewhere(n: TeamNeedOf): boolean {

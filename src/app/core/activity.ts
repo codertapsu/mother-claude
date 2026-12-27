@@ -220,6 +220,8 @@ const TASK_ACTIONS: Readonly<Record<string, () => string>> = {
   gate: () => tr('ran the gate of a task'),
   note: () => tr('wrote a note on a task'),
   'result asked': () => tr('asked a role for the result of a task'),
+  'set aside': () => tr('set a task aside until a time'),
+  'looks again': () => tr('had a task looked at again'),
 };
 
 /** What a goal's history action says happened. */

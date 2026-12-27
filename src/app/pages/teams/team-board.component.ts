@@ -25,6 +25,7 @@ import {
   orderLine,
   reviewerWords,
   unmerged,
+  setAside,
   waitLine,
 } from '../../core/teams';
 import { asksLeader } from '../../core/team-links';
@@ -33,6 +34,7 @@ import { IconComponent } from '../../shared/icon.component';
 import { GoalSheetComponent, goalStatusLabel, goalTone } from './goal-sheet.component';
 import { NewGoalSheetComponent } from './new-goal-sheet.component';
 import { NewTaskSheetComponent } from './new-task-sheet.component';
+import { resetClock } from '../../shared/util';
 import { TaskSheetComponent } from './task-sheet.component';
 
 /** A badge on a task's card. */
@@ -534,6 +536,15 @@ export class TeamBoardComponent {
         text: w.askUser ? tr('needs you') : tr('needs {need}', { need: needWords(w.need) }),
         tone: 'warn',
         title: t.blocked,
+      });
+    } else if (w?.forUser && setAside(t)) {
+      out.push({ text: tr('waits for you elsewhere'), tone: 'warn', title: w.forUser });
+    } else if (setAside(t)) {
+      const time = resetClock(w?.until);
+      out.push({
+        text: tr('looks again at {time}', { time }),
+        tone: 'info',
+        title: waitLine(t, this.team()),
       });
     } else if (t.blocked) {
       out.push({ text: tr('blocked'), tone: 'warn', title: t.blocked });

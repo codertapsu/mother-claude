@@ -132,6 +132,10 @@ export class GoalTimeComponent {
         tr('Waiting for its role'),
         tr('A task could start, but its role is busy or waits for room.'),
       ],
+      asideMs: [
+        tr('Set aside'),
+        tr('Its role waits for something outside of the team, until a time it chose.'),
+      ],
     };
     const most = Math.max(...Object.values(p), 1);
     return (Object.keys(names) as (keyof TimeParts)[])

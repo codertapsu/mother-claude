@@ -28,7 +28,8 @@ export type MoveKind =
   | 'merge'
   | 'finish'
   | 'proposal'
-  | 'unblock';
+  | 'unblock'
+  | 'later';
 
 /** Whose move a goal waits for. */
 export interface NextMove {
@@ -211,6 +212,10 @@ export function moveWords(m: NextMove, app: TeamApplication): string {
       return tr('Its lead decides on a proposed task, {task}.', { task });
     case 'unblock':
       return tr('Its lead clears what holds it up.');
+    case 'later':
+      return m.who === 'user'
+        ? tr('{task} waits for something you do elsewhere.', { task })
+        : tr('{task} is set aside until a time.', { task });
     default:
       return '';
   }
@@ -246,6 +251,8 @@ export function givenWords(t: AppTask): string {
       return tr('{task}: once the plan of {what} is approved.', { task, what });
     case 'after':
       return tr('{task}: after {what}.', { task, what });
+    case 'later':
+      return tr('{task}: set aside until a time.', { task });
     case undefined:
       return tr('{task}: goes to it next.', { task });
     default:

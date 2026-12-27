@@ -85,11 +85,13 @@ import {
   needsOfTeam,
   openQuestions,
   runsGateUnasked,
+  setAside,
   taskEnded,
   templateJson,
   verdictProblem,
   waitsForBoard,
 } from '../teams';
+import { resetClock } from '../../shared/util';
 import type { StartLink } from '../team-links';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
 import { MockApplication } from './mock-application';
@@ -105,6 +107,9 @@ const BASE = '9fceb02d0ae598e95dc970b74767f19372d61af8';
 const ROUND_1 = '5d41402abc4b2a76b9719d911017c592ae7d1f3a';
 const HEAD = 'c3a1e5f04b2d6e8f9a0b1c2d3e4f5a6b7c8d9e0f';
 
+/** What the demo's task that is set aside waits for. */
+const ASIDE =
+  'the domain is added at the mail service, and sends from it once it is confirmed there.';
 /** Where the demo's one recording is played from. */
 const MEDIA = '/api/media?ticket=mct_demo';
 /** Three seconds of a square that moves: the recording a demo task made. */
@@ -2052,6 +2057,16 @@ export class MockTeams {
           role: k.role,
         });
       }
+      if (setAside(k) && k.wait?.forUser) {
+        out.push({
+          kind: 'outside',
+          since: k.updatedAt,
+          title: k.title,
+          detail: `The ${t.roles.find((r) => r.id === k.role)?.title ?? 'lead'} role asks you: «${k.wait.forUser}»`,
+          task: k.id,
+          role: k.role,
+        });
+      }
       if (k.wait?.kind === 'need' && k.wait.askUser) {
         const what =
           k.wait.need === 'access'
@@ -2607,6 +2622,15 @@ export class MockTeams {
     if (p.dependsOn) {
       next.dependsOn = p.dependsOn.length ? [...p.dependsOn] : undefined;
       log('depends on', p.dependsOn.length ? p.dependsOn.join(', ') : 'nothing');
+    }
+    if (p.later !== undefined) {
+      if (next.wait?.kind !== 'later') {
+        return fail(409, 'task_conflict', `Task ${next.id} is not set aside.`);
+      }
+      next.look = { until: next.wait.until ?? 0, note: next.wait.note ?? '' };
+      next.wait = undefined;
+      next.blocked = undefined;
+      log('looks again');
     }
     if (p.blocked !== undefined) {
       const was = next.wait?.kind;
@@ -3831,7 +3855,9 @@ export class MockTeams {
   /** The wait task `t` should have, as the server settles it. */
   private wantedWait(team: TeamView, t: TeamTask): TaskWait | undefined {
     const ended = (s: TaskStatus) => ['done', 'failed', 'cancelled'].includes(s);
-    if (t.wait?.kind === 'need') return t.blocked && !ended(t.status) ? t.wait : undefined;
+    if (t.wait?.kind === 'need' || t.wait?.kind === 'later') {
+      return t.blocked && !ended(t.status) ? t.wait : undefined;
+    }
     if (t.status !== 'todo') return undefined;
     if (t.wait?.kind === 'proposal') return t.wait;
     const g = t.goalId !== undefined ? this.goal(team, t.goalId) : undefined;
@@ -5154,6 +5180,23 @@ export class MockTeams {
         result: { summary: 'The page uses the theme’s colours; both modes were checked.' },
         model: { model: 'sonnet', effort: 'medium' },
       }),
+      // Set aside: it waits for something the user does in another app.
+      task(14, 'Send mail from our own domain', 'scout', 'in_progress', {
+        class: 'implement',
+        goalId: 1,
+        goal: 'Sign-in mails come from storefront.example, not from the service’s own address.',
+        claimedBy: ids.scout,
+        startedAt: now - 7 * M,
+        updatedAt: now - 2 * M,
+        blocked: `Set aside until ${resetClock(now + 118 * M)}: ${ASIDE}`,
+        wait: {
+          kind: 'later',
+          until: now + 118 * M,
+          note: ASIDE,
+          forUser: 'Confirm storefront.example at the mail service: https://mail.example/domains',
+        },
+        model: { model: 'haiku', effort: 'low' },
+      }),
     ];
     this.teams.set(team.id, team);
     this.running.set(team.id, {
@@ -5185,7 +5228,7 @@ export class MockTeams {
       },
     ]);
     this.tasks.set(team.id, tasks);
-    this.nextTask.set(team.id, 14);
+    this.nextTask.set(team.id, 15);
     // A weekly routine for the backend, and a daily one turned off.
     const monday = nextTimes({ kind: 'weekly', days: [1], time: '09:00' }, now, 1)[0];
     this.routines.set(team.id, [
