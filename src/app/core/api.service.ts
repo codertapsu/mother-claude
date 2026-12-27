@@ -190,6 +190,8 @@ import type {
   ApplySuggestionBody,
   Decision,
   DeliverableView,
+  MediaAddress,
+  OpenedDeliverable,
   DiffQuery,
   GateView,
   GoalDraft,
@@ -2257,9 +2259,47 @@ export class ApiService {
     });
   }
 
+  /** Where the `n`th file a task delivered is played or saved from, for this
+   * page alone and for a while: once it came, when another computer has it —
+   * `told` how much of it has, asked again while it is `wanted`. On its way,
+   * one that stops is fetched on from there, a few times without getting any
+   * further. */
+  async openTaskDeliverable(
+    team: string,
+    task: number,
+    n: number,
+    on: { told?: (share: number) => void; wanted?: () => boolean } = {},
+  ): Promise<MediaAddress> {
+    const { baseUrl } = await this.config.ensure();
+    const path = `/teams/${enc(team)}/tasks/${task}/deliverables/${n}/open`;
+    let [failed, most] = [0, -1];
+    for (;;) {
+      try {
+        const o = await this.req<OpenedDeliverable>(path);
+        if (o.url) return { url: o.url, src: `${baseUrl}${o.url}`, size: o.size ?? 0 };
+        const share = o.coming?.size ? o.coming.have / o.coming.size : 0;
+        if (share > most) [most, failed] = [share, 0];
+        on.told?.(share);
+      } catch (e) {
+        if (most < 0 || !mayPass(e) || ++failed > OPEN_TRIES) throw e;
+      }
+      await new Promise((go) => setTimeout(go, 1000 * 2 ** failed));
+      if (on.wanted && !on.wanted()) throw new NoLongerWanted();
+    }
+  }
+
+  /** The whole file at such an address, for a player that could not read it
+   * from there (a tunnel's own page in between, a certificate the player
+   * does not take). */
+  async fetchMediaFile(at: MediaAddress, signal?: AbortSignal): Promise<Blob> {
+    const path = at.url.startsWith('/api/') ? at.url.slice(4) : at.url;
+    const res = await this.send(path, { method: 'GET', signal }, { accept: '*/*' });
+    return res.blob();
+  }
+
   /** The `n`th file (from 1) a finished task names to deliver, as Mother
    * Claude shows it: the object its check recorded, else the file as it is
-   * now; text or an image only. */
+   * now; text or an image, or what it is besides. */
   getTaskDeliverable(id: string, task: number, n: number): Promise<DeliverableView> {
     return this.req<DeliverableView>(`/teams/${enc(id)}/tasks/${task}/deliverables/${n}`);
   }
@@ -3152,6 +3192,20 @@ export class ApiService {
 }
 
 export type ApiErrorKind = 'http' | 'network' | 'unauthorized' | 'interstitial' | 'parse';
+
+/** How often a file on its way from another computer is asked for again
+ * after it stopped. */
+const OPEN_TRIES = 4;
+
+/** Nobody waits for a file any more that was on its way. */
+export class NoLongerWanted extends Error {}
+
+/** What kept a file from coming may be over in a moment: this computer or
+ * the other one could not be reached. */
+function mayPass(e: unknown): boolean {
+  if (!(e instanceof ApiError)) return false;
+  return e.kind === 'network' || e.status >= 500 || e.code === 'deliverable_elsewhere';
+}
 
 export class ApiError extends Error {
   constructor(

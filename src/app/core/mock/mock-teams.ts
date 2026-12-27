@@ -105,6 +105,12 @@ const BASE = '9fceb02d0ae598e95dc970b74767f19372d61af8';
 const ROUND_1 = '5d41402abc4b2a76b9719d911017c592ae7d1f3a';
 const HEAD = 'c3a1e5f04b2d6e8f9a0b1c2d3e4f5a6b7c8d9e0f';
 
+/** Where the demo's one recording is played from. */
+const MEDIA = '/api/media?ticket=mct_demo';
+/** Three seconds of a square that moves: the recording a demo task made. */
+const RECORDING =
+  'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAQGbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAC7gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAzB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAC7gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAUAAAAC0AAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAu4AAAQAAABAAAAAAKobWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAwABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACU21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAhNzdGJsAAAAw3N0c2QAAAAAAAAAAQAAALNhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAUAAtABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAAOWF2Y0MBZAAV/+EAG2dkABWscgRBQZ+fARAAAAMAEAAAAwEA8WLYRgEAB2joQ4OSyLD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAC1UAAAAAAAAAGHN0dHMAAAAAAAAAAQAAABgAAAgAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAB4Y3R0cwAAAAAAAAANAAAAAQAAEAAAAAABAABQAAAAAAEAACAAAAAAAwAAAAAAAAAEAAAIAAAAAAEAAFAAAAAAAQAAIAAAAAADAAAAAAAAAAQAAAgAAAAAAQAAMAAAAAABAAAQAAAAAAEAAAAAAAAAAgAACAAAAAAcc3RzYwAAAAAAAAABAAAAAQAAABgAAAABAAAAdHN0c3oAAAAAAAAAAAAAABgAAALtAAAAEAAAAA4AAAAOAAAADgAAAA4AAAAOAAAADgAAAA4AAAAOAAAAFQAAAA4AAAAOAAAADgAAAA4AAAAOAAAADgAAAA4AAAAOAAAAFgAAAA4AAAAOAAAADgAAAA4AAAAUc3RjbwAAAAAAAAABAAAENgAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjIuMTIuMTAyAAAACGZyZWUAAARIbWRhdAAAAq8GBf//q9xF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjUgcjMyMjIgYjM1NjA1YSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0xNiBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTMzIG1lPXVtaCBzdWJtZT0xMCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTI0IGNocm9tYV9tZT0xIHRyZWxsaXM9MiA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTYgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz04IGJfcHlyYW1pZD0yIGJfYWRhcHQ9MiBiX2JpYXM9MCBkaXJlY3Q9MyB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTggc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD02MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTQwLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAA2ZYiBAAJ//m0LzLHXX9CPTXVEshGnUhCAR8wIt1GQADWR5V+gI3s5dEBigAAZEbFgH6YEggOzAAAADEGaCS2IJf8AAAMBiwAAAApBnhCHEEf/ABnxAAAACgGeGCaId/8AKmAAAAAKAZ4YRoh3/wAqYQAAAAoBnhhmiHf/ACphAAAACgGeGK1Id/8AKmEAAAAKAZ4YzUh3/wAqYQAAAAoBnhjtSHf/ACpgAAAACgGeGQ1Id/8AKmAAAAARQZoaSTUCAtEymBBH/wAABd0AAAAKQZ4hpcQR/wAZ8AAAAAoBnilFoh3/ACpgAAAACgGeKWWiHf8AKmEAAAAKAZ4phaId/wAqYQAAAAoBninMkh3/ACphAAAACgGeKeySHf8AKmAAAAAKAZ4qDJId/wAqYAAAAAoBnioskh3/ACphAAAAEkGaKum1AgLa0TKYAQ7/AAAsoAAAAApBnjKEsQ//ACVgAAAACgGeOmSoh38AKmEAAAAKAZ46rNId/wAqYAAAAAoBnjrM0h3/ACph';
+
 /** What the demo's finished tasks delivered, as `GET …/deliverables/{n}`
  * shows each (the rest of its answer is the board's). */
 const DELIVERED_FILES: Readonly<Record<string, Partial<DeliverableView>>> = {
@@ -120,6 +126,7 @@ const DELIVERED_FILES: Readonly<Record<string, Partial<DeliverableView>>> = {
     mime: 'image/png',
     data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAKklEQVR42mOwbvpGFcQwjA1SOhqHFX2dx40VvXdxwYpGDRo1aNQgvAYBAMX8RP9ICDu+AAAAAElFTkSuQmCC',
   },
+  'docs/notes/account-page.mp4': { kind: 'video', mime: 'video/mp4' },
 };
 
 /** Goal 3's whole change: where its plan was approved, and the tip of the
@@ -853,6 +860,9 @@ export class MockTeams {
       return json({ teams: [...this.teams.values()].sort((a, c) => c.createdAt - a.createdAt) });
     }
     if (path === '/teams' && method === 'POST') return this.start(b);
+    if (path === '/media' && method === 'GET') {
+      return new Response(Uint8Array.from(atob(RECORDING), (c) => c.charCodeAt(0)));
+    }
     if (path === '/teams/projects' && method === 'POST') return this.newProject(b);
     if (path === '/teams/copies' && method === 'POST') return this.links.copy(b);
     if (path === '/teams/events' && method === 'GET')
@@ -956,8 +966,11 @@ export class MockTeams {
       return this.routine(team, rest.slice('routines'.length + 1), method, b);
     }
     if (rest === 'tasks' && method === 'POST') return this.createTask(team, b);
-    const dm = /^tasks\/(\d+)\/deliverables\/(\d+)$/.exec(rest);
-    if (dm && method === 'GET') return this.deliverable(team, Number(dm[1]), Number(dm[2]));
+    const dm = /^tasks\/(\d+)\/deliverables\/(\d+)(\/open)?$/.exec(rest);
+    if (dm && method === 'GET') {
+      const shown = this.deliverable(team, Number(dm[1]), Number(dm[2]));
+      return dm[3] && shown.ok ? json({ url: MEDIA, mime: 'video/mp4', size: 2166 }) : shown;
+    }
     const wm = /^tasks\/(\d+)\/(diff|gate|gate\/skip|review)$/.exec(rest);
     if (wm) {
       const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(wm[1]));
@@ -5118,7 +5131,18 @@ export class MockTeams {
         class: 'implement',
         goalId: 4,
         endedAt: now - 28 * M,
-        result: { summary: 'A line under the email: when, which browser, which city.' },
+        deliverables: ['docs/notes/account-page.mp4'],
+        result: {
+          summary: 'A line under the email: when, which browser, which city.',
+          delivered: [
+            {
+              path: 'docs/notes/account-page.mp4',
+              state: 'ok',
+              bytes: 2166,
+              blob: '6f1ed002ab5595859014ebf0951522d9f2c1a3b4',
+            },
+          ],
+        },
         model: { model: 'sonnet', effort: 'medium' },
       }),
       task(13, 'The account page in dark mode', 'frontend', 'done', {

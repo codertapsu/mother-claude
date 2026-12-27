@@ -2029,5 +2029,9 @@
   "no role of your teams": "không có vai trò nào của các nhóm",
   "1 role of your teams": "1 vai trò của các nhóm",
   "{n} roles of your teams": "{n} vai trò của các nhóm",
-  "It says nothing now.": "Hiện máy này chưa cho biết gì."
+  "It says nothing now.": "Hiện máy này chưa cho biết gì.",
+  "It cannot be played here: save it, and open it in a player.": "Không phát được ở đây: hãy lưu lại rồi mở bằng một trình phát.",
+  "On its way from the other computer: {percent} %": "Đang chuyển từ máy tính kia về: {percent} %",
+  "It is on {computer}: bring it here to play it.": "Tệp đang ở {computer}: hãy đưa về đây để phát.",
+  "The file changed meanwhile: save it again.": "Tệp vừa thay đổi: hãy lưu lại lần nữa."
 }

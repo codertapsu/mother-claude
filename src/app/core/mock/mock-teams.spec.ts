@@ -945,6 +945,11 @@ describe('MockTeams', () => {
     expect([png.kind, png.mime]).toEqual(['image', 'image/png']);
     expect(atob(png.data).length).toBe(99);
     expect((await read(1, 3)).body.error.code).toBe('deliverable_not_found');
+    // A recording is played from an address of its own.
+    expect((await read(12, 1)).body).toMatchObject({ kind: 'video', mime: 'video/mp4' });
+    const film = (await call(`/teams/${team.id}/tasks/12/deliverables/1/open`)).body;
+    const bytes = await (mock.route('/media', 'GET', null) as Response).arrayBuffer();
+    expect([film.url.split('?')[0], bytes.byteLength]).toEqual(['/api/media', film.size]);
     expect((await read(99, 1)).body.error.code).toBe('task_not_found');
     // A task that names files to deliver, checked once it is finished.
     const bad = await call(`/teams/${team.id}/tasks`, 'POST', {

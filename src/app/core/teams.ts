@@ -663,8 +663,26 @@ export function resultsOf(goal: number, tasks: readonly TeamTask[]): GoalResult[
   return [...newest.values()].sort((a, b) => a.task.id - b.task.id || a.item.n - b.item.n);
 }
 
+/** Where a deliverable is played or saved from (`GET …/deliverables/{n}/open`):
+ * an address for this page alone, for a while — or how much of it has come
+ * from another computer yet. */
+export interface OpenedDeliverable {
+  url?: string;
+  mime?: string;
+  size?: number;
+  coming?: { have: number; size: number };
+}
+
+/** Such an address: as the server gave it (`url`), and as a player or a
+ * download reads it (`src`). */
+export interface MediaAddress {
+  url: string;
+  src: string;
+  size: number;
+}
+
 /** A deliverable as Mother Claude shows it (`GET …/deliverables/{n}`):
- * UTF-8 text, or an image told by its first bytes. */
+ * UTF-8 text, or an image, a film or a recording told by its first bytes. */
 export interface DeliverableView {
   task: number;
   n: number;
@@ -673,7 +691,14 @@ export interface DeliverableView {
   /** `commit`: the object the board recorded; `folder`: the file as it is
    * now in its folder. */
   from: 'commit' | 'folder';
-  kind: 'text' | 'image';
+  /** A film (`video`), a recording (`audio`) and any other `file` come from
+   * an address of their own (`openTaskDeliverable`). */
+  kind: 'text' | 'image' | 'video' | 'audio' | 'file';
+  /** Why a `file` is not shown. */
+  why?: string;
+  /** The computer that alone has it: it comes here once it is played or
+   * saved. */
+  elsewhere?: string;
   /** Text: Markdown (by its name) or as it is. */
   format?: 'markdown' | 'plain';
   mime: string;
