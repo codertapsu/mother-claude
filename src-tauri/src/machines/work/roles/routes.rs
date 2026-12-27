@@ -86,6 +86,10 @@ pub fn peer_router() -> Router<AppState> {
             post(peer_deliverable),
         )
         .route(
+            "/peer/teams/roles/{binding}/deliverable/bytes",
+            get(peer_deliverable_bytes),
+        )
+        .route(
             "/peer/teams/roles/{binding}/result/files/{name}",
             get(peer_result_bytes),
         )
@@ -307,6 +311,16 @@ async fn peer_deliverable(
     host::deliverable(&state, &ctx, &from, &binding, b)
         .await
         .map(Json)
+}
+
+async fn peer_deliverable_bytes(
+    ctx: ClientContext,
+    State(state): State<AppState>,
+    Path(binding): Path<String>,
+    Query(q): Query<host::DeliverableBytesQuery>,
+) -> ApiResult<Vec<u8>> {
+    let from = running_peer(&state, &ctx)?;
+    host::deliverable_bytes(&state, &ctx, &from, &binding, q).await
 }
 
 async fn peer_result_bytes(

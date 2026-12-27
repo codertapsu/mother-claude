@@ -15331,19 +15331,16 @@ async fn a_task_delivers_the_files_it_names() {
     );
     let found = &done["task"]["result"]["delivered"][0];
     assert_eq!(found["state"], "ok", "{done}");
-    assert_eq!(
-        found["sha256"],
-        mother_claude_lib::machines::code::sha256_of(&f.project.join("docs/plan.md")).unwrap()
-    );
+    assert_eq!(found["sha256"], sha256_of(&f.project.join("docs/plan.md")));
     assert!(found.get("blob").is_none(), "{found}");
 }
 
 /// A delivered file of a role that does not commit (the lead, in the
 /// project folder) is read from its task as it is now, said changed since
 /// Mother Claude's check when it is — only a file the task names, only
-/// once it is finished, and never a name that usually holds secrets, a web
-/// page (by its name or its first bytes), a file too large or one that is
-/// no text or image.
+/// once it is finished, and never a name that usually holds secrets; of a web
+/// page (by its name or its first bytes), a file too large or one that is no
+/// text or image, only that it is there and why it is not shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delivered_file_is_read_from_its_task() {
     let f = boot().await;
@@ -15412,8 +15409,7 @@ async fn a_delivered_file_is_read_from_its_task() {
             .all(|d| d["state"] == "ok"),
         "{done}"
     );
-    let sha =
-        |rel: &str| mother_claude_lib::machines::code::sha256_of(&f.project.join(rel)).unwrap();
+    let sha = |rel: &str| sha256_of(&f.project.join(rel));
     let (status, d) = read(1).await;
     assert_eq!(status, StatusCode::OK, "{d}");
     assert_eq!(
@@ -15434,22 +15430,6 @@ async fn a_delivered_file_is_read_from_its_task() {
     );
     for (n, status, code) in [
         (2, StatusCode::FORBIDDEN, "deliverable_refused"),
-        (
-            3,
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "deliverable_not_shown",
-        ),
-        (4, StatusCode::PAYLOAD_TOO_LARGE, "deliverable_too_large"),
-        (
-            6,
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "deliverable_not_shown",
-        ),
-        (
-            7,
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "deliverable_not_shown",
-        ),
         (8, StatusCode::NOT_FOUND, "deliverable_not_found"),
         (0, StatusCode::NOT_FOUND, "deliverable_not_found"),
     ] {
@@ -15464,14 +15444,23 @@ async fn a_delivered_file_is_read_from_its_task() {
     let message = e["error"]["message"].as_str().unwrap();
     assert!(message.contains(".env.local usually holds secrets"), "{e}");
     assert!(!message.contains("not-for-a-screen"), "{e}");
-    let (_, e) = read(4).await;
-    assert!(
-        e["error"]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("data/big.txt is 300 KB: "),
-        "{e}"
-    );
+    // Never shown, with the reason, and nothing of what they hold: a web page
+    // by its name or its first bytes, a text too large, anything else.
+    for (n, why) in [
+        (3, "site/index.html is a web page"),
+        (4, "data/big.txt is 300 KB: "),
+        (6, "page.md is a web page"),
+        (7, "doc.pdf is nothing Mother Claude shows or plays"),
+    ] {
+        let (status, d) = read(n).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {d}");
+        assert_eq!(
+            (&d["kind"], &d["mime"]),
+            (&json!("file"), &json!("application/octet-stream"))
+        );
+        assert!(d["why"].as_str().unwrap().starts_with(why), "{d}");
+        assert!(d.get("text").is_none() && d.get("data").is_none(), "{d}");
+    }
     // Changed since the check: shown as it is now, and said so.
     put("docs/plan.md", b"# The plan\n\nFirst the button.\n");
     let (status, d) = read(1).await;
@@ -17990,4 +17979,276 @@ async fn a_session_proposes_a_template_its_user_reads_before_saving() {
             .find(|a| a.action == "team.template.create")
             .expect("the save's audit line");
     assert_eq!(created.detail.unwrap()["proposal"], json!(pid));
+}
+fn sha256_of(path: &Path) -> String {
+    use mother_claude_lib::machines::code::hash_within;
+    let hash = hash_within(path, Duration::from_secs(60));
+    hash.known().unwrap()
+}
+
+/// A film a task delivered (docs/TEAMS.md "Deliverables") is played in parts,
+/// and any file saved, from an address that stands for that file alone: for
+/// whoever asked, as long as their device is paired and the file is the same.
+/// One of a commit is taken out of the repository for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivered_film_is_played_in_parts_and_saved() {
+    let f = boot().await;
+    repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    let active = json!({ "id": 1, "status": "active" });
+    json_of(&f.tool(Some(&lead), "team_goal", active).await);
+    let names = [
+        "out/Phim 1.mp4",
+        "out/voice.wav",
+        "site/index.html",
+        ".env",
+        "notes.txt",
+    ];
+    let task =
+        json!({ "title": "The film", "goal": "Make it.", "role": "lead", "deliverables": names });
+    let out = json_of(&f.tool(Some(&lead), "task_create", task).await);
+    let t = out["task"]["id"].as_u64().unwrap();
+    // Larger than what is ever read whole, each byte told from the next.
+    let mut film = b"\0\0\0\x20ftypisom\0\0\x02\0".to_vec();
+    film.extend((film.len()..6 << 20).map(|i| (i % 251) as u8));
+    let put = |rel: &str, bytes: &[u8]| {
+        let at = f.project.join(rel);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    };
+    put(names[0], &film);
+    put(names[1], b"RIFF\x24\0\0\0WAVEfmt \0\0\0\0");
+    put(names[2], b"<p>hello</p>");
+    put(names[3], b"TOKEN=x");
+    // (The same secret by a name that says nothing of it.)
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".env", f.project.join(names[4])).unwrap();
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_done",
+            json!({ "id": t, "summary": "The film" }),
+        )
+        .await,
+    );
+
+    let at = |n: usize| format!("/teams/{team_id}/tasks/{t}/deliverables/{n}");
+    let phone = f.phone();
+    let (s, d) = f.call("GET", &at(1), &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(
+        (&d["kind"], &d["mime"]),
+        (&json!("video"), &json!("video/mp4")),
+        "{d}"
+    );
+    assert_eq!(
+        (&d["size"], &d["changedSince"]),
+        (&json!(film.len()), &json!(false)),
+        "{d}"
+    );
+    assert!(d.get("data").is_none() && d.get("text").is_none(), "{d}");
+    let (_, d) = f.call("GET", &at(2), &phone, None).await;
+    assert_eq!(
+        (&d["kind"], &d["mime"]),
+        (&json!("audio"), &json!("audio/wav")),
+        "{d}"
+    );
+
+    // ── its address, and its parts ──
+    let open = |n: usize, token: String| {
+        let (f, path) = (&f, format!("{}/open", at(n)));
+        async move { f.call("GET", &path, &token, None).await }
+    };
+    let (s, o) = open(1, phone.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    assert_eq!(
+        (&o["mime"], &o["size"]),
+        (&json!("video/mp4"), &json!(film.len()))
+    );
+    let url = o["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("/api/media?ticket=mct_"), "{url}");
+    // As a player asks: without any token.
+    let get = |url: String, range: Option<&'static str>| {
+        let c = reqwest::Client::new().get(format!("{}{url}", f.base));
+        let c = match range {
+            Some(r) => c.header("range", r),
+            None => c.header("accept-encoding", "gzip, br"),
+        };
+        async move {
+            let r = c.send().await.unwrap();
+            let head = r.headers().clone();
+            (r.status(), head, r.bytes().await.unwrap().to_vec())
+        }
+    };
+    let said = |h: &reqwest::header::HeaderMap, name: &str| {
+        h.get(name)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default()
+    };
+    let size = film.len();
+    for (range, from, to) in [
+        ("bytes=0-99", 0, 100),
+        ("bytes=5000000-", 5_000_000, size),
+        ("bytes=-7", size - 7, size),
+    ] {
+        let (s, h, body) = get(url.clone(), Some(range)).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(
+            said(&h, "content-range"),
+            format!("bytes {from}-{}/{size}", to - 1)
+        );
+        assert!(body == film[from..to], "{range}");
+        assert_eq!(said(&h, "content-type"), "video/mp4");
+        assert_eq!(said(&h, "accept-ranges"), "bytes");
+    }
+    let (s, _, _) = get(url.clone(), Some("bytes=99999999-")).await;
+    assert_eq!(s, StatusCode::RANGE_NOT_SATISFIABLE);
+    let (s, h, body) = get(url.clone(), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        body == film && said(&h, "content-encoding").is_empty(),
+        "{h:?}"
+    );
+    assert!(
+        said(&h, "content-security-policy").contains("sandbox"),
+        "{h:?}"
+    );
+    assert_eq!(said(&h, "cache-control"), "private, no-store");
+    assert!(
+        said(&h, "content-disposition").is_empty(),
+        "played, not saved"
+    );
+    let (_, h, _) = get(format!("{url}&save=1"), None).await;
+    assert_eq!(
+        said(&h, "content-disposition"),
+        "attachment; filename=\"Phim 1.mp4\"; filename*=UTF-8''Phim%201.mp4"
+    );
+    // A web page is only ever saved, never opened as one.
+    let (_, o) = open(3, phone.clone()).await;
+    let (s, h, _) = get(o["url"].as_str().unwrap().to_string(), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(said(&h, "content-type"), "application/octet-stream");
+    assert!(said(&h, "content-disposition").starts_with("attachment"));
+    for secret in 4..=if cfg!(unix) { 5 } else { 4 } {
+        for path in [at(secret), format!("{}/open", at(secret))] {
+            let (s, e) = f.call("GET", &path, &phone, None).await;
+            assert_eq!(
+                (s, &e["error"]["code"]),
+                (StatusCode::FORBIDDEN, &json!("deliverable_refused")),
+                "{path}: {e}"
+            );
+        }
+    }
+
+    // ── whose it is, and for how long ──
+    for wrong in [
+        "/api/media",
+        "/api/media?ticket=",
+        "/api/media?ticket=mct_0000",
+    ] {
+        let (s, _, _) = get(wrong.to_string(), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{wrong}");
+    }
+    let (s, _, _) = get(url.clone(), Some("bytes=0-1")).await;
+    assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+    // (Far more than is on its way at once, for an answer that goes on.)
+    let long = std::fs::File::options()
+        .write(true)
+        .open(f.project.join(names[1]))
+        .unwrap();
+    long.set_len(256 << 20).unwrap();
+    let (_, o) = open(2, phone.clone()).await;
+    let voice = format!("{}{}", f.base, o["url"].as_str().unwrap());
+    let mut slow = reqwest::get(voice).await.unwrap();
+    assert!(slow.chunk().await.unwrap().is_some());
+    let id = f.st.devices.list()[0].id.clone();
+    for d in f.st.devices.list() {
+        f.st.devices.revoke_record(&d.id, "test");
+    }
+    assert!(!f.st.devices.is_active(&id));
+    let mut came = 0;
+    while let Ok(Some(part)) = slow.chunk().await {
+        came += part.len();
+    }
+    assert!(came < 200 << 20, "cut off, not sent whole: {came}");
+    let (s, _, _) = get(url, Some("bytes=0-1")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "its phone is no longer paired");
+    let (_, o) = open(1, f.desktop()).await;
+    let desk = o["url"].as_str().unwrap().to_string();
+    let (s, _, _) = get(desk.clone(), Some("bytes=0-1")).await;
+    assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+    let kept =
+        f.st.media
+            .for_desktop(&desk)
+            .expect("what the Save dialog copies");
+    assert_eq!(kept.name, "Phim 1.mp4");
+    // Another film by now: its old address no longer stands for it.
+    film.truncate(5 << 20);
+    put(names[0], &film);
+    let (s, _, body) = get(desk.clone(), None).await;
+    assert_eq!(
+        s,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(f.st.media.for_desktop(&desk).is_none());
+    let (_, d) = f.call("GET", &at(1), &f.desktop(), None).await;
+    assert_eq!(d["changedSince"], true, "{d}");
+
+    // ── one its role committed ──
+    let (t2, fe) = task_for(&f, &team_id, &lead, "frontend", "The second film").await;
+    let edit = json!({ "id": t2, "deliverables": ["src/web/second.webm"] });
+    json_of(&f.tool(Some(&lead), "task_update", edit).await);
+    let tree = worktree_for(&f, "frontend");
+    let webm = [
+        b"\x1A\x45\xDF\xA3\x9F\x42\x82\x84webm".to_vec(),
+        vec![9u8; 6 << 20],
+    ]
+    .concat();
+    std::fs::create_dir_all(tree.join("src/web")).unwrap();
+    std::fs::write(tree.join("src/web/second.webm"), &webm).unwrap();
+    git(&tree, &["add", "-A", "src/web"]);
+    git(&tree, &["commit", "-q", "-m", "film"]);
+    let done = json!({ "id": t2, "summary": "The film" });
+    json_of(&f.tool(Some(&fe), "task_done", done).await);
+    std::fs::remove_file(tree.join("src/web/second.webm")).unwrap();
+    let path = format!("/teams/{team_id}/tasks/{t2}/deliverables/1");
+    let (_, d) = f.call("GET", &path, &f.desktop(), None).await;
+    assert_eq!(
+        (&d["from"], &d["kind"]),
+        (&json!("commit"), &json!("video")),
+        "{d}"
+    );
+    let mut urls = Vec::new();
+    for _ in 0..2 {
+        let (s, o) = f
+            .call("GET", &format!("{path}/open"), &f.desktop(), None)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{o}");
+        urls.push(o["url"].as_str().unwrap().to_string());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Opened again, it plays on where it was opened first.
+    for url in urls {
+        let (s, h, body) = get(url, Some("bytes=1000-")).await;
+        assert_eq!(
+            (s, said(&h, "content-type")),
+            (StatusCode::PARTIAL_CONTENT, "video/webm".into())
+        );
+        assert!(body == webm[1000..]);
+    }
+    // Taken out of its repository once, and gone a day after its last use.
+    let shelf = f.st.auth.config_dir.as_deref().unwrap().join("shown");
+    let kept = || std::fs::read_dir(&shelf).unwrap().flatten().next();
+    let film = kept().expect("the film").path();
+    assert_eq!(std::fs::read_dir(&shelf).unwrap().count(), 1);
+    let sweep = || mother_claude_lib::orchestration::deliverables::sweep(&f.st);
+    sweep();
+    assert!(film.is_file());
+    let yesterday = std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+    let file = std::fs::File::options().append(true).open(&film).unwrap();
+    file.set_modified(yesterday).unwrap();
+    sweep();
+    assert!(kept().is_none());
 }

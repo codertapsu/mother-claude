@@ -42,6 +42,7 @@ mod compose;
 mod copy;
 mod deliver;
 mod git;
+mod hashed;
 mod include;
 mod init;
 mod keep;
@@ -68,10 +69,11 @@ pub use check::{
 pub use compose::{compose, Piece};
 pub use copy::{folder_mark, make_copy, plan_copy, same_disk, CopyPlan, NoCopy};
 pub use deliver::{
-    in_commit, in_folder, read_blob, read_in_folder, sha256_of, FileCheck, FileRead, FileState,
-    HASHED_MAX, MAX_DELIVERABLES, SINCE_GRACE_MS,
+    in_commit, in_folder, read_blob, read_in_folder, take_blob, FileCheck, FileRead, FileState,
+    HEAD, MAX_DELIVERABLES, READ_MAX, SINCE_GRACE_MS, TAKEN_MAX,
 };
 pub use git::{Git, GitOp, GitOutput, GitRunner};
+pub use hashed::{hash_within, Hash, HASHED_MAX};
 pub use include::{Carried, LOCAL_SETTINGS, WORKTREE_INCLUDE};
 pub use init::{init_repository, FIRST_COMMIT};
 pub use keep::{drop_kept_work, keep_work};

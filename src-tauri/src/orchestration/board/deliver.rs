@@ -97,8 +97,8 @@ pub struct Delivered {
     /// what a later read of it reads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
-    /// Read in its folder: its content's SHA-256 (a file of at most 5 MiB),
-    /// so a later read says whether it changed since.
+    /// Read in its folder: its content's SHA-256, when it was known in time
+    /// (a film takes seconds), so a later read says whether it changed since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     #[serde(flatten)]

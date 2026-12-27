@@ -130,6 +130,10 @@ pub const REVIEW: &str = "teamReview";
 /// `done` then needs every criterion passed; on a computer without it the
 /// role finishes as before (its tools there would not take them).
 pub const BOARD3: &str = "teamBoard3";
+/// The capability a computer lists when it hands its lead's computer such a
+/// file whatever its size, in parts, to be played or saved there
+/// (`GET /peer/teams/roles/{binding}/deliverable/bytes`).
+pub const DELIVERABLE_BYTES: &str = "teamDeliverableBytes";
 /// The capability a computer lists when it checks, for its lead's board,
 /// the files a task of a role that works in place there names to deliver
 /// (`POST /peer/teams/roles/{binding}/deliverables`). Without it such a

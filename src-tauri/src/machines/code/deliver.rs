@@ -10,26 +10,36 @@
 //! and objects are ones Mother Claude read itself, checked as full object
 //! ids all the same, and every path passed [`safe_rel_path`], follows `--`
 //! and is matched literally (`--literal-pathspecs`). Neither runs a filter,
-//! diff driver or hook of the repository's. In a folder a file counts only
-//! inside it once its links are resolved.
+//! diff driver or hook of the repository's; a file the repository keeps with
+//! Git LFS is read where LFS has it, never as the text that points at it. In
+//! a folder a file counts only inside it once its links are resolved.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use super::check::{hex, is_oid, safe_rel_path, sha256_hex};
+use super::check::{is_oid, safe_rel_path, sha256_hex};
 use super::git::{trim_text, GitOp, GitRunner};
+use super::hashed::{hash_within, HASHED_MAX};
 use super::repo::repo_info;
+use super::snapshot::{lfs_object, lfs_pointer, LFS_POINTER_MAX};
 use super::types::{io_err, CodeError};
 
 /// How many files a task names to deliver, at most.
 pub const MAX_DELIVERABLES: usize = 10;
-/// The largest file a folder's check keeps the SHA-256 of: what is larger
-/// is never shown, so nothing compares it later.
-pub const HASHED_MAX: u64 = 5 << 20;
+/// How long a folder's check waits for the SHA-256 of all its files: a later
+/// look says whether one changed since only when the check knew it.
+const HASH_WAIT: Duration = Duration::from_secs(8);
+/// The most of a file one read holds: a larger one is played or saved from
+/// where it is, never read whole.
+pub const READ_MAX: u64 = 5 << 20;
+/// How many first bytes of a file tell its kind.
+pub const HEAD: usize = 64;
+/// The largest file taken out of a repository to be played or saved.
+pub const TAKEN_MAX: u64 = 4 << 30;
 /// A file in a folder reads as unchanged only when it was last written this
 /// long before its task was first handed out: a clock on another computer
 /// may be a little off, and a refusal must never come from that.
@@ -68,8 +78,8 @@ pub struct FileCheck {
     /// In a commit: its object there (what a later read reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
-    /// In a folder: its content's SHA-256, when it is at most
-    /// [`HASHED_MAX`] bytes (a later read says whether it changed since).
+    /// In a folder: its content's SHA-256, when it was known in time
+    /// ([`HASH_WAIT`]; a later read says whether it changed since).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
@@ -123,7 +133,7 @@ pub fn in_commit(
         }
     }
     let op = git.begin()?;
-    repo_info(&op, folder)?;
+    let info = repo_info(&op, folder)?;
     for id in std::iter::once(head).chain(base) {
         if op.rev(folder, &format!("{id}^{{commit}}"))?.is_none() {
             return Err(CodeError::Invalid {
@@ -154,15 +164,35 @@ pub fn in_commit(
                 _ if at_base.get(p).is_some_and(|b| b.oid == e.oid) => FileState::Unchanged,
                 _ => FileState::Ok,
             };
+            // (One kept with Git LFS is as large as what it points at.)
+            let kept = in_lfs(&op, &info.common_dir, folder, &e.oid, e.size);
             FileCheck {
                 path: p.clone(),
                 state,
-                bytes: e.size,
+                bytes: kept.map_or(e.size, |(_, size)| size),
                 blob: Some(e.oid.clone()),
                 sha256: None,
             }
         })
         .collect())
+}
+
+/// Where Git LFS keeps the file the object `blob`, `size` bytes of the
+/// repository `folder` is in, only points at, and its own size; `None`: the
+/// object is the file.
+fn in_lfs(
+    op: &GitOp,
+    common_dir: &Path,
+    folder: &Path,
+    blob: &str,
+    size: u64,
+) -> Option<(PathBuf, u64)> {
+    if size > LFS_POINTER_MAX {
+        return None;
+    }
+    let text = op.git(folder, &["cat-file", "blob", blob]).ok()?;
+    let (oid, size) = lfs_pointer(&text)?;
+    Some((lfs_object(common_dir, &oid), size))
 }
 
 /// One entry of a tree, as `ls-tree -l` names it.
@@ -225,8 +255,8 @@ fn entries(
 /// The files `paths` — relative to `folder` — as they are in it now: each
 /// inside the folder once its links are resolved, a regular file, not
 /// empty, and, with `since` (when its task was first handed out, in
-/// milliseconds), written after then, by [`SINCE_GRACE_MS`]. A file of at
-/// most [`HASHED_MAX`] bytes keeps its SHA-256. For a folder that is no
+/// milliseconds), written after then, by [`SINCE_GRACE_MS`]. A file whose
+/// SHA-256 is known within [`HASH_WAIT`] keeps it. For a folder that is no
 /// git repository, or whose role does not commit its work.
 pub fn in_folder(
     folder: &Path,
@@ -234,8 +264,9 @@ pub fn in_folder(
     since: Option<i64>,
 ) -> Result<Vec<FileCheck>, CodeError> {
     check_asked(paths)?;
-    let root = root_of(folder)?;
-    Ok(paths.iter().map(|p| file_in(&root, p, since)).collect())
+    let (root, until) = (root_of(folder)?, Instant::now() + HASH_WAIT);
+    let check = |p: &String| file_in(&root, p, since, until);
+    Ok(paths.iter().map(check).collect())
 }
 
 /// `folder` with its links resolved — compared, never shown: the system's
@@ -272,8 +303,8 @@ fn resolve_in(root: &Path, rel: &str) -> Result<(PathBuf, std::fs::Metadata), Fi
 }
 
 /// [`in_folder`]'s check of one file, in the folder `root` (its links
-/// resolved).
-fn file_in(root: &Path, rel: &str, since: Option<i64>) -> FileCheck {
+/// resolved), its SHA-256 waited for until `until`.
+fn file_in(root: &Path, rel: &str, since: Option<i64>, until: Instant) -> FileCheck {
     let (real, meta) = match resolve_in(root, rel) {
         Ok(found) => found,
         Err(state) => return FileCheck::of(rel, state),
@@ -291,8 +322,9 @@ fn file_in(root: &Path, rel: &str, since: Option<i64>) -> FileCheck {
         }
         _ => FileState::Ok,
     };
+    let wait = until.saturating_duration_since(Instant::now());
     let sha256 = match bytes {
-        1..=HASHED_MAX => sha256_of(&real),
+        1..=HASHED_MAX => hash_within(&real, wait).known(),
         _ => None,
     };
     FileCheck {
@@ -302,23 +334,6 @@ fn file_in(root: &Path, rel: &str, since: Option<i64>) -> FileCheck {
         blob: None,
         sha256,
     }
-}
-
-/// The SHA-256 of the file at `path`, read at most [`HASHED_MAX`] bytes
-/// far; `None` when it cannot be read.
-pub fn sha256_of(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut reader = file.take(HASHED_MAX);
-    let mut buf = vec![0u8; 64 << 10];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(_) => return None,
-        }
-    }
-    Some(hex(&hasher.finalize()))
 }
 
 /// One delivered file, as a read found it.
@@ -334,7 +349,14 @@ pub struct FileRead {
     pub bytes: Option<Vec<u8>>,
     /// The SHA-256 of what it holds, when that was read.
     pub sha256: Option<String>,
-    /// In a folder: the file, its links resolved (compared, never shown).
+    /// It is not known yet: its computer hashes it.
+    pub hashing: bool,
+    /// Kept with Git LFS, which does not have it on this computer.
+    pub not_fetched: bool,
+    /// Its first [`HEAD`] bytes, also of one too large to be read.
+    pub head: Vec<u8>,
+    /// The file itself, its links resolved (compared, never shown): in a
+    /// folder, or where Git LFS has a commit's.
     pub real: Option<PathBuf>,
 }
 
@@ -365,16 +387,19 @@ impl FileRead {
             },
             size,
             sha256: Some(sha256_hex(&bytes)),
+            head: bytes[..bytes.len().min(HEAD)].to_vec(),
             bytes: Some(bytes),
             real,
+            ..Self::default()
         }
     }
 }
 
 /// The object `blob` — a file a task's check found in a commit — of the
 /// repository `folder` is in, at most `max` bytes of it: what that commit
-/// held, whatever the folder holds now. `Missing` when the repository has
-/// no such object (any more), `NotAFile` when it is no file.
+/// held, whatever the folder holds now; one kept with Git LFS as LFS has it
+/// here. `Missing` when the repository has no such object (any more),
+/// `NotAFile` when it is no file.
 pub fn read_blob(
     git: &GitRunner,
     folder: &Path,
@@ -388,7 +413,7 @@ pub fn read_blob(
         });
     }
     let op = git.begin()?;
-    repo_info(&op, folder)?;
+    let info = repo_info(&op, folder)?;
     let found = op
         .cmd(folder)
         .args(["cat-file", "--batch-check=%(objecttype) %(objectsize)"])
@@ -404,10 +429,33 @@ pub fn read_blob(
     if kind != "blob" {
         return Ok(FileRead::of(FileState::NotAFile));
     }
+    if let Some((at, size)) = in_lfs(&op, &info.common_dir, folder, blob, size) {
+        // Never through a link out of where LFS keeps its objects, and only
+        // what the commit names: an object is called by its SHA-256.
+        let kept = std::fs::canonicalize(info.common_dir.join("lfs")).ok();
+        let real = std::fs::canonicalize(&at).ok();
+        let real = real.filter(|r| kept.is_some_and(|k| r.starts_with(k)) && r.is_file());
+        let named = |r: &FileRead| {
+            let sha = r.sha256.as_deref();
+            sha.is_none_or(|sha| at.file_name().is_some_and(|n| n.to_string_lossy() == sha))
+        };
+        let read = match real.and_then(|r| Some((r.metadata().ok()?.len(), r))) {
+            Some((len, real)) if len == size => Some(read_file(real, len, max, blob)?),
+            _ => None,
+        };
+        return Ok(read.filter(named).unwrap_or(FileRead {
+            state: FileState::Ok,
+            size,
+            not_fetched: true,
+            ..FileRead::default()
+        }));
+    }
     if size > max {
+        let first = op.cmd(folder).args(["cat-file", "blob", blob]);
         return Ok(FileRead {
             state: FileState::Ok,
             size,
+            head: first.raw_capped(HEAD)?.0,
             ..FileRead::default()
         });
     }
@@ -417,6 +465,39 @@ pub fn read_blob(
         .args(["cat-file", "blob", blob])
         .raw_capped(cap)?;
     Ok(FileRead::held(bytes, max, None))
+}
+
+/// The object `blob` of the repository `folder` is in, into the new file
+/// `to`, and what it is (never its bytes). `Missing` and `NotAFile` as
+/// [`read_blob`] says; one of more than [`TAKEN_MAX`] bytes stays where it
+/// is, and so does one Git LFS keeps.
+pub fn take_blob(
+    git: &GitRunner,
+    folder: &Path,
+    blob: &str,
+    to: &Path,
+) -> Result<FileRead, CodeError> {
+    // (What it is and how large, as a read of none of it says.)
+    let found = read_blob(git, folder, blob, 0)?;
+    let taken = found.real.is_none() && !found.not_fetched && found.size <= TAKEN_MAX;
+    if found.state != FileState::Ok || !taken {
+        return Ok(found);
+    }
+    let op = git.begin()?;
+    op.cmd(folder)
+        .args(["cat-file", "blob", blob])
+        .into_file(to)?;
+    Ok(found)
+}
+
+/// The first [`HEAD`] bytes of the file at `path`; none when it cannot be
+/// read.
+fn head_of(path: &Path) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEAD);
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(HEAD as u64).read_to_end(&mut out);
+    }
+    out
 }
 
 /// The file `rel` in `folder` as it is now, at most `max` bytes of it:
@@ -434,10 +515,17 @@ pub fn read_in_folder(folder: &Path, rel: &str, max: u64) -> Result<FileRead, Co
         Ok(found) => found,
         Err(state) => return Ok(FileRead::of(state)),
     };
-    if meta.len() > max {
+    read_file(real, meta.len(), max, rel)
+}
+
+/// The file at `real`, `size` bytes: at most `max` of them, else its first.
+/// `named`: what an error calls it.
+fn read_file(real: PathBuf, size: u64, max: u64, named: &str) -> Result<FileRead, CodeError> {
+    if size > max {
         return Ok(FileRead {
             state: FileState::Ok,
-            size: meta.len(),
+            size,
+            head: head_of(&real),
             real: Some(real),
             ..FileRead::default()
         });
@@ -445,9 +533,9 @@ pub fn read_in_folder(folder: &Path, rel: &str, max: u64) -> Result<FileRead, Co
     let Ok(file) = std::fs::File::open(&real) else {
         return Ok(FileRead::of(FileState::Missing));
     };
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(io_err(format!("read {rel}")))?;
+        .map_err(io_err(format!("read {named}")))?;
     Ok(FileRead::held(bytes, max, Some(real)))
 }

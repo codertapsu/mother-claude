@@ -95,8 +95,10 @@ fn a_secrets_name_is_refused_before_anything_is_read() {
         let e = refuse_name(path).unwrap_err();
         assert_eq!(e.code(), "deliverable_refused", "{path}");
     }
+    // (A web page is handed out to be saved, and never shown.)
+    assert!(refuse_name("site/index.html").is_ok());
     assert_eq!(
-        refuse_name("site/index.html").unwrap_err().code(),
+        refused("site/index.html", b"hello"),
         "deliverable_not_shown"
     );
     assert!(refuse_name("docs/environment.md").is_ok());
@@ -150,4 +152,43 @@ fn each_refusal_has_its_status() {
         status(ReadError::Failed(String::new())),
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+#[test]
+fn a_file_that_came_is_said_once_and_never_for_another_round() {
+    let found = |sha: &str| Delivered {
+        state: DeliveredState::Ok,
+        sha256: Some(sha.to_string()),
+        ..Delivered::unchecked("film.mp4")
+    };
+    let of = |sha: &str| ("team".to_string(), 3, found(sha));
+    let shelf = Shelf::default();
+    let put = |sha: &str, ended: Option<Ended>| {
+        let file = Coming {
+            of: of(sha),
+            to: PathBuf::from(sha),
+            size: 9,
+            ended: ended.map(|how| (how, Instant::now())),
+        };
+        shelf.coming().insert(sha.to_string(), file);
+    };
+    put("one", None);
+    assert!(matches!(
+        on_its_way(&shelf, &of("one")),
+        Some(Way::Coming(0, 9))
+    ));
+    assert_eq!(shelf.parts().len(), 1, "what came of it is kept");
+    put("one", Some(Ended::Came));
+    assert!(shelf.parts().is_empty());
+    // The next round's file is another one, whatever came of the first.
+    assert!(on_its_way(&shelf, &of("two")).is_none());
+    let Some(Way::Came(at)) = on_its_way(&shelf, &of("one")) else {
+        panic!("it came");
+    };
+    assert_eq!(at, Path::new("one"));
+    // Asked again, its computer says what it is now.
+    assert!(on_its_way(&shelf, &of("one")).is_none());
+    put("two", Some(Ended::Failed("off".into())));
+    assert!(matches!(on_its_way(&shelf, &of("two")), Some(Way::Failed(why)) if why == "off"));
+    assert!(on_its_way(&shelf, &of("two")).is_none());
 }

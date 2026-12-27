@@ -102,10 +102,28 @@ async fn save_file(
     text: Option<String>,
     data: Option<String>,
 ) -> Result<Option<String>, String> {
+    let bytes = user_file::content(text, data)?;
+    let Some(path) = save_place(&app, &state, &name).await? else {
+        return Ok(None);
+    };
+    let target = path.clone();
+    tokio::task::spawn_blocking(move || user_file::write(&target, &bytes))
+        .await
+        .map_err(|e| format!("Could not save the file: {e}"))??;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// The place the person chooses in the system's Save dialog for a file called
+/// `name`: never inside an account's config directory or Mother Claude's
+/// data folder. `None`: they cancelled.
+async fn save_place(
+    app: &tauri::AppHandle,
+    state: &state::AppState,
+    name: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
     use tauri::Manager;
     use tauri_plugin_dialog::DialogExt;
-    let bytes = user_file::content(text, data)?;
-    let suggested = user_file::suggested_name(&name);
+    let suggested = user_file::suggested_name(name);
     let json = suggested.to_ascii_lowercase().ends_with(".json");
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file().set_file_name(suggested);
@@ -121,9 +139,32 @@ async fn save_file(
     let Some(path) = rx.await.ok().flatten() else {
         return Ok(None);
     };
-    user_file::check_place(&path, &orchestration::projects::reserved(&state))?;
-    let target = path.clone();
-    tokio::task::spawn_blocking(move || user_file::write(&target, &bytes))
+    user_file::check_place(&path, &orchestration::projects::reserved(state))?;
+    Ok(Some(path))
+}
+
+/// Desktop-only: save the file `url` stands for — a film or another file of a
+/// team's results, too large to pass through the window — where the person
+/// chooses. `url` is an address this window was given (`server::media`), never
+/// a path. Where it went, or `None` when the person cancels.
+#[tauri::command]
+async fn save_media(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, state::AppState>,
+    url: String,
+) -> Result<Option<String>, String> {
+    let gone = || "This address of the file has ended: open it again.".to_string();
+    let file = state.media.for_desktop(&url).ok_or_else(gone)?;
+    let Some(path) = save_place(&app, &state, &file.name).await? else {
+        return Ok(None);
+    };
+    // (The dialog may have been open for long.)
+    let (st, target) = (state.inner().clone(), path.clone());
+    let still = move || st.media.for_desktop(&url).is_some();
+    if !still() {
+        return Err(gone());
+    }
+    tokio::task::spawn_blocking(move || user_file::copy(&file.path, &target, still))
         .await
         .map_err(|e| format!("Could not save the file: {e}"))??;
     Ok(Some(path.to_string_lossy().into_owned()))
@@ -448,6 +489,7 @@ pub fn run() {
             server_info,
             pick_folder,
             save_file,
+            save_media,
             open_link,
             // The tray menu's language (an OS concern: its labels).
             tray::tray_language

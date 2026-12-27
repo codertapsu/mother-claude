@@ -17,6 +17,7 @@ pub mod error;
 pub mod hooks;
 pub mod late;
 pub mod listeners;
+pub mod media;
 pub mod monitor;
 pub mod pairing;
 pub mod pins;

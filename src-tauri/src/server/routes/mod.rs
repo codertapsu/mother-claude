@@ -111,7 +111,9 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/pair/pending/{pending_id}", get(pairing::pending_status))
         .route("/pair/ca.crt", get(pairing::ca_cert))
-        .route("/pair/ca.mobileconfig", get(pairing::ca_mobileconfig));
+        .route("/pair/ca.mobileconfig", get(pairing::ca_mobileconfig))
+        // By its own ticket (`server::media`).
+        .route("/media", get(crate::server::media::get));
 
     let protected = Router::new()
         .route("/me", get(me).delete(pairing::unpair_self))

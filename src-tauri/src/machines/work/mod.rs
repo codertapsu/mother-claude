@@ -922,8 +922,16 @@ const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 
 /// tasks, and the tasks a stop cut off here have their work taken. Then and
 /// each day the work folders of other computers' teams that nobody used for
 /// long go, and so do the code of projects that came with their work and
-/// the pictures brought here from other computers' conversations.
+/// the pictures brought here from other computers' conversations; each hour,
+/// the films and other files teams delivered that nobody looks at any more.
 pub fn start(state: &AppState) {
+    let st = state.clone();
+    tokio::spawn(async move {
+        loop {
+            crate::orchestration::deliverables::sweep(&st);
+            tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+        }
+    });
     let st = state.clone();
     tokio::spawn(async move {
         loop {

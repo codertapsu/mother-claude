@@ -341,25 +341,30 @@ pub(super) fn lfs_pointers(
         .text()?;
     let mut oids = Vec::new();
     for (oid, size) in sizes.lines().filter_map(|l| l.split_once(' ')) {
-        if size.parse::<u64>().map_or(true, |s| s > 1024) {
+        if size.parse::<u64>().map_or(true, |s| s > LFS_POINTER_MAX) {
             continue;
         }
         let text = op.git(top, &["cat-file", "blob", oid])?;
-        let mut lines = text.lines();
-        if lines.next() != Some("version https://git-lfs.github.com/spec/v1") {
-            continue;
-        }
-        if let Some(o) = lines
-            .next()
-            .and_then(|l| l.strip_prefix("oid sha256:"))
-            .filter(|o| is_lfs_oid(o))
-        {
-            oids.push(o.to_string());
-        }
+        oids.extend(lfs_pointer(&text).map(|(o, _)| o));
     }
     oids.sort();
     oids.dedup();
     Ok(oids)
+}
+
+/// The largest file read as one that points at a Git LFS object.
+pub(super) const LFS_POINTER_MAX: u64 = 1024;
+
+/// The Git LFS object the text of a file points at, and its size.
+pub(super) fn lfs_pointer(text: &str) -> Option<(String, u64)> {
+    let mut lines = text.lines();
+    if lines.next() != Some("version https://git-lfs.github.com/spec/v1") {
+        return None;
+    }
+    let oid = lines.next()?.strip_prefix("oid sha256:")?;
+    let size = lines.next().and_then(|l| l.strip_prefix("size "));
+    let size = size.and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    is_lfs_oid(oid).then(|| (oid.to_string(), size))
 }
 
 /// Where Git LFS keeps an object under `root` (a common dir or a move folder).

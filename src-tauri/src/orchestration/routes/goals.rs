@@ -246,35 +246,16 @@ pub async fn get_package(
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
             (header::CONTENT_LENGTH, file.size.to_string()),
-            (header::CONTENT_DISPOSITION, saved_as(file.name())),
+            (
+                header::CONTENT_DISPOSITION,
+                crate::server::media::saved_as(file.name()),
+            ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
         ],
         axum::body::Body::from_stream(bytes),
     )
         .into_response())
-}
-
-/// The header that has a browser save what it gets as `name`: in ASCII, and
-/// as it is (RFC 6266).
-fn saved_as(name: &str) -> String {
-    let plain: String = name
-        .chars()
-        .map(|c| match c {
-            ' '..='~' if !matches!(c, '"' | '\\' | '%') => c,
-            _ => '_',
-        })
-        .collect();
-    let whole: String = name
-        .bytes()
-        .map(|b| match b {
-            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(b).to_string()
-            }
-            b => format!("%{b:02X}"),
-        })
-        .collect();
-    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{whole}")
 }
 
 /// `POST /api/teams/{id}/goals/{goal}/packages/{check}/{n}/reveal` → `204`:
@@ -529,7 +510,7 @@ pub async fn answer_question(
 
 #[cfg(test)]
 mod tests {
-    use super::saved_as;
+    use crate::server::media::saved_as;
 
     #[test]
     fn a_file_is_saved_by_its_name_whatever_is_in_it() {

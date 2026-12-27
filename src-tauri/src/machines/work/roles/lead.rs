@@ -52,7 +52,7 @@ mod place;
 mod transfer;
 
 use place::{begin_in_place, resolve_in_place, work_in_place};
-pub use place::{deliverable, deliverables, diff, head_there};
+pub use place::{bring_deliverable, deliverable, deliverables, diff, hands_over, head_there};
 use transfer::{code_for, land_for_done, send_code, take_results, without_result, To};
 pub use transfer::{land, renew};
 

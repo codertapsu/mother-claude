@@ -312,7 +312,7 @@ pub async fn task_diff(
 
 /// `GET /api/teams/{id}/tasks/{task}/deliverables/{n}` → the `n`th file
 /// (from 1) the task names to deliver, as Mother Claude's check at its
-/// `task_done` found it: text or an image, never a web page
+/// `task_done` found it: text or an image, or what it is besides
 /// (`deliverables::read`).
 pub async fn task_deliverable(
     Authed(_ctx): Authed,
@@ -321,6 +321,23 @@ pub async fn task_deliverable(
 ) -> ApiResult<Json<Value>> {
     let team = team_of(&state, &id)?;
     super::super::deliverables::read(&state, &team, task, n)
+        .await
+        .map(Json)
+        .map_err(super::super::deliverables::ReadError::into_api)
+}
+
+/// `GET /api/teams/{id}/tasks/{task}/deliverables/{n}/open` → `{url, mime,
+/// size}`: the address to play or save that file from, whatever its size
+/// (`server::media`) — or `{coming: {have, size}}` while it is on its way from
+/// another computer: ask again (`deliverables::open`). A read, as the file
+/// itself is: a page that waits asks each second.
+pub async fn open_deliverable(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task, n)): Path<(String, u64, usize)>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    super::super::deliverables::open(&state, &ctx, &team, task, n)
         .await
         .map(Json)
         .map_err(super::super::deliverables::ReadError::into_api)

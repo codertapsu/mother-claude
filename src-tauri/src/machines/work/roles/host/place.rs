@@ -587,23 +587,17 @@ pub struct DeliverableBody {
     pub path: String,
 }
 
-/// `POST /peer/teams/roles/{binding}/deliverable`: one file a task of a
-/// role that works in place here delivered, as it is in the role's
-/// checkout here now (`code::read_in_folder`: inside the checkout once
-/// links are resolved, a regular file) — `{state, size, sha256, data}`,
-/// its bytes in base64 up to 5 MiB — for the lead's computer to show
-/// (`orchestration::deliverables`). Never a file whose name usually holds
-/// secrets, or one in a config directory or Mother Claude's data folder
-/// here (`403 deliverable_refused`). The lead's computer needs this
-/// computer's `run` and `control` grants, as for the diff.
-pub async fn deliverable(
+/// The file a lead asks for (`path`, relative to the role's checkout here):
+/// that checkout, once the role works in place here, the lead's computer has
+/// this one's `control` grant besides, and the name is none that usually
+/// holds secrets.
+fn asked_for(
     state: &AppState,
     ctx: &ClientContext,
     from: &str,
     binding: &str,
-    b: DeliverableBody,
-) -> ApiResult<Value> {
-    use base64::Engine as _;
+    path: &str,
+) -> ApiResult<PathBuf> {
     let h = hosted_of(state, binding, from)?;
     let r = h.record();
     if r.in_place.is_none() {
@@ -613,37 +607,54 @@ pub async fn deliverable(
         ));
     }
     check_control(state, ctx)?;
-    if !code::safe_rel_path(&b.path) {
+    if !code::safe_rel_path(path) {
         return Err(ApiError::unprocessable(
             "invalid_deliverables",
             "A task's deliverable is a relative path inside the role's folder.",
         ));
     }
-    let this = m::this_name(state);
-    let name = b.path.rsplit('/').next().unwrap_or(&b.path);
-    if crate::extension::upload::secret_file(name) {
-        return Err(ApiError::forbidden(
+    refuse_secret(state, path)?;
+    let at = checkout_in_place(&r).map(|(at, _)| at);
+    at.ok_or_else(|| ApiError::conflict("role_not_in_place", "That role has no folder here."))
+}
+
+/// A file whose name usually holds secrets is never shown to another
+/// computer.
+fn refuse_secret(state: &AppState, path: &str) -> ApiResult<()> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match crate::extension::upload::secret_file(name) {
+        true => Err(ApiError::forbidden(
             "deliverable_refused",
-            format!("{name} usually holds secrets: {this} never shows it to another computer."),
-        ));
+            format!(
+                "{name} usually holds secrets: {} never shows it to another computer.",
+                m::this_name(state)
+            ),
+        )),
+        false => Ok(()),
     }
-    let Some((at, _)) = checkout_in_place(&r) else {
-        return Err(ApiError::conflict(
-            "role_not_in_place",
-            "That role has no folder here.",
-        ));
-    };
-    let rel = b.path.clone();
-    let read =
-        tokio::task::spawn_blocking(move || code::read_in_folder(&at, &rel, code::HASHED_MAX))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(|e| {
-                ApiError::unprocessable(
-                    "folder_unreadable",
-                    format!("The role's folder on {this} could not be read: {e}"),
-                )
-            })?;
+}
+
+/// The file at `path` in the checkout `at`, at most `max` bytes of it, where
+/// it is one this computer shows another: never one that, once links are
+/// resolved, is in a config directory or Mother Claude's data folder or has a
+/// name that usually holds secrets.
+async fn read_there(
+    state: &AppState,
+    at: PathBuf,
+    path: &str,
+    max: u64,
+) -> ApiResult<code::FileRead> {
+    let this = m::this_name(state);
+    let rel = path.to_string();
+    let read = tokio::task::spawn_blocking(move || code::read_in_folder(&at, &rel, max))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| {
+            ApiError::unprocessable(
+                "folder_unreadable",
+                format!("The role's folder on {this} could not be read: {e}"),
+            )
+        })?;
     let forbidden = crate::extension::upload::config_dirs(state);
     if read.real.as_deref().is_some_and(|real| {
         forbidden
@@ -653,22 +664,102 @@ pub async fn deliverable(
         return Err(ApiError::forbidden(
             "deliverable_refused",
             format!(
-                "{} is in a Claude Code configuration folder or Mother Claude's own data on \
-                 {this}: never shown.",
-                b.path
+                "{path} is in a Claude Code configuration folder or Mother Claude's own data on \
+                 {this}: never shown."
             ),
         ));
     }
-    let data = read
-        .bytes
-        .as_deref()
-        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+    if let Some(real) = &read.real {
+        refuse_secret(state, &real.to_string_lossy())?;
+    }
+    Ok(read)
+}
+
+/// How long the lead's computer waits here for a large file's SHA-256: it
+/// asks again for one that takes longer.
+const HASH_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// `POST /peer/teams/roles/{binding}/deliverable`: one file a task of a
+/// role that works in place here delivered, as it is in the role's
+/// checkout here now (`code::read_in_folder`: inside the checkout once
+/// links are resolved, a regular file) — `{state, size, sha256, hashing,
+/// data, head}`, the bytes of a text or a picture that is shown in base64, the
+/// first ones of any other, whose SHA-256 may take longer than this answer
+/// (`hashing`: ask again) — for the lead's computer to show
+/// (`orchestration::deliverables`). Never a
+/// file whose name usually holds secrets, or one in a config directory or
+/// Mother Claude's data folder here (`403 deliverable_refused`). The lead's
+/// computer needs this computer's `run` and `control` grants, as for the
+/// diff.
+pub async fn deliverable(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    binding: &str,
+    b: DeliverableBody,
+) -> ApiResult<Value> {
+    use base64::Engine as _;
+    let at = asked_for(state, ctx, from, binding, &b.path)?;
+    let mut read = read_there(state, at, &b.path, code::READ_MAX).await?;
+    // Only what is shown comes with the answer, which is to be there soon: the
+    // rest in parts, once somebody plays or saves it.
+    use crate::orchestration::deliverables::{image_mime, TEXT_MAX};
+    let shown = |b: &Vec<u8>| b.len() <= TEXT_MAX || image_mime(b).is_some();
+    read.bytes = read.bytes.filter(shown);
+    if let Some(real) = read.real.clone().filter(|_| read.sha256.is_none()) {
+        let hash = tokio::task::spawn_blocking(move || code::hash_within(&real, HASH_WAIT))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        read.hashing = hash == code::Hash::Soon;
+        read.sha256 = hash.known();
+    }
+    let in64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(json!({
         "state": read.state,
         "size": read.size,
         "sha256": read.sha256,
-        "data": data,
+        "hashing": read.hashing,
+        "data": read.bytes.as_deref().map(in64),
+        "head": in64(&read.head),
     }))
+}
+
+/// `GET /peer/teams/roles/{binding}/deliverable/bytes`'s query: a part of
+/// one of those files.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverableBytesQuery {
+    pub path: String,
+    #[serde(default)]
+    pub offset: u64,
+}
+
+/// `GET /peer/teams/roles/{binding}/deliverable/bytes?path=&offset=`: up to
+/// 8 MiB of such a file from `offset`, for the lead's computer to play or
+/// save a larger one. As [`deliverable`] is refused, so is this.
+pub async fn deliverable_bytes(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    binding: &str,
+    q: DeliverableBytesQuery,
+) -> ApiResult<Vec<u8>> {
+    use crate::machines::chunks;
+    let at = asked_for(state, ctx, from, binding, &q.path)?;
+    let read = read_there(state, at, &q.path, 0).await?;
+    let Some(real) = read.real.filter(|_| read.size > 0) else {
+        return Err(ApiError::not_found(
+            "deliverable_not_found",
+            "That file is not there any more.",
+        ));
+    };
+    let offset = q.offset.min(read.size);
+    let n = usize::try_from(read.size - offset).unwrap_or(usize::MAX);
+    let n = n.min(chunks::CHUNK);
+    tokio::task::spawn_blocking(move || chunks::read_chunk(&real, offset, n))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::internal(e.to_string()))
 }
 
 #[cfg(test)]

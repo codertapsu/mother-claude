@@ -180,6 +180,8 @@ pub struct Inner {
     /// Shows a transcript or a project's folder in the file manager; a test
     /// switches it to recording (`claude/reveal.rs`).
     pub reveal: crate::claude::reveal::Revealer,
+    /// The tickets of files a page plays or saves.
+    pub media: crate::server::media::Tickets,
     /// Opens sign-in links in a browser; it only records until the app
     /// switches it on (`claude/browser.rs`), so no test ever opens one.
     pub opener: crate::claude::browser::Opener,
@@ -295,6 +297,7 @@ impl Inner {
             accounts,
             jobs,
             reveal: crate::claude::reveal::Revealer::default(),
+            media: Default::default(),
             opener: crate::claude::browser::Opener::default(),
             scheduler: crate::orchestration::scheduler::Scheduler::load(data_dir),
             mcp: crate::mcp::server::McpState::load(data_dir),

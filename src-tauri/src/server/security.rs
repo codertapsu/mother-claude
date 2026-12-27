@@ -48,7 +48,8 @@ use crate::state::AppState;
 /// `base-uri 'self'`: the Angular shell has `<base href="/">`, which
 /// `'none'` would block; a base on another origin stays forbidden.
 pub const CSP_BASE: &str = "default-src 'self'; script-src 'self'; \
-    style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
+    style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+    media-src 'self' blob:; font-src 'self' data:; \
     object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; \
     manifest-src 'self'; worker-src 'self'";
 
@@ -105,7 +106,8 @@ fn cors() -> CorsLayer {
 
 async fn no_compression_for_secrets(mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    if path.starts_with("/api/pair/") || path == "/api/me" {
+    // (Nor a film's: its parts are cut from the file as it is.)
+    if path.starts_with("/api/pair/") || path == "/api/me" || path == super::media::PATH {
         req.headers_mut().remove(header::ACCEPT_ENCODING);
     }
     next.run(req).await

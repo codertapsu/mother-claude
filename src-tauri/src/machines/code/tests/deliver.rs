@@ -7,7 +7,7 @@
 use super::*;
 use crate::machines::code::check::sha256_hex;
 use crate::machines::code::{
-    in_commit, in_folder, read_blob, read_in_folder, CodeError, FileCheck, FileState,
+    in_commit, in_folder, read_blob, read_in_folder, take_blob, CodeError, FileCheck, FileState,
 };
 
 struct Repo {
@@ -301,6 +301,61 @@ fn a_read_is_the_object_its_check_recorded() {
     std::fs::create_dir_all(&plain).expect("mkdir");
     let e = read_blob(&runner(), &plain, &blob, 1 << 20).unwrap_err();
     assert!(matches!(e, CodeError::NotARepository(_)), "{e}");
+}
+
+/// A file the repository keeps with Git LFS is read where LFS has it, never as
+/// the text that points at it.
+#[test]
+fn a_file_git_lfs_keeps_is_the_file_and_not_its_pointer() {
+    let r = Repo::new();
+    let film = b"\0\0\0\x20ftypisom and the film".to_vec();
+    let oid = sha256_hex(&film);
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+        film.len()
+    );
+    let head = r.commit(&[("out/film.mp4", &pointer)]);
+    let found = r.check(&r.top, None, &head, &["out/film.mp4"]);
+    assert_eq!(
+        (found[0].state, found[0].bytes),
+        (FileState::Ok, film.len() as u64)
+    );
+    let blob = found[0].blob.clone().expect("its object");
+    let read = |max| read_blob(&runner(), &r.top, &blob, max).expect("a read");
+    // Not fetched to this computer.
+    let away = read(1 << 20);
+    assert!(away.not_fetched && away.bytes.is_none());
+    assert_eq!(away.size, film.len() as u64);
+    let at = r
+        .top
+        .join(".git/lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4]);
+    std::fs::create_dir_all(&at).expect("mkdir");
+    std::fs::write(at.join(&oid), &film).expect("the object");
+    let here = read(1 << 20);
+    assert_eq!(here.bytes.as_deref(), Some(film.as_slice()));
+    let first = read(4);
+    assert!(first.bytes.is_none() && first.head.starts_with(&film[..12]));
+    let object = at.join(&oid);
+    let is = std::fs::canonicalize(&object).expect("the object");
+    assert_eq!(first.real, Some(is), "played from where it is");
+    // Never copied out beside it.
+    let to = r.w.dir.join("taken");
+    take_blob(&runner(), &r.top, &blob, &to).expect("left there");
+    assert!(!to.exists());
+    // Another file in its place, or a link to one, is not what the commit
+    // names.
+    std::fs::write(&object, vec![7u8; film.len()]).expect("another");
+    assert!(read(1 << 20).not_fetched);
+    #[cfg(unix)]
+    {
+        let elsewhere = r.w.dir.join("elsewhere");
+        std::fs::write(&elsewhere, &film).expect("elsewhere");
+        std::fs::remove_file(&object).expect("gone");
+        std::os::unix::fs::symlink(&elsewhere, &object).expect("a link");
+        assert!(read(1 << 20).not_fetched && read(4).not_fetched);
+    }
 }
 
 #[test]

@@ -1037,6 +1037,8 @@ pub struct Teams {
     pub(crate) shared_looks: super::merged::Looks,
     /// Which folders are copies of which projects.
     pub copies: super::copies::Copies,
+    /// Delivered files on their way here to be played or saved.
+    pub shelf: super::deliverables::Shelf,
     inner: Mutex<TeamsInner>,
     /// One start of a team at a time gets its folders ([`Teams::one_start`]).
     starts: Mutex<()>,
@@ -1076,6 +1078,7 @@ impl Teams {
             merges: super::merged::Looks::default(),
             shared_looks: super::merged::Looks::default(),
             copies: super::copies::Copies::load(data_dir),
+            shelf: super::deliverables::Shelf::default(),
             inner: Mutex::new(inner),
             starts: Mutex::default(),
             reminders: Mutex::default(),

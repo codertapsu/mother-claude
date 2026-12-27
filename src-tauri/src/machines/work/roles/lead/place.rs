@@ -215,6 +215,10 @@ pub async fn deliverables(
     Ok(out)
 }
 
+/// How long a look at a file there waits for it: a picture of 5 MB may come over
+/// a slow relay.
+const READ_WAIT: Duration = Duration::from_secs(60);
+
 /// One file a task of a role that works in place on another computer
 /// delivered, read there (`POST /peer/teams/roles/{binding}/deliverable`)
 /// as it is in the role's checkout there now, at most 5 MiB of it: for
@@ -254,6 +258,8 @@ pub async fn deliverable(
             "Update Mother Claude on {name}: it does not show the files a task delivers yet."
         )));
     }
+    // (Off, this computer uses none of the others.)
+    m::using(state).map_err(|e| elsewhere(e.message))?;
     let body = json!({ "path": path });
     let at = format!("/peer/teams/roles/{}/deliverable", r.binding);
     let answer = moves::call(
@@ -263,7 +269,7 @@ pub async fn deliverable(
         &at,
         Some(&body),
         &acting(state, team),
-        DELIVERED_WAIT,
+        READ_WAIT,
     )
     .await;
     let v = match answer {
@@ -294,7 +300,7 @@ pub async fn deliverable(
         .map(str::to_ascii_lowercase);
     let bytes = match v.get("data").and_then(Value::as_str) {
         // Never more than a read here holds: base64 is 4 bytes for 3.
-        Some(d) if d.len() as u64 <= code::HASHED_MAX.div_ceil(3) * 4 => Some(
+        Some(d) if d.len() as u64 <= code::READ_MAX.div_ceil(3) * 4 => Some(
             base64::engine::general_purpose::STANDARD
                 .decode(d)
                 .map_err(|_| unreadable())?,
@@ -307,13 +313,109 @@ pub async fn deliverable(
         Some(b) => Some(crate::claude::secrets::sha256_hex(b)),
         None => sha256,
     };
+    // The first bytes of a larger one, from a computer that hands it over.
+    let first = v.get("head").and_then(Value::as_str);
+    let first = first.filter(|h| h.len() <= code::HEAD * 2);
+    let first = first.and_then(|h| base64::engine::general_purpose::STANDARD.decode(h).ok());
+    let head = match &bytes {
+        Some(b) => b[..b.len().min(code::HEAD)].to_vec(),
+        None => first.unwrap_or_default(),
+    };
     Ok(code::FileRead {
         state: file_state,
         size,
         bytes,
         sha256,
-        real: None,
+        hashing: v.get("hashing").and_then(Value::as_bool).unwrap_or(false),
+        head,
+        ..code::FileRead::default()
     })
+}
+
+/// Whether the computer role `role` works in place on hands over a file a
+/// task delivered whatever its size ([`super::super::DELIVERABLE_BYTES`]).
+pub fn hands_over(state: &AppState, team: &Team, role: &str) -> bool {
+    let has = |machine: &str| {
+        state.machines.store_read(|f| {
+            f.peer(machine).is_some_and(|p| {
+                let mut all = p.capabilities.iter();
+                all.any(|c| c == super::super::DELIVERABLE_BYTES)
+            })
+        })
+    };
+    let there = team.slot(role).remote.filter(|r| r.in_place);
+    there.is_some_and(|r| has(&r.machine))
+}
+
+/// Brings such a file (`path`, `size` bytes, its SHA-256 as that computer
+/// said) to `to`: in parts, and taken only whole and as announced. What had
+/// arrived when the connection was lost goes on from there.
+pub async fn bring_deliverable(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    path: &str,
+    (size, sha256): (u64, &str),
+    to: &std::path::Path,
+) -> Result<(), ApiError> {
+    use crate::machines::chunks;
+    let elsewhere = |message: String| ApiError::conflict("deliverable_elsewhere", message);
+    let Some(r) = team.slot(role).remote.filter(|r| r.in_place) else {
+        return Err(elsewhere(format!(
+            "The {role} role has no session there now."
+        )));
+    };
+    let name = m::peer_name(state, &r.machine);
+    let named: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+    let at = format!("/peer/teams/roles/{}/deliverable/bytes", r.binding);
+    let mut offset = chunks::have(to);
+    if offset > size {
+        let _ = std::fs::remove_file(chunks::part_of(to));
+        offset = 0;
+    }
+    while offset < size {
+        m::using(state).map_err(|e| elsewhere(e.message))?;
+        let part = format!("{at}?path={named}&offset={offset}");
+        let headers = [(m::acting::HEADER, acting(state, team))];
+        let got = m::transport::request_raw(
+            state,
+            &r.machine,
+            "GET",
+            &part,
+            &headers,
+            axum::body::Bytes::new(),
+            chunks::CHUNK_TIMEOUT,
+        );
+        let bytes = match got.await {
+            Ok((200, _, b)) if !b.is_empty() => b,
+            Ok((s, _, b)) => {
+                let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                return Err(elsewhere(moves::refusal(s, &v, &name).message));
+            }
+            Err(e) => {
+                return Err(elsewhere(format!(
+                    "{name} can't be reached right now ({e})."
+                )))
+            }
+        };
+        let to = to.to_path_buf();
+        let written =
+            tokio::task::spawn_blocking(move || chunks::append(&to, offset, &bytes, size));
+        offset = written
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| ApiError::internal(format!("{path} could not be kept here: {e:?}")))?;
+    }
+    let (to, sha) = (to.to_path_buf(), sha256.to_string());
+    let whole = tokio::task::spawn_blocking(move || {
+        chunks::finish(&to, size, &sha).inspect_err(|_| {
+            let _ = std::fs::remove_file(chunks::part_of(&to));
+        })
+    });
+    whole
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| elsewhere(format!("{path} did not come whole from {name}: {e}")))
 }
 
 /// The diff of a task's work in the folder of a role that works in place on

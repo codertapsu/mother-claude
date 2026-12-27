@@ -71,7 +71,8 @@ use place::{
     work_there,
 };
 pub use place::{
-    deliverable, deliverables, diff, in_place_in, DeliverableBody, DeliverablesBody, DiffBody,
+    deliverable, deliverable_bytes, deliverables, diff, in_place_in, DeliverableBody,
+    DeliverableBytesQuery, DeliverablesBody, DiffBody,
 };
 pub(crate) use transfer::collect;
 pub use transfer::{

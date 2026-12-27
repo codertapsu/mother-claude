@@ -2,8 +2,9 @@
 //! Save dialog (`save_file` in `lib.rs`, an OS concern as the folder picker
 //! is: the window's own downloads go nowhere on macOS): a team template
 //! exported to a file (docs/TEAMS.md "A template to and from a file"), a
-//! text or a picture a team delivered ("A goal's results"). What it holds
-//! comes from the window and its place from the dialog — never inside
+//! text, a picture or a film a team delivered ("A goal's results"). What it
+//! holds comes from the window — of a film only the address Mother Claude gave
+//! it ([`copy`]) — and its place from the dialog — never inside
 //! an account's config directory or Mother Claude's data folder — and it is
 //! written through a temporary file beside it, so a cut write never leaves
 //! half a file.
@@ -96,6 +97,32 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
+/// Copy the file `from` to `path`, whole or not at all: beside it first, then
+/// in its place, in a folder that is there — unless it is no longer the file
+/// that was to be saved once it is copied (`still`): then nothing is.
+pub fn copy(from: &Path, path: &Path, still: impl Fn() -> bool) -> Result<(), String> {
+    let said = |e: std::io::Error| format!("Could not save {}: {e}", path.display());
+    let folder = path.parent().filter(|f| f.is_dir()).ok_or_else(|| {
+        format!(
+            "Could not save {}: its folder is not there.",
+            path.display()
+        )
+    })?;
+    let beside = folder.join(format!(".mc-save-{}", uuid::Uuid::new_v4().simple()));
+    let copied = std::fs::copy(from, &beside).map_err(said).and_then(|_| {
+        let changed = format!(
+            "{} was not saved: the file changed meanwhile. Save it again.",
+            path.display()
+        );
+        still().then_some(()).ok_or(changed)
+    });
+    copied
+        .and_then(|()| std::fs::rename(&beside, path).map_err(said))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&beside);
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +188,26 @@ mod tests {
         ] {
             assert!(content(text, data).is_err());
         }
+    }
+
+    #[test]
+    fn a_copy_replaces_the_file_whole_and_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("film.mp4"), dir.path().join("saved.mp4"));
+        std::fs::write(&from, vec![7u8; 300_000]).unwrap();
+        std::fs::write(&to, "older").unwrap();
+        let same = || true;
+        copy(&from, &to, same).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap().len(), 300_000);
+        assert!(copy(&dir.path().join("none.mp4"), &to, same).is_err());
+        let missing = copy(&from, &dir.path().join("gone/film.mp4"), same).unwrap_err();
+        assert!(missing.contains("not there"), "{missing}");
+        // Made again while it was copied: half of it may be the new one.
+        std::fs::write(&from, "another").unwrap();
+        let changed = copy(&from, &to, || false).unwrap_err();
+        assert!(changed.contains("changed meanwhile"), "{changed}");
+        assert_eq!(std::fs::read(&to).unwrap().len(), 300_000, "as it was");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

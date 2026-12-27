@@ -494,6 +494,47 @@ impl Git<'_> {
         Ok((out, cut))
     }
 
+    /// Its stdout into the new file `to`, which goes again when git fails.
+    pub fn into_file(self, to: &Path) -> Result<(), CodeError> {
+        let command = self.describe();
+        let made = || io_err(format!("write {}", to.display()));
+        let mut file = std::fs::File::create_new(to).map_err(made())?;
+        let mut child = self.spawn()?;
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(made()(std::io::Error::other("no pipe")));
+        };
+        let errors = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        });
+        let copied = std::io::copy(&mut stdout, &mut file);
+        if copied.is_err() {
+            let _ = child.kill();
+        }
+        drop(stdout);
+        let status = child.wait();
+        let stderr = String::from_utf8_lossy(&errors.join().unwrap_or_default()).into_owned();
+        let ended = || -> Result<(), CodeError> {
+            copied.map_err(made())?;
+            let status = status.map_err(io_err(format!("run git {command}")))?;
+            match status.success() {
+                true => Ok(()),
+                false => Err(CodeError::Git {
+                    command,
+                    code: status.code().unwrap_or(-1),
+                    stderr: stderr.trim().chars().take(1500).collect(),
+                }),
+            }
+        };
+        ended().inspect_err(|_| {
+            let _ = std::fs::remove_file(to);
+        })
+    }
+
     /// Its stdout as text, the last line break trimmed.
     pub fn text(self) -> Result<String, CodeError> {
         Ok(trim_text(&self.raw()?))

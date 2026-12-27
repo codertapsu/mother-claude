@@ -3733,6 +3733,40 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
         (d["text"].as_str(), d["changedSince"].as_bool()),
         (Some("cargo build --locked\n"), Some(true))
     );
+    // A film there is played and saved here, whatever its size: brought over
+    // in parts, once, and taken only whole.
+    let mut film = b"\0\0\0\x20ftypisom".to_vec();
+    film.extend((film.len()..9 << 20).map(|i| (i % 251) as u8));
+    std::fs::write(tree.join("build.ps1"), &film).unwrap();
+    let (st, d) = w.a.call("GET", &deliverable, None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert_eq!(
+        (&d["kind"], &d["size"], &d["changedSince"]),
+        (&json!("video"), &json!(film.len()), &json!(true)),
+        "{d}"
+    );
+    // (It comes once somebody asks for it: until then the page says where it is.)
+    assert_eq!(d["elsewhere"].as_str(), Some("WIN-BOX"), "{d}");
+    let brought = |size: usize| {
+        let (a, open) = (&w.a, format!("{deliverable}/open"));
+        async move {
+            for _ in 0..400 {
+                let (st, o) = a.call("GET", &open, None).await;
+                assert_eq!(st, StatusCode::OK, "{o}");
+                if let Some(url) = o["url"].as_str() {
+                    return a.st.media.for_desktop(url).expect("its address");
+                }
+                assert_eq!(o["coming"]["size"], json!(size), "{o}");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("it never came");
+        }
+    };
+    let came = brought(film.len()).await;
+    assert_eq!((came.name.as_str(), came.mime), ("build.ps1", "video/mp4"));
+    assert!(std::fs::read(&came.path).unwrap() == film, "byte for byte");
+    let (_, d) = w.a.call("GET", &deliverable, None).await;
+    assert!(d.get("elsewhere").is_none(), "it is here now: {d}");
     put(&tree, "build.ps1", "cargo build --release\n");
     // ── its diff: from where it started to where it ended, both read on B,
     // and read there ──
