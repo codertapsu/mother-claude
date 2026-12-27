@@ -3282,9 +3282,9 @@ async fn what_a_phone_wrote_never_runs_in_a_session_that_stopped_asking() {
     assert!(waits(from_phone), "it waits until the session asks again");
     // ── and once it asks again, the phone's ──
     owned::set_mode(&f.st, &fe, "acceptEdits").await.unwrap();
-    launcher::tick(&f.st).await;
+    // (The loop hands it over at a pass that finds the session ready for it.)
     let late = told("From your user, in the team's thread", from_phone);
-    wait_for("the frontend reads what the phone wrote", || {
+    tick_until(&f.st, "the frontend reads what the phone wrote", || {
         f.messages(&fe).contains(&late)
     })
     .await;
