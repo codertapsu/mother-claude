@@ -3,7 +3,7 @@
 //! has what it needs. Roles there are recorded, never started.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::claude::secrets::Secret;
@@ -608,7 +608,10 @@ async fn a_role_that_goes_elsewhere_holds_up_no_pass_and_starts_once() {
         .call("POST", &format!("/teams/{id}/tasks"), Some(task))
         .await;
     assert!(s.is_success(), "{v}");
-    for _ in 0..200 {
+    // (Many small programs, one after the other: a busy computer needs several
+    // times as long to start them.)
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(45) {
         launcher::tick_beside(&m.st).await;
         let slot = now(&m, &id).slot("one");
         if slot.session_id.is_some() && !m.st.teams.runtime(&id, "one").starting {
