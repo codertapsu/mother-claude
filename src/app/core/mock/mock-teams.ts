@@ -72,6 +72,7 @@ import {
   TeamNeedOf,
   VerdictDraft,
   WorkDiff,
+  byChatGpt,
   checkCommands,
   checksOf,
   gatePending,
@@ -91,6 +92,7 @@ import {
   verdictProblem,
   waitsForBoard,
 } from '../teams';
+import { type TeamTool, toolParts } from '../team-tools';
 import { resetClock } from '../../shared/util';
 import type { StartLink } from '../team-links';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
@@ -350,6 +352,23 @@ function newsletter(): TemplateEntry {
     id: 'weekly-newsletter',
     name: 'Weekly newsletter',
     description: 'Research, write, illustrate and fact-check one issue a week.',
+    outsideTools: [
+      {
+        tool: 'mcp__tracker__find_issue',
+        description: 'Finds what readers asked for in the issue tracker.',
+        roles: ['researcher'],
+      },
+      {
+        tool: 'mcp__studio__film_create',
+        description: 'Orders the short film of an issue.',
+        roles: ['illustrator'],
+      },
+      {
+        tool: 'mcp__studio__film_status',
+        description: 'Asks how far that film is.',
+        roles: ['illustrator'],
+      },
+    ],
     roles: [
       role({
         id: 'editor',
@@ -868,6 +887,9 @@ export class MockTeams {
     if (path === '/media' && method === 'GET') {
       return new Response(Uint8Array.from(atob(RECORDING), (c) => c.charCodeAt(0)));
     }
+    if (path === '/teams/tools' && method === 'POST') {
+      return json({ tools: this.toolsNamed(str(b['template'])) });
+    }
     if (path === '/teams/projects' && method === 'POST') return this.newProject(b);
     if (path === '/teams/copies' && method === 'POST') return this.links.copy(b);
     if (path === '/teams/events' && method === 'GET')
@@ -976,6 +998,10 @@ export class MockTeams {
       const shown = this.deliverable(team, Number(dm[1]), Number(dm[2]));
       return dm[3] && shown.ok ? json({ url: MEDIA, mime: 'video/mp4', size: 2166 }) : shown;
     }
+    if (rest === 'tools' && method === 'GET') {
+      return json({ tools: this.toolsNamed(team.templateId, this.toolsAllowed.get(team.id)) });
+    }
+    if (rest === 'tools' && method === 'PUT') return this.allowTools(team, b);
     const wm = /^tasks\/(\d+)\/(diff|gate|gate\/skip|review)$/.exec(rest);
     if (wm) {
       const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(wm[1]));
@@ -1380,6 +1406,12 @@ export class MockTeams {
     };
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
+    const named = this.toolsNamed(template.id);
+    if (named.length) {
+      const allow = Array.isArray(b['allowTools']) ? (b['allowTools'] as string[]) : [];
+      this.toolsAllowed.set(team.id, allow);
+      team.outsideTools = { named: named.length, allowed: allow.length };
+    }
     if (runsGateUnasked(template)) this.gateSha.set(team.id, commandsSha(template));
     const own: TeamTemplate = {
       ...structuredClone(template),
@@ -4268,6 +4300,41 @@ export class MockTeams {
     this.saveGoal(team, next);
     this.update(team, () => undefined);
     return json(this.shownGoal(team, next));
+  }
+
+  /** The tools of other apps that run without a card, by team. */
+  private readonly toolsAllowed = new Map<string, readonly string[]>();
+
+  /** The tools of other apps template `id` names, as the server shows them:
+   * the demo's account has the server `tracker`, and no other. */
+  private toolsNamed(id: string, allowed: readonly string[] = []): TeamTool[] {
+    const t = this.user.get(id);
+    return (t?.outsideTools ?? []).map((o) => {
+      const server = toolParts(o.tool)?.server ?? '';
+      return {
+        tool: o.tool,
+        description: o.description,
+        server,
+        allowed: allowed.includes(o.tool),
+        roles: (t?.roles ?? [])
+          .filter((r) => !byChatGpt(r) && (!o.roles?.length || o.roles.includes(r.id)))
+          .map((r) => ({
+            role: r.id,
+            account: 'default',
+            standing: server === 'tracker' ? ('there' as const) : ('missing' as const),
+          })),
+      };
+    });
+  }
+
+  private allowTools(team: TeamView, b: Body): Response {
+    const named = this.toolsNamed(team.templateId).map((t) => t.tool);
+    const allow = Array.isArray(b['allow']) ? (b['allow'] as string[]) : [];
+    const other = allow.find((t) => !named.includes(t));
+    if (other) return fail(422, 'tool_not_named', `The template names no tool ${other}.`);
+    this.toolsAllowed.set(team.id, allow);
+    team.outsideTools = { named: named.length, allowed: allow.length };
+    return json(team);
   }
 
   /** `GET /teams/{id}/tasks/{task}/deliverables/{n}`: a file a finished

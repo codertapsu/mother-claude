@@ -38,6 +38,7 @@ import {
   prefersChatGpt,
 } from '../../core/teams';
 import { teamIssues } from './template-teams';
+import { toolIssues, toolsWithRole, toolsWithoutRole } from './template-tools';
 
 /** The grid nodes snap to. */
 export const GRID = 16;
@@ -667,7 +668,7 @@ export function removeRole(t: TeamTemplate, id: string): TeamTemplate {
       stagesList(t).filter((s) => !(isObject(s) && s['by'] === id)),
     );
   }
-  return next;
+  return toolsWithoutRole(next, id);
 }
 
 /** Role `id` the lead, and no other: a lead runs here, in the home folder,
@@ -701,7 +702,7 @@ function toHome(r: RoleDef): RoleDef {
 export function renameRole(t: TeamTemplate, from: string, to: string): TeamTemplate {
   if (from === to || !roleOf(t, from) || rolesOf(t).some((r) => r.id === to)) return t;
   const next: TeamTemplate = {
-    ...t,
+    ...toolsWithRole(t, from, to),
     roles: rolesList(t).map((r) =>
       isObject(r) && r.id === from ? { ...r, id: to } : r,
     ) as RoleDef[],
@@ -1175,6 +1176,7 @@ export function localIssues(t: TeamTemplate): TemplateIssue[] {
   stageIssues(t, add);
   folderIssues(t, add);
   teamIssues(t, add);
+  toolIssues(t, add);
   return out;
 }
 

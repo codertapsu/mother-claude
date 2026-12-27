@@ -43,6 +43,7 @@ import { RolePanelComponent } from './role-panel.component';
 import { TemplateEditor } from './template-editor';
 import { TemplateReviewPanelComponent } from './template-review-panel.component';
 import { TemplateTeamsComponent } from './template-teams.component';
+import { TemplateToolsComponent } from './template-tools.component';
 import {
   addCheck,
   addFolder,
@@ -94,6 +95,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
     RolePanelComponent,
     TemplateReviewPanelComponent,
     TemplateTeamsComponent,
+    TemplateToolsComponent,
     TPipe,
   ],
   template: `
@@ -824,6 +826,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             </div>
           }
         </section>
+        <mc-template-tools />
         <mc-template-teams />
         <p class="muted small">{{ summary() }}</p>
         <p class="muted small">

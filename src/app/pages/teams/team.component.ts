@@ -51,6 +51,7 @@ import { TeamNeedsComponent } from './team-needs.component';
 import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
 import { TeamSourcesComponent } from './team-sources.component';
+import { TeamToolsComponent } from './team-tools.component';
 import { TeamQuickComponent } from './team-quick.component';
 import { TeamSpreadComponent } from './team-spread.component';
 import { TeamRequestSheetComponent } from './team-request-sheet.component';
@@ -111,6 +112,7 @@ function wantedOf(q: ParamMap): Wanted | null {
     TeamNeedsComponent,
     TeamRosterComponent,
     TeamSourcesComponent,
+    TeamToolsComponent,
     TeamQuickComponent,
     TeamSpreadComponent,
     TeamThreadComponent,
@@ -221,6 +223,7 @@ function wantedOf(q: ParamMap): Wanted | null {
           </details>
         }
         <mc-team-sources [team]="t" (changed)="team.set($event)" />
+        <mc-team-tools [team]="t" (changed)="team.set($event)" />
         @if (!t.stopped) {
           <mc-team-quick [team]="t" (changed)="team.set($event)" />
           <mc-team-spread [team]="t" (changed)="team.set($event)" />

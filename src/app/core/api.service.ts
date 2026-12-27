@@ -230,6 +230,7 @@ import type {
   TeamSource,
 } from './teams';
 import type { ChecksAnswer } from './team-checks';
+import type { TeamTool } from './team-tools';
 import type { CopyBody, CopyPreview, LinkPlans, ProjectCopy, TeamRequest } from './team-links';
 import {
   AccountDefaults,
@@ -1992,6 +1993,31 @@ export class ApiService {
     return this.req<TeamView>(`/teams/${enc(id)}/sources`, {
       method: 'PUT',
       body: JSON.stringify({ sources: asSources(sources) }),
+    });
+  }
+
+  /** The tools of other apps a team started so would use, and whether the
+   * accounts of its roles have the servers they come from. */
+  async toolsBefore(
+    body: Pick<
+      StartTeamBody,
+      'template' | 'project' | 'account' | 'folders' | 'overrides' | 'spread'
+    >,
+  ): Promise<TeamTool[]> {
+    return (await this.post<{ tools?: TeamTool[] }>('/teams/tools', body))?.tools ?? [];
+  }
+
+  /** The tools of other apps a team's roles use, and which run without a
+   * card. */
+  async getTeamTools(id: string): Promise<TeamTool[]> {
+    return (await this.req<{ tools?: TeamTool[] }>(`/teams/${enc(id)}/tools`))?.tools ?? [];
+  }
+
+  /** Those that run without a card from now on, all of them. */
+  setTeamTools(id: string, allow: readonly string[]): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/tools`, {
+      method: 'PUT',
+      body: JSON.stringify({ allow }),
     });
   }
 

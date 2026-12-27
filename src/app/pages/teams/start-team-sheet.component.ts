@@ -36,6 +36,7 @@ import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import { storageGet, storageSet } from '../../core/platform';
 import { ResourcesService } from '../../core/resources.service';
+import { TeamTool } from '../../core/team-tools';
 import {
   Approver,
   FolderBinding,
@@ -76,6 +77,7 @@ import { ModelSelectComponent } from '../../shared/model-select.component';
 import { SheetComponent } from '../../shared/sheet.component';
 import { ChecksAskComponent } from './checks-ask.component';
 import { SessionChoiceComponent } from './session-choice.component';
+import { ToolChoiceComponent } from './tool-choice.component';
 import { LinkPreset, StartLinkComponent } from './start-link.component';
 import { TeamJourneyComponent } from './team-journey.component';
 
@@ -119,6 +121,7 @@ function spreadBefore(): Record<string, boolean> {
     FormsModule,
     ModelSelectComponent,
     SessionChoiceComponent,
+    ToolChoiceComponent,
     SheetComponent,
     StartLinkComponent,
     TeamJourneyComponent,
@@ -430,6 +433,33 @@ function spreadBefore(): Record<string, boolean> {
             <mc-session-choice [(chosen)]="sources" />
           </div>
         </details>
+
+        @if (tools().length) {
+          <details class="how tools" open>
+            <summary>
+              {{ 'Tools of other apps' | t }}
+              <span class="small muted">{{
+                '{n} of {all} run without asking you'
+                  | t: { n: allowedTools().length, all: tools().length }
+              }}</span>
+            </summary>
+            <div class="stack">
+              <span class="field-hint">
+                {{
+                  'This template names tools of your own MCP servers. Tick what its roles may use without asking you each time. Everything else asks at each call, and so does a call that names a place Mother Claude guards, such as Claude Code’s settings.'
+                    | t
+                }}
+              </span>
+              <mc-tool-choice
+                [tools]="tools()"
+                [titles]="toolTitles()"
+                [may]="auth.canDangerous()"
+                [unprompted]="unprompted()"
+                [(allowed)]="ticked"
+              />
+            </div>
+          </details>
+        }
 
         <fieldset class="care">
           <legend class="field-label">{{ 'How careful' | t }}</legend>
@@ -1041,6 +1071,33 @@ export class StartTeamSheetComponent {
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
   /** The sessions it may ask without a card. */
   protected readonly sources = signal<TeamSource[]>([]);
+  /** The tools of other apps the template names, as the server last said of a
+   * team started so; the ones ticked, by name. */
+  private readonly asked = signal<{ template: string; tools: readonly TeamTool[] } | null>(null);
+  protected readonly ticked = signal<readonly string[]>([]);
+  protected readonly tools = computed<readonly TeamTool[]>(() => {
+    const [t, asked] = [this.template(), this.asked()];
+    return t && asked?.template === t.id ? asked.tools : [];
+  });
+  /** The ticked ones this template names. */
+  protected readonly allowedTools = computed(() => {
+    const named = this.tools().map((t) => t.tool);
+    return this.ticked().filter((t) => named.includes(t));
+  });
+  /** The roles that run without permission prompts. */
+  protected readonly unprompted = computed(() =>
+    this.effective()
+      .filter((r) => !byChatGpt(r) && r.permissionMode === 'bypassPermissions')
+      .map((r) => r.id),
+  );
+  /** What the roles Claude runs are called. */
+  protected readonly toolTitles = computed(() =>
+    Object.fromEntries(
+      this.effective()
+        .filter((r) => !byChatGpt(r))
+        .map((r) => [r.id, r.title]),
+    ),
+  );
   /** Where each of the template's folders is, by its id. */
   protected readonly folders = signal<Record<string, FolderBinding>>({});
   /** The paths of each paired computer's projects, once read (by its id). */
@@ -1278,6 +1335,30 @@ export class StartTeamSheetComponent {
       }, ASK_AFTER_MS);
       done(() => clearTimeout(timer));
     });
+    // The tools of other apps it names, and whether their servers are there:
+    // asked again as the project, an account or a computer changes.
+    effect((done) => {
+      const t = this.template();
+      // (What was ticked is for the team that was being started.)
+      if (!this.open()) return untracked(() => this.ticked.set([]));
+      if (!t?.outsideTools?.length) return;
+      const ask = {
+        template: t.id,
+        project: this.project().trim(),
+        ...(this.account() ? { account: this.account() } : {}),
+        folders: this.folders(),
+        overrides: this.overrides(),
+        spread: this.others() && this.spread(),
+      };
+      const timer = setTimeout(() => {
+        this.api.toolsBefore(ask).then(
+          (tools) => this.asked.set({ template: t.id, tools }),
+          // (Without an answer none is offered: each asks.)
+          () => this.asked.set(null),
+        );
+      }, ASK_AFTER_MS);
+      done(() => clearTimeout(timer));
+    });
     // What each computer has, kept up to date while the sheet shows it.
     effect((done) => {
       if (this.open()) done(this.resources.watch());
@@ -1304,6 +1385,7 @@ export class StartTeamSheetComponent {
     this.templateId.set(id);
     this.overrides.set({});
     this.folders.set({});
+    this.ticked.set([]);
   }
 
   private async loadSpread(): Promise<void> {
@@ -1716,6 +1798,7 @@ export class StartTeamSheetComponent {
         ...(Object.keys(checkMachines).length ? { checkMachines } : {}),
         ...(this.picked().length ? { routines: this.picked() } : {}),
         ...(this.sources().length ? { sources: asSources(this.sources()) } : {}),
+        ...(this.allowedTools().length ? { allowTools: [...this.allowedTools()] } : {}),
         // As shown, unless the workers stay here as they do anyway.
         ...(this.others() && (this.spread() || this.spreads() !== false)
           ? { spread: this.spread() }
@@ -1724,6 +1807,7 @@ export class StartTeamSheetComponent {
       });
       this.brief.set('');
       this.sources.set([]);
+      this.ticked.set([]);
       this.overrides.set({});
       this.folders.set({});
       this.checkMachines.set({});

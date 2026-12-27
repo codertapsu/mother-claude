@@ -32,6 +32,7 @@ import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { effortLabel, modeLabel } from '../../shared/util';
 import { sharedOf, teamsOf } from './template-teams';
+import { toolsOf } from './template-tools';
 
 /**
  * A template read from a file, shown whole before it becomes one of the
@@ -237,6 +238,25 @@ import { sharedOf, teamsOf } from './template-teams';
             }
           </section>
 
+          @if (tools().length) {
+            <section class="tools">
+              <h4 class="field-label">{{ 'Tools of other apps it uses' | t }}</h4>
+              <p class="small muted">
+                {{
+                  'Saving it allows none of them: whoever starts a team says which run without asking.'
+                    | t
+                }}
+              </p>
+              <ul class="facts small">
+                @for (o of tools(); track $index) {
+                  <li>
+                    <span class="mono">{{ o.tool }}</span> · {{ o.description }}
+                  </li>
+                }
+              </ul>
+            </section>
+          }
+
           @if (teams().length) {
             <section class="teams">
               <h4 class="field-label">{{ 'Teams that work for it' | t }}</h4>
@@ -398,6 +418,11 @@ export class TemplateImportSheetComponent {
   protected readonly shared = computed(() => {
     const p = this.plan();
     return p ? sharedOf(p.template).join(', ') : '';
+  });
+  /** The tools of other apps its roles would use. */
+  protected readonly tools = computed(() => {
+    const p = this.plan();
+    return p ? toolsOf(p.template) : [];
   });
   protected readonly gate = computed(() => this.plan()?.template.integration?.gate?.trim() ?? '');
   /** Every check besides the gate, with what it is for: shown whole, as

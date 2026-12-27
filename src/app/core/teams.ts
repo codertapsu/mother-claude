@@ -20,6 +20,7 @@ import type {
   TeamSlotView,
 } from './team-links';
 import { pathWithin, samePath } from './paths';
+import type { OutsideTool, ToolCount } from './team-tools';
 import { resetClock } from '../shared/util';
 
 /** Where a task is on the board. */
@@ -388,6 +389,9 @@ export interface TeamTemplate {
   /** The globs of the files those teams share (at most 20): each hears when
    * one changes. */
   shared?: string[];
+  /** The tools of other apps its roles use: whoever starts its team says
+   * which run without a card. */
+  outsideTools?: OutsideTool[];
   /** The folders it needs besides the home folder (at most 8). */
   folders?: FolderSlot[];
   flow?: Handoff[];
@@ -1661,6 +1665,9 @@ export interface TeamView {
   teamRequests?: TeamRequest[];
   /** The sessions its roles may ask without a card. */
   sources?: TeamSource[];
+  /** How many tools of other apps its template names, and how many of them
+   * run without a card; absent: it names none. */
+  outsideTools?: ToolCount;
   /** Its workers run where there is room, each chosen as it first starts. */
   spread?: boolean;
   /** You want a first version soon: no task is reviewed by itself, the whole
@@ -1887,6 +1894,9 @@ export interface StartTeamBody {
   checkMachines?: Record<string, string>;
   /** The sessions its roles may ask without a card. */
   sources?: SourceAsk[];
+  /** The tools of other apps its template names that run without a card, by
+   * name: none when absent. */
+  allowTools?: string[];
   /** Its workers run where there is room; absent: as set for new teams. */
   spread?: boolean;
   /** A first version soon; absent: the usual care. */
@@ -3133,7 +3143,14 @@ export function openCount(team: TeamView): number {
 
 /** What `PATCH /api/teams/{id}/settings` changes at the top of a team's
  * template (`roster::SETTINGS`). */
-export const TEAM_SETTINGS = ['approvals', 'review', 'flow', 'idleStopMinutes', 'shared'] as const;
+export const TEAM_SETTINGS = [
+  'approvals',
+  'review',
+  'flow',
+  'idleStopMinutes',
+  'shared',
+  'outsideTools',
+] as const;
 
 /** What it changes of `integration` (`roster::INTEGRATION`): everything but
  * the team's branch. */
