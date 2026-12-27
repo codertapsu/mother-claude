@@ -4,8 +4,8 @@
 //!
 //! * [`Parts`]: what its tasks were in, each from its first hand-out to its
 //!   end — worked on, changed after a review, checked, waiting for its
-//!   reviewer, read, waiting for the lead or for the user, or for its role
-//!   to be free. Tasks run side by side, so the parts add up to more than
+//!   reviewer, read, waiting for the lead or for the user, for its role to be
+//!   free, or for something outside of the team. Tasks run side by side, so the parts add up to more than
 //!   the time that passed.
 //! * [`Row`]: the most of its tasks that build on one another, so that none
 //!   of them starts before the one before it is merged. That row, not the
@@ -42,6 +42,9 @@ enum Phase {
     You,
     /// It could start: its role is busy, or waits for room.
     Queue,
+    /// Its role set it aside until a time: it waits for something outside of
+    /// the team.
+    Aside,
 }
 
 /// The milliseconds tasks spent in each phase.
@@ -56,6 +59,7 @@ pub struct Parts {
     pub lead_ms: i64,
     pub you_ms: i64,
     pub queue_ms: i64,
+    pub aside_ms: i64,
 }
 
 impl Parts {
@@ -69,6 +73,7 @@ impl Parts {
             Phase::Lead => &mut self.lead_ms,
             Phase::You => &mut self.you_ms,
             Phase::Queue => &mut self.queue_ms,
+            Phase::Aside => &mut self.aside_ms,
         } += ms;
     }
 
@@ -77,8 +82,8 @@ impl Parts {
         self.work_ms + self.fixes_ms
     }
 
-    /// Its tasks waiting: for a check, a reviewer, a verdict, an answer or
-    /// their role.
+    /// Its tasks waiting: for a check, a reviewer, a verdict, an answer,
+    /// their role or something outside.
     pub fn waited(&self) -> i64 {
         self.total() - self.worked()
     }
@@ -92,6 +97,7 @@ impl Parts {
             + self.lead_ms
             + self.you_ms
             + self.queue_ms
+            + self.aside_ms
     }
 }
 
@@ -186,6 +192,8 @@ struct Walk {
     reviewer: Option<Phase>,
     /// It came back from a review or a check.
     again: bool,
+    /// Nobody holds it, though it waits for its time all the same.
+    loose: bool,
 }
 
 impl Walk {
@@ -197,7 +205,12 @@ impl Walk {
             Phase::Work
         };
         match h.action.as_str() {
-            "assigned" | "claimed" | "taken over" => self.phase = Some(held),
+            "assigned" | "claimed" | "taken over" => {
+                self.loose = false;
+                self.phase = Some(held);
+            }
+            // (Set aside, it waits for its time, whoever holds it.)
+            "released" if self.phase == Some(Phase::Aside) => self.loose = true,
             "ready" | "released" => self.phase = Some(Phase::Queue),
             "waits" => self.phase = None,
             "status" => self.moved(detail, held),
@@ -216,12 +229,18 @@ impl Walk {
                 };
             }
             // Its holder cannot go on without an answer.
-            "blocked" if self.working() => self.phase = Some(Phase::Lead),
+            "blocked" if self.working() || self.phase == Some(Phase::Aside) => {
+                self.phase = Some(Phase::Lead);
+            }
             "asked" if detail == "the user" && self.phase == Some(Phase::Lead) => {
                 self.phase = Some(Phase::You);
             }
             "unblocked" if matches!(self.phase, Some(Phase::Lead | Phase::You)) => {
                 self.phase = Some(self.reviewer.unwrap_or(held));
+            }
+            "set aside" if self.working() => self.phase = Some(Phase::Aside),
+            "looks again" if self.phase == Some(Phase::Aside) => {
+                self.phase = Some(if self.loose { Phase::Queue } else { held });
             }
             _ => {}
         }
@@ -461,6 +480,34 @@ mod tests {
             p.queue_ms,
         ]
         .map(|ms| ms / MIN)
+    }
+
+    /// What waited for something outside is told apart from the wait for an
+    /// answer, the work after it, and its role's.
+    #[test]
+    fn a_task_set_aside_waits_for_nobody_here() {
+        let spent = |lines: &[(i64, &str, &str)]| {
+            let (time, _) = of(&[&task(1, "tv", &[], lines)], &[], 100 * MIN);
+            (minutes(&time.parts), time.parts.aside_ms / MIN)
+        };
+        let began = [(0, "assigned", "s"), (10, "set aside", "Set aside until …")];
+        let with = |more: &[(i64, &'static str, &'static str)]| [&began[..], more].concat();
+        // Work, then set aside, then work again.
+        let (m, aside) = spent(&with(&[(40, "looks again", "")]));
+        assert_eq!((m[0], aside), (10 + 60, 30));
+        // A question in between: the lead's to answer, then work.
+        let asked = [(30, "blocked", "Again?"), (50, "unblocked", "")];
+        let (m, aside) = spent(&with(&asked));
+        assert_eq!((m[0], m[5], aside), (10 + 50, 20, 20));
+        // Its session gone, it waits for its time all the same; then for a
+        // role that takes it.
+        let gone = [
+            (20, "released", "its session ended"),
+            (40, "looks again", ""),
+            (45, "assigned", "s2"),
+        ];
+        let (m, aside) = spent(&with(&gone));
+        assert_eq!((m[0], m[7], aside), (10 + 55, 5, 30));
     }
 
     #[test]

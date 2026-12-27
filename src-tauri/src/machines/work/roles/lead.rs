@@ -335,6 +335,9 @@ pub struct Place {
     /// That computer's team tools take answers to a task's acceptance
     /// criteria ([`super::BOARD3`]).
     pub board3: bool,
+    /// That computer's team tools set a task aside until a time
+    /// ([`super::LATER`]).
+    pub later: bool,
     /// That computer sets the role's worktree to each task's code
     /// ([`super::FRESH_CODE`]), also while its session runs.
     pub fresh_code: bool,
@@ -658,6 +661,7 @@ pub async fn start(
         board2: peer.capabilities.iter().any(|c| c == super::BOARD2),
         review: peer.capabilities.iter().any(|c| c == super::REVIEW),
         board3: peer.capabilities.iter().any(|c| c == super::BOARD3),
+        later: peer.capabilities.iter().any(|c| c == super::LATER),
         fresh_code: super::sets_fresh_code(state, &peer.id),
         in_place: in_place.clone(),
         sources: sources::for_computer(state, team, &peer.id),
@@ -1148,11 +1152,8 @@ pub async fn resume_with(
     // For the task it held, as the launcher's own resume does ("you were
     // working on this"), then the message.
     let held = state.teams.boards.read(&team.project, |b| {
-        b.tasks
-            .iter()
-            .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(session))
-            .min_by_key(|t| (t.priority, t.id))
-            .map(|t| t.id)
+        let held = b.held_by(session).filter(|t| t.aside().is_none());
+        held.map(|t| t.id)
     });
     let running = launcher::running_workers(state).await;
     match launcher::start_role(state, &team.id, &role, held, &running).await {

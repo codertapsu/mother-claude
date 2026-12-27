@@ -17980,6 +17980,229 @@ async fn a_session_proposes_a_template_its_user_reads_before_saving() {
             .expect("the save's audit line");
     assert_eq!(created.detail.unwrap()["proposal"], json!(pid));
 }
+
+/// A task its role sets aside (docs/TEAMS.md "A task that looks again
+/// later"): nobody is reminded of it, its role gets no other and is stopped
+/// as an idle one is; at its time it goes back to that role, in the same
+/// conversation, with the note — or before, when somebody says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
+    use mother_claude_lib::claude::registry::now_ms;
+    use mother_claude_lib::orchestration::launcher::RESULT_ASK_AFTER_MS;
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Render the film").await;
+    let project = f.project();
+    let task = |id: u64| {
+        let boards = &f.st.teams.boards;
+        boards.read(&project, |b| b.get(id).cloned()).unwrap()
+    };
+    let heard = |text: &str| f.messages(&fe).iter().filter(|m| m.contains(text)).count();
+    until_quiet(&f, &fe).await;
+
+    // ── set aside ──
+    let note = "the user's second sign-off";
+    let aside = json!({ "id": t1, "later": "30m", "note": note });
+    let out = json_of(&f.tool(Some(&fe), "task_update", aside).await);
+    assert!(
+        out["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Set aside until "),
+        "{out}"
+    );
+    assert_eq!(out["task"]["wait"]["kind"], "later", "{out}");
+    assert_eq!(out["task"]["claimedBy"], json!(fe), "{out}");
+    let (_, v) = f
+        .call("GET", &format!("/teams/{team_id}"), &f.desktop(), None)
+        .await;
+    assert_eq!(v["needs"].as_array().map_or(0, Vec::len), 0, "{v}");
+    // It is nobody's move here but Mother Claude's.
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let mine = status["yourMoves"].as_array().unwrap();
+    assert!(mine.iter().all(|m| m["task"] != t1), "{status}");
+
+    // ── quiet for long: asked for nothing, and handed nothing else ──
+    let more = json!({ "title": "Another film", "goal": "Do it.", "role": "frontend" });
+    let t2 = json_of(&f.tool(Some(&lead), "task_create", more).await)["task"]["id"]
+        .as_u64()
+        .unwrap();
+    for _ in 0..3 {
+        let since = now_ms() - RESULT_ASK_AFTER_MS - 60_000;
+        f.st.teams
+            .with_runtime(&team_id, "frontend", |r| r.quiet_since = Some(since));
+        launcher::tick(&f.st).await;
+    }
+    assert_eq!(task(t1).result_asked_at, None);
+    assert_eq!(task(t2).status.as_str(), "todo");
+    assert_eq!(heard("your session stopped"), 0);
+
+    // ── its session stops as an idle one does, and stays so ──
+    f.st.teams.with_runtime(&team_id, "frontend", |r| {
+        r.idle_since = Some(now_ms() - 31 * 60_000);
+    });
+    launcher::tick(&f.st).await;
+    wait_for("the frontend stopped", || !f.st.control.controls(&fe)).await;
+    // (The fake writes no transcript: with one it can be resumed.)
+    let transcript = f.st.home.transcript_path(&project, &fe);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "").unwrap();
+    for _ in 0..3 {
+        launcher::tick(&f.st).await;
+    }
+    assert!(
+        !f.st.control.controls(&fe),
+        "nothing starts it before its time"
+    );
+    assert_eq!(task(t1).claimed_by.as_deref(), Some(fe.as_str()));
+    // Resumed by hand it runs, and is still handed no other task; nor does it
+    // take one itself.
+    let start = format!("/teams/{team_id}/roles/frontend/start");
+    let (s, v) = f.call("POST", &start, &f.desktop(), None).await;
+    assert_eq!((s, &v["state"]), (StatusCode::OK, &json!("started")), "{v}");
+    until_quiet(&f, &fe).await;
+    launcher::tick(&f.st).await;
+    assert_eq!(task(t2).status.as_str(), "todo");
+    let r = f.tool(Some(&fe), "task_claim", json!({ "id": t2 })).await;
+    let why = error_of(&r);
+    assert!(
+        why.contains(&format!("You keep task {t1} set aside")),
+        "{why}"
+    );
+    launcher::stop_role(&f.st, &team_id, "frontend", "stopped by hand").await;
+    wait_for("it stopped again", || !f.st.control.controls(&fe)).await;
+    f.st.teams.update(&team_id, |t| {
+        t.roles.get_mut("frontend").unwrap().wanted = false;
+    });
+
+    // ── its time comes ──
+    let ripen = || {
+        let due = |b: &mut mother_claude_lib::orchestration::board::Board| {
+            for t in b.tasks.iter_mut().filter(|t| t.id == t1) {
+                t.wait.as_mut().unwrap().until = Some(now_ms() - 1);
+            }
+            Ok::<_, ()>(())
+        };
+        f.st.teams.boards.mutate(&project, due).unwrap();
+    };
+    ripen();
+    tick_until(&f.st, "the frontend goes on", || f.st.control.controls(&fe)).await;
+    wait_for("its packet with the note", || {
+        heard("It was set aside until") == 1
+    })
+    .await;
+    assert!(f.argv_of(&fe).iter().any(|a| a == "--resume"));
+    let packet = f.messages(&fe).pop().unwrap();
+    assert!(
+        packet.contains("You were working on this") && packet.contains(note),
+        "{packet}"
+    );
+    let t = task(t1);
+    assert!(!t.waits() && t.look.is_some(), "{t:?}");
+    assert_eq!(task(t2).status.as_str(), "todo", "one task at a time");
+
+    // ── set aside again; its time finds the session running ──
+    until_quiet(&f, &fe).await;
+    let again = json!({ "id": t1, "later": "2h", "note": "the third one" });
+    let out = json_of(&f.tool(Some(&fe), "task_update", again.clone()).await);
+    assert!(out["task"].get("look").is_none(), "{out}");
+    ripen();
+    launcher::tick(&f.st).await;
+    let said = format!("[Mother Claude · board] Look at task {t1} «Render the film» again: it was");
+    wait_for("the running session hears it", || heard(&said) == 1).await;
+
+    // ── before its time, as the user says so (a paired phone may) ──
+    until_quiet(&f, &fe).await;
+    json_of(&f.tool(Some(&fe), "task_update", again).await);
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{t1}"),
+            &f.phone(),
+            Some(json!({ "later": "now", "note": "It is signed off." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the session hears who asks", || {
+        heard("asks you to, before its time") == 1 && heard("It is signed off.") == 1
+    })
+    .await;
+
+    // ── what the user does elsewhere for it, under What needs you ──
+    until_quiet(&f, &fe).await;
+    let line = "Sign off the script: http://pc.local:5720/films/a/pages/brief";
+    let ask = json!({ "id": t1, "later": "30m", "note": "sign-off 1", "forUser": line });
+    let out = json_of(&f.tool(Some(&fe), "task_update", ask.clone()).await);
+    assert!(
+        out["next"]
+            .as_str()
+            .unwrap()
+            .contains("under What needs you"),
+        "{out}"
+    );
+    let needs = |v: Value| -> Vec<Value> {
+        let all = v["needs"].as_array().cloned().unwrap_or_default();
+        all.into_iter().filter(|n| n["kind"] == "outside").collect()
+    };
+    let team_path = format!("/teams/{team_id}");
+    let (_, v) = f.call("GET", &team_path, &f.phone(), None).await;
+    let need = needs(v).pop().expect("it needs the user");
+    let asks = format!("The Frontend role asks you: «{line}»");
+    assert_eq!(
+        (&need["detail"], &need["task"]),
+        (&json!(asks), &json!(t1)),
+        "{need}"
+    );
+    // Its role looks, and sets it aside again without a word of the line: it
+    // hears what still is on their list, and it stays there.
+    ripen();
+    launcher::tick(&f.st).await;
+    wait_for("it hears of the line", || {
+        heard("Your user still has this on their list for it") == 1
+    })
+    .await;
+    let (_, v) = f.call("GET", &team_path, &f.phone(), None).await;
+    assert_eq!(needs(v).len(), 1, "while it looks");
+    until_quiet(&f, &fe).await;
+    let later = json!({ "id": t1, "later": "30m", "note": "still sign-off 1" });
+    let out = json_of(&f.tool(Some(&fe), "task_update", later).await);
+    assert!(out["next"].as_str().unwrap().contains(line), "{out}");
+    let (_, v) = f.call("GET", &team_path, &f.phone(), None).await;
+    assert_eq!(needs(v)[0]["since"], need["since"], "the same one");
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let mine = status["yourMoves"].as_array().unwrap();
+    assert!(
+        mine.iter().all(|m| m["task"] != t1),
+        "not the lead's: {status}"
+    );
+    // *Done* is `later: "now"`: the need goes, the task goes on.
+    let now = heard("asks you to, before its time");
+    let path = format!("/teams/{team_id}/tasks/{t1}");
+    let (s, v) = f
+        .call("PATCH", &path, &f.phone(), Some(json!({ "later": "now" })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the session goes on at once", || {
+        heard("asks you to, before its time") > now
+    })
+    .await;
+    let (_, v) = f.call("GET", &team_path, &f.desktop(), None).await;
+    assert!(needs(v).is_empty());
+    // A time that says nothing is refused, and changes nothing.
+    let bad = json!({ "later": "soon", "note": "x" });
+    let path = format!("/teams/{team_id}/tasks/{t1}");
+    let (s, v) = f.call("PATCH", &path, &f.desktop(), Some(bad)).await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("invalid_task")),
+        "{v}"
+    );
+    // Finished, nothing of it is left.
+    let done = json!({ "id": t1, "summary": "The film", "outcome": "done" });
+    let out = json_of(&f.tool(Some(&fe), "task_done", done).await);
+    assert!(out["task"].get("look").is_none() && out["task"].get("wait").is_none());
+}
+
 fn sha256_of(path: &Path) -> String {
     use mother_claude_lib::machines::code::hash_within;
     let hash = hash_within(path, Duration::from_secs(60));

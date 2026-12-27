@@ -2247,6 +2247,16 @@ async fn a_message_to_a_stopped_role_session_elsewhere_resumes_it_with_its_role(
     // From the computer that runs it: stopped again, a message there goes
     // to the lead's computer, which resumes it there the same way.
     launcher::stop_role(&w.a.st, &team, "windows", "it sat idle again").await;
+    // (Its task is set aside meanwhile: it waits for its time, whoever wakes
+    // the role.)
+    let aside = json!({ "later": "1h", "note": "the certificate" });
+    let path = format!("/teams/{team}/tasks/{task}");
+    let (s, v) = w.a.call("PATCH", &path, Some(aside)).await;
+    assert_eq!(
+        (s, &v["wait"]["kind"]),
+        (StatusCode::OK, &json!("later")),
+        "{v}"
+    );
     let (s, v) =
         w.b.call(
             "POST",
@@ -2257,6 +2267,9 @@ async fn a_message_to_a_stopped_role_session_elsewhere_resumes_it_with_its_role(
     assert_eq!(s, StatusCode::OK, "{v}");
     let spawn = spawned(&w.b, 3).await;
     assert_eq!(spawn["resume"], session.as_str());
+    let prompt = spawn["prompt"].as_str().unwrap();
+    assert!(!prompt.contains("You were working on this"), "{prompt}");
+    assert_eq!(w.a.task(&team, task).await["wait"]["kind"], "later");
     assert!(
         flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt")
             .unwrap()

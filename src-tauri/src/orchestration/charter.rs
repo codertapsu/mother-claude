@@ -37,8 +37,10 @@ use crate::machines::work::roles::lead::Place;
 /// work is merged, and a worker's worktree starts each task at the team's
 /// newest code; 10: a part of the work too large for a role may be a team of
 /// its own, which works for this one. 11 (v0.25.0): a role in a worktree of
-/// its own goes on with a task that builds on none of its work in review.
-pub const CHARTER_REV: u32 = 11;
+/// its own goes on with a task that builds on none of its work in review. 12
+/// (v0.29.0): a task that waits for something outside is set aside until a
+/// time.
+pub const CHARTER_REV: u32 = 12;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
@@ -92,6 +94,8 @@ pub fn rev_for(place: Option<&Place>) -> u32 {
         Some(p) if !p.board3 => 6,
         // Revision 8: before its worktree is set to each task's code.
         Some(p) if !p.fresh_code && p.in_place.is_none() => 8,
+        // Revision 11: before a task is set aside until a time.
+        Some(p) if !p.later => 11,
         _ => CHARTER_REV,
     }
 }
@@ -254,7 +258,26 @@ const UPDATES: &[Update] = &[
         rev: AHEAD_REV,
         note: ahead_note,
     },
+    Update {
+        rev: 12,
+        note: later_note,
+    },
 ];
+
+/// Revision 12: a task that waits for something outside of the team is set
+/// aside until a time, and no longer asked about in vain. (Its lead reads on
+/// the board until when, and for what.)
+fn later_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    (!role.lead && place.is_none_or(|p| p.later)).then(|| LATER.to_string())
+}
+
+/// What a worker does with a task that waits for something outside.
+const LATER: &str =
+    "When it waits for something outside that nobody here can answer for (a render, \
+                     a deployment, a sign-off in another app), set it aside with task_update \
+                     (later: \"30m\", note: what it waits for; forUser: what your user does \
+                     elsewhere for it, with the address) and end your turn: Mother Claude hands \
+                     it back to you then.";
 
 /// Whether the tasks of `role` are reviewed by themselves while it could go
 /// on: a worker that changes files in a worktree of its own here, whose work
@@ -1826,6 +1849,10 @@ impl Charter<'_> {
                  you cannot do it).",
             ),
         };
+        let later = match self.place.is_none_or(|p| p.later) {
+            true => format!(" {LATER}"),
+            false => String::new(),
+        };
         format!(
             "{}- A task Mother Claude hands you is already claimed for you, and its packet is \
              the approved plan for it. For each one{read_first}:\n  \
@@ -1835,7 +1862,7 @@ impl Charter<'_> {
              piece, a follow-up) you propose with task_create, never do on the side: it waits \
              until the lead or your user accepts it, and Mother Claude hands it out then.\n  \
              3. {check}\n  \
-             4. {report}\n  \
+             4. {report}{later}\n  \
              5. {finish} Then wait: Mother Claude hands you the next task.\n\
              {back}",
             self.kind_note()
@@ -2279,6 +2306,7 @@ mod tests {
             board2: messages,
             review: messages,
             board3: messages,
+            later: messages,
             fresh_code: messages,
             machine_name: "DESKTOP-PC".into(),
             folder: r"D:\mc\machines\work\roles\rb_0123\shop".into(),
@@ -2340,6 +2368,7 @@ mod tests {
             board2: true,
             review: true,
             board3: true,
+            later: true,
             fresh_code: true,
             in_place: Some(crate::machines::work::roles::InPlace {
                 folder: team.folder_of(r).unwrap().path,
@@ -2374,6 +2403,28 @@ mod tests {
             "the {name} charter changed: review the text, then run UPDATE_CHARTERS=1 cargo test \
              --lib orchestration::charter"
         );
+    }
+
+    /// What a role is told but for revision 12's note, which every worker
+    /// hears; `None`: nothing else.
+    fn but_later(told: Option<String>) -> Option<String> {
+        told.map(|t| t.replace(&format!("- {LATER}\n"), ""))
+            .filter(|t| t.contains("\n- "))
+    }
+
+    /// Revision 12: a worker hears that it may set a task aside, where its
+    /// tools take that; its lead reads on the board until when.
+    #[test]
+    fn a_worker_hears_that_a_task_may_look_again_later() {
+        let team = started(templates::builtins().remove(0));
+        let (lead, worker) = (team.template.lead().unwrap(), team.role("backend").unwrap());
+        let told = update_for(&team, worker, 11, None).unwrap();
+        assert!(
+            told.contains("task_update (later: \"30m\", note: what it waits for; forUser:"),
+            "{told}"
+        );
+        assert_eq!(update_for(&team, lead, 11, None), None);
+        assert!(charter(&team, worker).contains(LATER) && !charter(&team, lead).contains(LATER));
     }
 
     #[test]
@@ -2494,6 +2545,7 @@ mod tests {
             board2: false,
             review: false,
             board3: false,
+            later: false,
             fresh_code: false,
             ..place(true)
         };
@@ -2589,6 +2641,7 @@ mod tests {
         let before = Place {
             review: false,
             board3: false,
+            later: false,
             fresh_code: false,
             ..place(true)
         };
@@ -2629,6 +2682,7 @@ mod tests {
         );
         let unanswered = Place {
             board3: false,
+            later: false,
             fresh_code: false,
             ..place(true)
         };
@@ -2677,7 +2731,7 @@ mod tests {
             "{told}"
         );
         assert_eq!(
-            update_for(&team, team.role("reviewer").unwrap(), 8, None),
+            but_later(update_for(&team, team.role("reviewer").unwrap(), 8, None)),
             None
         );
         // On another computer that sets its worktree to each task's code,
@@ -2686,6 +2740,7 @@ mod tests {
             .unwrap()
             .contains("Mother Claude sets your worktree to the team's newest code"));
         let still = Place {
+            later: false,
             fresh_code: false,
             ..place(true)
         };
@@ -2696,7 +2751,7 @@ mod tests {
             r.worktree = false;
         }
         assert!(!shared.merges());
-        let told = |role: &str| update_for(&shared, shared.role(role).unwrap(), 8, None);
+        let told = |role: &str| but_later(update_for(&shared, shared.role(role).unwrap(), 8, None));
         assert_eq!(told("frontend"), None);
         assert!(!told("lead").unwrap().contains("merged its work"));
         // Two changes: one for everybody, one only the lead hears.
@@ -3011,6 +3066,7 @@ mod tests {
                     "elsewhere, before acceptance",
                     Some(Place {
                         board3: false,
+                        later: false,
                         fresh_code: false,
                         ..place(true)
                     }),
@@ -3020,6 +3076,7 @@ mod tests {
                     Some(Place {
                         review: false,
                         board3: false,
+                        later: false,
                         fresh_code: false,
                         ..place(true)
                     }),
@@ -3030,6 +3087,7 @@ mod tests {
                         board2: false,
                         review: false,
                         board3: false,
+                        later: false,
                         fresh_code: false,
                         ..place(true)
                     }),
@@ -3383,7 +3441,7 @@ mod tests {
     #[test]
     fn a_team_under_way_hears_that_a_role_goes_on_during_its_reviews() {
         let mut team = started(templates::builtins().remove(0));
-        let told = |t: &Team, role: &str| update_for(t, t.role(role).unwrap(), 10, None);
+        let told = |t: &Team, role: &str| but_later(update_for(t, t.role(role).unwrap(), 10, None));
         let lead = told(&team, "lead").unwrap();
         assert!(
             lead.contains("goes on during a review")
@@ -3401,7 +3459,10 @@ mod tests {
         assert_eq!(told(&team, "reviewer"), None);
         let there = place(true);
         let backend = team.role("backend").unwrap();
-        assert_eq!(update_for(&team, backend, 10, Some(&there)), None);
+        assert_eq!(
+            but_later(update_for(&team, backend, 10, Some(&there))),
+            None
+        );
         // Nor does a team whose tasks nobody reviews by themselves.
         team.quick = true;
         assert_eq!(told(&team, "lead"), None);
@@ -3431,7 +3492,7 @@ mod tests {
         assert!(text.contains("can be a team of its own: ask with team_propose_team"));
         assert!(!text.contains("Other teams work for this one"));
         // A lead under way hears it once; a worker does not.
-        let told = |t: &Team, role: &str| update_for(t, t.role(role).unwrap(), 9, None);
+        let told = |t: &Team, role: &str| but_later(update_for(t, t.role(role).unwrap(), 9, None));
         let note = told(&alone, "lead").unwrap();
         assert!(note.contains("team_propose_team") && note.contains("team-leading"));
         assert!(!told(&alone, "backend")
@@ -3529,6 +3590,7 @@ mod tests {
                 Some(&Place {
                     review: false,
                     board3: false,
+                    later: false,
                     fresh_code: false,
                     ..place(true)
                 }),
@@ -3543,6 +3605,7 @@ mod tests {
                 cross.role("backend").unwrap(),
                 Some(&Place {
                     board3: false,
+                    later: false,
                     fresh_code: false,
                     ..place(true)
                 }),

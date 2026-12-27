@@ -36,8 +36,13 @@ pub async fn start_role(
     );
     let running = super::super::launcher::running_workers(&state).await;
     let me = team.role(&role).map(|r| r.role_ref());
+    // What its session holds first, as the loop has it: but one it set aside
+    // waits for its time, and nothing else is handed to it meanwhile.
+    let session = team.slot(&role).session_id;
     let next = state.teams.boards.read(&team.project, |b| {
-        me.as_ref().and_then(|r| b.next_for(r)).map(|t| t.id)
+        let held = session.as_deref().and_then(|s| b.held_by(s));
+        let held = held.filter(|t| t.aside().is_none());
+        held.or_else(|| b.next_for(me.as_ref()?)).map(|t| t.id)
     });
     let out = match super::super::launcher::start_role(&state, &id, &role, next, &running).await {
         Ok(sid) => json!({ "state": "started", "sessionId": sid }),

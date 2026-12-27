@@ -21,6 +21,7 @@ fn push_of(n: &Need) -> Option<(PushKind, String, String)> {
         // A goal's: the lead asks about it.
         NeedKind::Question if n.task.is_none() => (PushKind::GoalQuestion, goal(), n.title.clone()),
         NeedKind::Question => (PushKind::TaskQuestion, role(), n.title.clone()),
+        NeedKind::Outside => (PushKind::TaskOutside, role(), n.detail.clone()),
         NeedKind::RoleRequest => (PushKind::RoleRequest, role(), n.title.clone()),
         NeedKind::TeamRequest => (PushKind::TeamRequest, String::new(), n.title.clone()),
         NeedKind::RoleWaits => (PushKind::RoleWaiting, role(), n.detail.clone()),

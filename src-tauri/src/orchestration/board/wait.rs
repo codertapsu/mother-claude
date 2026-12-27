@@ -41,6 +41,16 @@ pub struct Wait {
     /// goal it is on that team's board).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
+    /// When it is looked at again, epoch ms ([`WaitKind::Later`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// What its holder set it aside for ([`WaitKind::Later`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What the user has to do elsewhere for it meanwhile, in a line with its
+    /// address ([`WaitKind::Later`]): theirs to see, and nothing to answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_user: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -67,10 +77,14 @@ pub enum WaitKind {
     Proposal,
     /// Its holder cannot go on without an answer: what it needs
     /// ([`Wait::need`]) and its question (the task's `blocked` text), for
-    /// the lead or the user ([`Wait::ask_user`]). The one wait a task that
-    /// somebody holds may have: it lasts while its question stands, and the
-    /// answer (unblocking the task) ends it.
+    /// the lead or the user ([`Wait::ask_user`]). It lasts while its question
+    /// stands, and the answer (unblocking the task) ends it.
     Need,
+    /// Its holder set it aside until a time ([`Wait::until`]), as it waits
+    /// for something outside of the team ([`Wait::note`]). With a need, the
+    /// waits a task that somebody holds may have. An older version keeps it
+    /// waiting until somebody unblocks it.
+    Later,
     /// It is another team's work ([`ForTeam`]): it waits for that team to
     /// take it, then to hand its work over. No role of this one starts it.
     Team,
@@ -154,6 +168,9 @@ impl Wait {
             && self.need == other.need
             && self.ask_user == other.ask_user
             && self.team == other.team
+            && self.until == other.until
+            && self.note == other.note
+            && self.for_user == other.for_user
     }
 
     /// The tasks it waits for that have not ended.
@@ -220,6 +237,13 @@ impl Wait {
                 match on {
                     Some(g) => format!("With the {team} team: its goal {g}."),
                     None => format!("Goes to the {team} team next."),
+                }
+            }
+            (WaitKind::Later, _) => {
+                let until = self.until.map_or_else(String::new, clock);
+                match self.note.as_deref() {
+                    None | Some("") => format!("Set aside until {until}."),
+                    Some(note) => format!("Set aside until {until}: {note}"),
                 }
             }
             (WaitKind::Other(_), _) => "Waits.".into(),
@@ -301,9 +325,11 @@ pub(super) struct WaitFacts {
 impl WaitFacts {
     /// The wait task `t` should have. A need lasts while its question
     /// stands (the task's `blocked` text) and the task is open: the answer
-    /// ends it, also one an older version gave.
+    /// ends it, also one an older version gave. So does one set aside, until
+    /// it is looked at again ([`Board::look_again`]).
     pub(super) fn wanted(&self, t: &Task) -> Option<Wait> {
-        if let Some(w) = t.wait.as_ref().filter(|w| w.kind == WaitKind::Need) {
+        let said = |w: &&Wait| matches!(w.kind, WaitKind::Need | WaitKind::Later);
+        if let Some(w) = t.wait.as_ref().filter(said) {
             if t.blocked.is_some() && !t.status.ended() {
                 return Some(w.clone());
             }

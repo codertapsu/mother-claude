@@ -28,8 +28,18 @@ const REMINDER_MOVES: usize = 8;
 /// without a result.
 pub fn result_asked(t: &Task) -> String {
     let id = t.id;
+    // Its time to look again came, and it said nothing of it since: it may
+    // wait still, or be done.
+    let later = t.look.as_ref().map_or_else(String::new, |l| {
+        format!(
+            "while it still waits for what it was set aside for («{}»), set it aside again with \
+             task_update {{\"id\": {id}, \"later\": \"30m\", \"note\": …}}{}; ",
+            super::packet::excerpt(&l.note, 300),
+            super::packet::theirs(t)
+        )
+    });
     let need = format!(
-        "or, when you cannot go on, say what you need with task_update {{\"id\": {id}, \
+        "{later}or, when you cannot go on, say what you need with task_update {{\"id\": {id}, \
          \"blocked\": \"your question\", \"need\": \"context\", \"decision\" or \"access\"}}"
     );
     let verdict = |of: String, args: String| {

@@ -81,6 +81,8 @@ pub enum PushKind {
     /// A task needs what only the user can give: the lead passed its
     /// question on, or it needs access (`question`).
     TaskQuestion,
+    /// A team's task waits for something the user does elsewhere.
+    TaskOutside,
     /// A goal's final review waits for the user's verdict (`plan`); `label`
     /// is the goal ("Goal 3"), `detail` its title.
     GoalReview,
@@ -119,6 +121,7 @@ impl PushKind {
                 | PushKind::TaskBlocked
                 | PushKind::GoalPlan
                 | PushKind::TaskQuestion
+                | PushKind::TaskOutside
                 | PushKind::GoalReview
                 | PushKind::RoleRequest
                 | PushKind::TeamRequest
@@ -137,6 +140,7 @@ impl PushKind {
                 | PushKind::RoleWaiting
                 | PushKind::GoalPlan
                 | PushKind::TaskQuestion
+                | PushKind::TaskOutside
                 | PushKind::GoalReview
                 | PushKind::RoleRequest
                 | PushKind::TeamRequest
@@ -299,6 +303,7 @@ impl Suppressor {
             | PushKind::RoleWaiting
             | PushKind::GoalPlan
             | PushKind::TaskQuestion
+            | PushKind::TaskOutside
             | PushKind::GoalReview
             | PushKind::RoleRequest
             | PushKind::TeamRequest
@@ -469,7 +474,7 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         | PushKind::GoalReview
         | PushKind::RoleRequest
         | PushKind::TeamRequest => p.plan,
-        PushKind::TaskQuestion | PushKind::GoalQuestion => p.question,
+        PushKind::TaskQuestion | PushKind::TaskOutside | PushKind::GoalQuestion => p.question,
     }
 }
 

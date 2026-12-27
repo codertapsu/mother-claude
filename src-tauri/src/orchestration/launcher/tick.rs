@@ -442,6 +442,22 @@ async fn release_orphans(state: &AppState, team: &Team, tasks: &[Task], now: i64
     any
 }
 
+/// The tasks of `team` that were set aside and whose time has come: each
+/// goes back to its holder, which is told — or started again, as for any task
+/// it holds, with the note in its packet.
+async fn look_again_due(state: &AppState, team: &Team, now: i64) {
+    let due = state.teams.boards.read(&team.project, |b| b.looks_due(now));
+    for id in due {
+        let changed = state
+            .teams
+            .boards
+            .mutate(&team.project, |b| b.look_again(id, now));
+        if let Ok(c) = changed {
+            super::super::delegation::on_change(state, &team.id, c).await;
+        }
+    }
+}
+
 /// One team's part of a pass: its board's reviews opened, its sessions
 /// handed their next task, asked or stopped. What is to start is returned:
 /// the teams share this computer's places ([`start_wanted`]).
@@ -458,6 +474,10 @@ async fn tick_team(
     // What waits in the thread for a session that takes messages now.
     if paused.is_none() {
         super::super::delegation::flush_waiting(state, team).await;
+    }
+    // What was set aside until now goes back to its holder.
+    if paused.is_none() {
+        look_again_due(state, team, now).await;
     }
     let mut tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
     if release_orphans(state, team, &tasks, now).await {
@@ -591,6 +611,9 @@ async fn tick_team(
                 .min_by_key(|t| (t.priority, t.id))
                 .cloned()
         });
+        // Set aside until later: its role keeps it, takes no other, and need
+        // not run meanwhile.
+        let aside = held.as_ref().is_some_and(|t| t.aside().is_some());
         // While its task is in review it takes only reviews, or a task on
         // a line of its own: its next commits would blur that task's diff.
         // While Mother Claude's checks of it have yet to end it takes
@@ -706,7 +729,7 @@ async fn tick_team(
                 if wanted {
                     wants.push(Want::of(team, role, None, 0));
                 }
-            } else if let Some(t) = held.as_ref().or(next.as_ref()) {
+            } else if let Some(t) = held.as_ref().or(next.as_ref()).filter(|_| !aside) {
                 handed.insert(t.id);
                 wants.push(Want::of(team, role, Some(t.id), t.priority));
             } else if slot.wanted || woken || (slot.session_id.is_none() && role.autostart) {
@@ -831,7 +854,7 @@ async fn tick_team(
         let nothing = if role.lead {
             own_moves(state, team, role).is_empty()
         } else {
-            held.is_none() && next.is_none() && !checked_now
+            aside || held.is_none() && next.is_none() && !checked_now
         };
         if !nothing || slot.wanted || slot.foreign {
             if rt.idle_since.is_some() {

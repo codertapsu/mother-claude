@@ -376,8 +376,26 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         to_lead = Some(format!("{head} {what} by {who}."));
     }
     // The session that held it.
-    if change.held_by.is_some() && !by_worker {
-        if change.is(ChangeKind::Cancelled) {
+    let by_holder = match &change.actor {
+        super::super::board::Actor::Session { session, .. } => {
+            change.held_by.as_deref() == Some(session)
+        }
+        _ => false,
+    };
+    if change.held_by.is_some() && !by_worker && !by_holder {
+        if change.is(ChangeKind::Aside) {
+            to_holder = Some(format!(
+                "[Mother Claude · board] Task {}: {who} set it aside. {} End your turn now: \
+                 Mother Claude hands it back to you then.",
+                t.id,
+                t.blocked.as_deref().unwrap_or_default()
+            ));
+        } else if change.is(ChangeKind::LooksAgain) && !change.is(ChangeKind::Reassigned) {
+            let note = t.progress.last().filter(|_| change.is(ChangeKind::Note));
+            let note = note.map(|n| format!(" {who} says: «{}».", quote(&n.text)));
+            to_holder = super::super::launcher::look_again(t)
+                .map(|text| format!("{text}{}", note.unwrap_or_default()));
+        } else if change.is(ChangeKind::Cancelled) {
             to_holder = Some(format!(
                 "[Mother Claude · board] Task {} was cancelled by {who}: stop working on it.",
                 t.id

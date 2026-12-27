@@ -33,6 +33,15 @@ pub enum ChangeKind {
     /// [`ChangeKind::Needs`] it waits for the lead's decision
     /// ([`Board::no_result`]).
     NoResult,
+    /// Its holder (or the lead or the user) set it aside until a time
+    /// ([`WaitKind::Later`]).
+    Aside,
+    /// It waits for something the user does elsewhere, which they were not
+    /// told of yet ([`Wait::for_user`]).
+    ForUser,
+    /// It is set aside no more: at its time (Mother Claude's), or as its
+    /// holder, the lead or the user said ([`Board::look_again`]).
+    LooksAgain,
     /// What it needed was answered: its question unblocked by the lead,
     /// the user or its holder.
     Answered,

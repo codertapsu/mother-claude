@@ -1347,6 +1347,19 @@ pub async fn relay(
             format!("{} The board is on {lead}.", e.message),
         ));
     }
+    // An older board would take the note and leave the time out unsaid.
+    let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+    let aside = tool == "task_update" && (given("later") || given("forUser"));
+    if aside && !super::sets_aside(state, &r.lead) {
+        return Err(ToolError::new(
+            "update_needed",
+            format!(
+                "The board is on {lead}, whose Mother Claude is older and sets no task aside. Say \
+                 what it waits for with task_update (blocked, need: decision): your lead decides \
+                 when you go on."
+            ),
+        ));
+    }
     let mut body = json!({
         "binding": r.binding,
         "secret": r.secret,

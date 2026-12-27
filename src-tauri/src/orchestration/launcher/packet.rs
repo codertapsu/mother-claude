@@ -4,6 +4,57 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::orchestration::board::{clock, Look};
+
+/// What a packet says of a task that was set aside and is looked at again.
+fn set_aside(task: &Task, l: &Look) -> String {
+    let what = match l.note.as_str() {
+        "" => String::new(),
+        note => format!(", for «{}»", excerpt(note, 500)),
+    };
+    format!(
+        "\nIt was set aside until {}{what}. See first how that stands now, then go on from where \
+         the work is.{}\n",
+        clock(l.until),
+        theirs(task)
+    )
+}
+
+/// What its user still has on their list for task `t`, for whoever holds it.
+pub(super) fn theirs(t: &Task) -> String {
+    let told = t.told_user.as_ref().map(|told| &told.line);
+    told.map_or_else(String::new, |line| {
+        format!(
+            " Your user still has this on their list for it: «{}». It stays there while you set \
+             the task aside again; once it is done, send forUser \"\" with your next task_update.",
+            excerpt(line, 500)
+        )
+    })
+}
+
+/// What the session that holds task `t` is told once it is to look at it
+/// again ([`Task::look`]); `None` for one that was not set aside.
+pub(crate) fn look_again(t: &Task) -> Option<String> {
+    let l = t.look.as_ref()?;
+    let title = t.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let what = match l.note.as_str() {
+        "" => String::new(),
+        note => format!(", for «{}»", excerpt(note, 500)),
+    };
+    let until = clock(l.until);
+    let why = match &l.by {
+        Some(by) => format!("{by} asks you to, before its time. It was set aside until {until}"),
+        None => format!("it was set aside until {until}"),
+    };
+    Some(format!(
+        "[Mother Claude · board] Look at task {id} «{title}» again: {why}{what}. See how that \
+         stands now, and go on from where the work is. While it still waits, set it aside again \
+         with task_update {{\"id\": {id}, \"later\": \"30m\", \"note\": \"what it waits for\"}} \
+         and end your turn.{}",
+        theirs(t),
+        id = t.id
+    ))
+}
 
 /// The first message of a role session started (or woken) for a task:
 /// what to do, the goal on `board` it is for, the results of the tasks it
@@ -11,14 +62,16 @@ use super::*;
 /// task — which also keeps a planning skill a user installed from sending
 /// the worker back to plan it again.
 pub fn packet(task: &Task, board: &Board) -> String {
+    let look = task.look.as_ref();
+    let set_aside = look.map(|l| set_aside(task, l)).unwrap_or_default();
     if let Some(work) = task.review_of.and_then(|id| board.get(id)) {
-        return review_packet(task, work);
+        return format!("{}{set_aside}", review_packet(task, work));
     }
     if let Some(goal) = task.review_of_goal.and_then(|g| board.goal(g)) {
-        return final_review_packet(task, goal, board);
+        return format!("{}{set_aside}", final_review_packet(task, goal, board));
     }
     let mut out = format!(
-        "[Mother Claude · assignment] Task {}: {}\n",
+        "[Mother Claude · assignment] Task {}: {}\n{set_aside}",
         task.id, task.title
     );
     if let Some(first) = first_words(task) {

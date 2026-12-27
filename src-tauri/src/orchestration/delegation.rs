@@ -617,6 +617,18 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
             None,
         );
     }
+    let elsewhere = t.told_user.as_ref().map(|told| quote(&told.line));
+    if let Some(line) = elsewhere.filter(|_| change.is(ChangeKind::ForUser)) {
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Info,
+            format!(
+                "Task {} of {} waits for you to do something elsewhere. {role}: «{line}»",
+                t.id, team.label
+            ),
+            None,
+        );
+    }
     // A review a role or a kind gives is no news until its verdict; nor is
     // a review task's own end.
     let reviewed_by_role = t
@@ -624,6 +636,8 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         .is_some_and(|s| matches!(s.reviewer, Reviewer::Role | Reviewer::Kind));
     let kind = if change.is(ChangeKind::AskedUser) {
         Some(PushKind::TaskQuestion)
+    } else if change.is(ChangeKind::ForUser) {
+        Some(PushKind::TaskOutside)
     } else if change.is(ChangeKind::Review) && !reviewed_by_role && !t.gate_pending() {
         Some(PushKind::TaskReview)
     } else if change.is(ChangeKind::Done) && !t.is_review() {

@@ -134,6 +134,11 @@ pub const BOARD3: &str = "teamBoard3";
 /// file whatever its size, in parts, to be played or saved there
 /// (`GET /peer/teams/roles/{binding}/deliverable/bytes`).
 pub const DELIVERABLE_BYTES: &str = "teamDeliverableBytes";
+/// The capability a computer lists when the team tools it serves its roles
+/// set a task aside until a time (`task_update` `later`). A role there is
+/// told so in its charter; on a computer without it the role says what it
+/// waits for, as before.
+pub const LATER: &str = "teamLater";
 /// The capability a computer lists when it checks, for its lead's board,
 /// the files a task of a role that works in place there names to deliver
 /// (`POST /peer/teams/roles/{binding}/deliverables`). Without it such a
@@ -470,6 +475,15 @@ pub fn carries_messages(state: &AppState, machine: &str) -> bool {
     state.machines.store_read(|f| {
         f.peer(machine)
             .is_some_and(|p| p.capabilities.iter().any(|c| c == MESSAGES))
+    })
+}
+
+/// Whether the paired computer `machine` sets a task aside until a time: it
+/// lists [`LATER`]. Never assumed.
+pub fn sets_aside(state: &AppState, machine: &str) -> bool {
+    state.machines.store_read(|f| {
+        let peer = f.peer(machine);
+        peer.is_some_and(|p| p.capabilities.iter().any(|c| c == LATER))
     })
 }
 

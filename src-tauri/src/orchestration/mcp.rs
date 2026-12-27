@@ -594,6 +594,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     audit(state, &m, "update", id);
     let task = change.task.clone();
     let accepted = change.is(super::board::ChangeKind::Done);
+    let aside = change.is(super::board::ChangeKind::Aside);
     let moved = (change.before != task.status).then_some(task.status);
     if !change.kinds.is_empty() {
         super::delegation::on_change(state, &m.team.id, change).await;
@@ -606,6 +607,20 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         .read(&m.team.project, |b| b.get(id).cloned())
         .unwrap_or(task);
     let mut out = json!({ "task": task });
+    let holds = task.claimed_by.as_deref() == Some(m.session.as_str());
+    if let Some(w) = task.aside().filter(|_| aside && holds) {
+        let until = w.until.map(super::board::clock).unwrap_or_default();
+        let sees = w.for_user.as_ref().map_or_else(String::new, |line| {
+            format!(
+                " Your user reads this under What needs you, and may have you look again sooner: \
+                 «{line}». (Is it done already? Send forUser \"\".)"
+            )
+        });
+        out["next"] = json!(format!(
+            "Set aside until {until}.{sees} End your turn now: Mother Claude hands it back to you \
+             then, with your note, in this conversation."
+        ));
+    }
     if let Some(merge) = to_merge_next(state, &m, id).filter(|_| accepted) {
         out["next"] = json!(merge);
     }

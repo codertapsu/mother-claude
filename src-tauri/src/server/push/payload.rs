@@ -190,6 +190,7 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::RoleWaiting
         | PushKind::GoalPlan
         | PushKind::TaskQuestion
+        | PushKind::TaskOutside
         | PushKind::GoalReview
         | PushKind::RoleRequest
         | PushKind::TeamRequest
@@ -205,6 +206,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::TaskBlocked => "Task blocked",
                 PushKind::GoalPlan => "A plan waits for your approval",
                 PushKind::TaskQuestion => "A task needs your answer",
+                PushKind::TaskOutside => "A task waits for something you do elsewhere",
                 PushKind::GoalReview => "A goal waits for your final review",
                 PushKind::RoleRequest => "The lead asks for a role",
                 PushKind::TeamRequest => "The lead asks for a team",

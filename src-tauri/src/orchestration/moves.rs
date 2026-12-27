@@ -61,6 +61,9 @@ pub enum MoveKind {
     Proposal,
     /// Clear what holds a task, or what a goal comes after.
     Unblock,
+    /// Hand a task that was set aside back to its role, at its time; the
+    /// user's: do what it waits for elsewhere.
+    Later,
 }
 
 /// One thing a team waits for, and whose it is.
@@ -502,6 +505,28 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                     who,
                     MoveKind::Answer,
                     format!("Task {id} {title} needs {what}{question}."),
+                    t.updated_at,
+                )
+            }
+            WaitKind::Later if w.for_user.is_some() => {
+                let line = w.for_user.as_deref().unwrap_or_default();
+                Move::new(
+                    Who::User,
+                    MoveKind::Later,
+                    format!(
+                        "Task {id} {title} waits for something you do elsewhere: {}.",
+                        titled(line)
+                    ),
+                    t.told_user.as_ref().map_or(t.updated_at, |told| told.at),
+                )
+            }
+            WaitKind::Later => {
+                let what = w.text();
+                let role = t.role.as_deref().unwrap_or("its");
+                Move::new(
+                    Who::MotherClaude,
+                    MoveKind::Later,
+                    format!("Hand task {id} {title} back to the {role} role at its time. {what}"),
                     t.updated_at,
                 )
             }

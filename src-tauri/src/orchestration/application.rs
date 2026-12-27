@@ -186,11 +186,13 @@ pub fn teams_of(state: &AppState, team: &Team) -> Vec<Team> {
 }
 
 /// How much a move says of where its goal stands: what waits for you before
-/// what waits for another decision, before the work under way.
+/// what waits for another decision, before the work under way, before what
+/// only waits for its time.
 fn rank(m: &Move) -> u8 {
     match (m.who, m.kind) {
         (Who::User, _) => 0,
         (_, MoveKind::Work | MoveKind::HandOut | MoveKind::Checks) => 2,
+        (_, MoveKind::Later) => 3,
         _ => 1,
     }
 }

@@ -91,7 +91,7 @@ pub struct HistoryEntry {
     /// (what the lead or the user decided, why, and its cost if wrong),
     /// `stage` (where its review is), `verdict` (a review's), `fresh` (a new
     /// session of its role takes it), `gate` (Mother Claude's run of its
-    /// gate).
+    /// gate), `set aside` (until when, and for what), `looks again`.
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -681,6 +681,68 @@ pub(super) fn check_for_whom(
     Ok(())
 }
 
+/// Whether `task` may be set aside as `patch` asks (`later`, read): one
+/// somebody works on, for a reason, that does not wait for an answer.
+fn check_later(task: &Task, patch: &TaskPatch, later: Option<Later>) -> Result<(), BoardError> {
+    let id = task.id;
+    let says = |t: &Option<String>| t.as_deref().is_some_and(|t| !clean(t, NOTE_MAX).is_empty());
+    let aside = task.aside().is_some();
+    if says(&patch.for_user) && !matches!(later, Some(Later::In(_))) {
+        return Err(BoardError::Invalid(
+            "forUser says what your user does while the task is set aside: give it with later, \
+             the time until you look again."
+                .into(),
+        ));
+    }
+    // (An empty one says that it is done.)
+    let Some(later) = later else {
+        return Ok(());
+    };
+    if later == Later::Now {
+        // (Or its holder looks at it just now, as its time came.)
+        let looks = task.look.as_ref().is_some_and(|l| l.by.is_none());
+        return match aside || looks {
+            true => Ok(()),
+            false => Err(BoardError::Conflict(format!(
+                "Task {id} is not set aside: there is nothing to end."
+            ))),
+        };
+    }
+    let moves = patch.status.is_some_and(|s| s != TaskStatus::InProgress);
+    if moves || patch.role.is_some() || patch.kind.is_some() {
+        return Err(BoardError::Invalid(
+            "Set a task aside by itself (later, with a note): its status and its role stay.".into(),
+        ));
+    }
+    if says(&patch.blocked) || patch.need.is_some() || patch.ask_user {
+        return Err(BoardError::Invalid(
+            "later is for what nobody here can answer; what somebody can, you ask with blocked and \
+             need. Give one of them."
+                .into(),
+        ));
+    }
+    if !task.status.held() {
+        return Err(BoardError::Conflict(format!(
+            "Task {id} is {}: only one that somebody works on is set aside.",
+            task.status.as_str()
+        )));
+    }
+    // (A question needs no `need` to be one.)
+    let need = task.wait.as_ref().is_some_and(|w| w.kind == WaitKind::Need);
+    if need || task.blocked.is_some() && !aside {
+        return Err(BoardError::Conflict(format!(
+            "Task {id} waits for an answer: {}",
+            task.blocked.as_deref().unwrap_or("its question is open.")
+        )));
+    }
+    if !says(&patch.note) && !aside {
+        return Err(BoardError::Invalid(
+            "Say in note what it waits for: you read it again when the time comes.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a task may go from `from` to `to` through an update: the holder
 /// works on it or gives it back (and finishes it through `finish`); the
 /// rest is the lead's or the user's (`manages`).
@@ -794,6 +856,14 @@ pub struct Task {
     /// goes to the lead ([`Board::no_result`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_asked_at: Option<i64>,
+    /// It was set aside and is looked at again: what its holder is told of
+    /// that, until it says something of the task ([`Look`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+    /// What its user was last told it waits for them to do elsewhere
+    /// ([`Told`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub told_user: Option<Told>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
     /// A role on another computer finished it: the branch its work became.
@@ -1143,6 +1213,12 @@ pub struct TaskPatch {
     pub note: Option<String>,
     /// Non-empty: blocked, with the reason; empty: no longer blocked.
     pub blocked: Option<String>,
+    /// Set aside until then ([`Later`]: `30m`, `2h`, `1d`), for what `note`
+    /// says; `now`: no longer.
+    pub later: Option<String>,
+    /// With `later`: what the user has to do elsewhere for it meanwhile
+    /// ([`Wait::for_user`]).
+    pub for_user: Option<String>,
     pub priority: Option<u8>,
     pub role: Option<String>,
     /// For any role of this kind instead of the one it names (nobody holds
@@ -1227,8 +1303,13 @@ impl Board {
     /// The task a role should take next: `todo`, for that role or for its
     /// kind ([`Task::is_for`]), neither blocked nor waiting, never a review
     /// of its own work ([`may_take`]), highest priority first, then oldest.
+    /// None while its last one is checked, or it keeps one set aside.
     pub fn next_for(&self, role: &RoleRef) -> Option<&Task> {
-        if self.gating(&role.id).is_some() {
+        if self
+            .gating(&role.id)
+            .or(self.aside_of(&role.id).map(|t| t.id))
+            .is_some()
+        {
             return None;
         }
         self.tasks
@@ -1460,6 +1541,18 @@ impl Board {
         let own_work = self
             .get(id)
             .is_some_and(|t| !may_take(&self.tasks, t, &role));
+        if let Some(t) = self.aside_of(&role).filter(|t| t.id != id) {
+            let until = t
+                .aside()
+                .and_then(|w| w.until)
+                .map_or_else(String::new, clock);
+            return Err(BoardError::Conflict(format!(
+                "You keep task {0} set aside until {until}, and work on one task at a time. Look \
+                 at it now (task_update {{\"id\": {0}, \"later\": \"now\"}}), or give it back \
+                 first (status todo, with a note).",
+                t.id
+            )));
+        }
         // While its gate runs, a role takes nothing: its worktree stays as
         // the gate reads it.
         let gating = self.gating(&role);
@@ -2083,6 +2176,15 @@ impl Board {
         // lead's.
         let lead = matches!(actor, Actor::Session { lead: true, .. });
         let asks = |b: &str| !clean(b, NOTE_MAX).is_empty();
+        let later = patch
+            .later
+            .as_deref()
+            .map(Later::read)
+            .transpose()
+            .map_err(BoardError::Invalid)?;
+        if later.is_some() || patch.for_user.is_some() {
+            check_later(task, &patch, later)?;
+        }
         let need =
             match patch.need.as_deref().map(str::trim) {
                 None => None,
@@ -2246,11 +2348,15 @@ impl Board {
             kinds.push(ChangeKind::Reprioritised);
         }
         // Given to another role, a task sent back past its rounds goes to
-        // that role's session as any task does.
+        // that role's session as any task does. One that was set aside is
+        // looked at by whoever gets it next.
         if reassigned.is_some() || to_kind.is_some() {
             if let Some(s) = task.review.as_mut() {
                 s.fresh = false;
             }
+        }
+        if reassigned.is_some() || to_kind.is_some() || to == Some(TaskStatus::Todo) {
+            task.looks_again(Some(&by), now);
         }
         if let Some(r) = reassigned {
             task.log(now, &by, "role", Some(r.to_string()));
@@ -2363,8 +2469,16 @@ impl Board {
                         task.wait = None;
                         kinds.push(ChangeKind::Answered);
                     }
+                    // (Unblocked by hand, it is looked at again.)
+                    if task.looks_again(Some(&by), now) {
+                        kinds.push(ChangeKind::LooksAgain);
+                    }
                 }
             } else {
+                // A question takes the place of a time it was set aside to.
+                if task.aside().is_some() {
+                    task.wait = None;
+                }
                 task.log(now, &by, "blocked", Some(b.clone()));
                 task.blocked = Some(b);
                 kinds.push(ChangeKind::Blocked);
@@ -2393,7 +2507,62 @@ impl Board {
             }
             task.wait = Some(w);
         }
-        if let Some(n) = &patch.note {
+        // What the user does elsewhere for it is done, or was: its holder says
+        // so, or they do.
+        let line = patch.for_user.as_deref().map(|t| clean(t, ITEM_MAX));
+        let by_user = matches!(actor, Actor::User(_));
+        if line.as_deref() == Some("") || by_user && later == Some(Later::Now) {
+            task.told_user = None;
+            if let Some(w) = task.wait.as_mut() {
+                w.for_user = None;
+            }
+        }
+        let looked = task.look.clone();
+        // What its holder says of it is no answer to an earlier look.
+        if holder {
+            task.look = None;
+        }
+        match later {
+            Some(Later::In(ms)) => {
+                let until = now + ms;
+                // What it waits for stays as it was said, until another is:
+                // the note, and what its user does for it.
+                let kept = task.aside().and_then(|w| w.note.clone());
+                let kept = kept.or(looked.map(|l| l.note));
+                let note = patch.note.as_deref().map(|t| clean(t, ITEM_MAX));
+                let note = note.filter(|t| !t.is_empty()).or(kept).unwrap_or_default();
+                let line = line.filter(|l| !l.is_empty());
+                let told = task.told_user.as_ref().map(|t| &t.line);
+                if let Some(line) = line.filter(|l| told != Some(l)) {
+                    task.told_user = Some(Told { line, at: now });
+                    kinds.push(ChangeKind::ForUser);
+                }
+                let for_user = task.told_user.as_ref().map(|t| t.line.clone());
+                let wait = Wait::later(until, note, for_user);
+                task.blocked = Some(wait.text());
+                task.log_aside(now, &by, wait.text());
+                task.wait = Some(wait);
+                task.look = None;
+                kinds.push(ChangeKind::Aside);
+            }
+            Some(Later::Now) => {
+                task.look = looked;
+                if task.asked_again(&by, now) {
+                    kinds.push(ChangeKind::LooksAgain);
+                }
+                // (Who says so itself knows it.)
+                if holder {
+                    task.look = None;
+                }
+            }
+            None => {}
+        }
+        // (What it is set aside for is said with its time.)
+        let note = patch
+            .note
+            .as_deref()
+            .filter(|_| !matches!(later, Some(Later::In(_))));
+        if let Some(n) = note {
             let n = clean(n, NOTE_MAX);
             if !n.is_empty() {
                 task.progress.push(Note {
@@ -2422,6 +2591,9 @@ impl Board {
                 TaskStatus::Todo => {
                     task.claimed_by = None;
                     task.ended_at = None;
+                    if from.ended() {
+                        (task.look, task.told_user) = (None, None);
+                    }
                     if from.ended() || from == TaskStatus::Review {
                         kinds.push(ChangeKind::Reopened);
                     }
@@ -2712,6 +2884,8 @@ impl Board {
         );
         task.status = to;
         task.blocked = None;
+        task.look = None;
+        task.told_user = None;
         set_wait(task, None, now);
         if to == TaskStatus::Review && !stages.is_empty() {
             // Sent back before, it resumes at the stage that sent it.

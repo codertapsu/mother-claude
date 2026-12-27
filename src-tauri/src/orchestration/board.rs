@@ -47,6 +47,7 @@ use super::router::ModelChoice;
 use super::templates::FinishStep;
 use crate::machines::code::is_oid;
 
+mod aside;
 mod change;
 mod decision;
 mod deliver;
@@ -65,6 +66,7 @@ mod text;
 mod wait;
 mod whole;
 
+pub use aside::*;
 pub use change::*;
 pub use decision::*;
 pub use deliver::*;

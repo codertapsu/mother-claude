@@ -20,7 +20,9 @@ use axum::extract::State;
 use axum::Json;
 use serde::Serialize;
 
-use super::board::{GateRun, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind};
+use super::board::{
+    GateRun, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind, LATER_MAX_MS,
+};
 use super::budget::BudgetState;
 use super::capacity::span_label;
 use super::moves::Move;
@@ -70,6 +72,9 @@ pub enum NeedKind {
     /// after Mother Claude reminded it of what waits for it, or gave no sign
     /// of life in its turn for long.
     Stalled,
+    /// A task is set aside until its user has done something elsewhere, such
+    /// as a sign-off in another app: nothing to answer here.
+    Outside,
 }
 
 /// A role session that sits quiet this long with moves of its own still
@@ -369,6 +374,22 @@ pub fn of(
             n.role = t.role.clone();
             out.push(n);
         }
+        let doing =
+            |r: &RoleFacts<'_>| Some(r.id) == t.role.as_deref() && r.state == RoleState::Running;
+        if let Some((line, since)) = t.for_user(roles.iter().any(doing), now) {
+            // (Its role's words, never Mother Claude's.)
+            let who = t.role.as_deref().and_then(|r| team.role(r));
+            let who = who.map_or("Its role".to_string(), |r| format!("The {} role", r.title));
+            // (Whole, as it may end with an address, and in quotes it does
+            // not end itself.)
+            let line = line.replace(['«', '»'], "\"");
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let asks = format!("{who} asks you: «{line}»");
+            let mut n = Need::new(NeedKind::Outside, Some(since), &t.title, asks);
+            n.task = Some(t.id);
+            n.role = t.role.clone();
+            out.push(n);
+        }
         let asked = t
             .wait
             .as_ref()
@@ -594,16 +615,18 @@ pub const REMINDER_LOOK_MS: i64 = 60_000;
 /// by what it is about, not since when, which a role on another computer
 /// moves a little at each look — and never one that had waited that long
 /// before Mother Claude first looked after its start (reminders on or
-/// not), so a restart sends none again. Kept while Mother Claude runs.
+/// not), so a restart sends none again. What they do elsewhere comes and
+/// goes as its role looks how that stands: once each time it was asked.
+/// Kept while Mother Claude runs.
 #[derive(Debug, Default)]
 pub struct Reminders {
     /// The loop's first look.
     first: Option<i64>,
     /// Its last look.
     looked_at: Option<i64>,
-    /// The needs reminded of (or let go, being older than the first look),
-    /// by team.
-    done: HashMap<String, BTreeSet<String>>,
+    /// The needs reminded of (or let go, being older than the first look), by
+    /// team, and when each was last there.
+    done: HashMap<String, HashMap<String, i64>>,
 }
 
 impl Reminders {
@@ -640,7 +663,12 @@ impl Reminders {
         let first = *self.first.get_or_insert(now);
         let done = self.done.entry(team.to_string()).or_default();
         let open: BTreeSet<String> = needs.iter().map(reminder_key).collect();
-        done.retain(|k| open.contains(k));
+        done.retain(|k, seen| {
+            if open.contains(k) {
+                *seen = now;
+            }
+            open.contains(k) || k.starts_with(COMES_BACK) && now - *seen < LATER_MAX_MS
+        });
         if minutes == 0 {
             return Vec::new();
         }
@@ -650,7 +678,7 @@ impl Reminders {
             let Some(due_at) = n.since.map(|s| s.saturating_add(after)) else {
                 continue;
             };
-            if due_at > now || !done.insert(reminder_key(n)) {
+            if due_at > now || done.insert(reminder_key(n), now).is_some() {
                 continue;
             }
             if due_at >= first {
@@ -661,10 +689,14 @@ impl Reminders {
     }
 }
 
+/// How the key of a need begins that comes and goes, and stays the same one.
+const COMES_BACK: &str = "Outside|";
+
 /// What a need is about, for its one reminder.
 fn reminder_key(n: &Need) -> String {
+    let asked = n.since.filter(|_| n.kind == NeedKind::Outside);
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{asked:?}",
         n.kind, n.goal, n.task, n.role, n.request, n.machine
     )
 }
@@ -1362,6 +1394,20 @@ mod tests {
             r.due("t", std::slice::from_ref(&again), 60, 123 * MIN),
             [&again]
         );
+        // What they do elsewhere is gone while its role works on, and the
+        // same when it is back: no second reminder. Asked anew, it is one.
+        let mut elsewhere = waiting(NeedKind::Outside, None, 100 * MIN);
+        elsewhere.task = Some(5);
+        let there = std::slice::from_ref(&elsewhere);
+        assert_eq!(r.due("t", there, 60, 160 * MIN), [&elsewhere]);
+        assert!(r.due("t", &[], 60, 170 * MIN).is_empty());
+        assert!(r.due("t", there, 60, 190 * MIN).is_empty(), "the same one");
+        let anew = Need {
+            since: Some(200 * MIN),
+            ..elsewhere.clone()
+        };
+        let there = std::slice::from_ref(&anew);
+        assert_eq!(r.due("t", there, 60, 260 * MIN), [&anew]);
         // Never when the user chose never; each team on its own.
         let review = waiting(NeedKind::Review, None, 0);
         assert!(r

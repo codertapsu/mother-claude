@@ -149,7 +149,11 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Report on the task you hold: a progress note (note), status \
                 in_progress, blocked when you cannot go on (blocked: what you need; need: \
                 context, decision or access — Mother Claude tells the lead, and asks your user \
-                at once for access; an empty blocked clears it), or give it back (status todo). \
+                at once for access; an empty blocked clears it), set it aside until later when it \
+                waits for something outside that nobody here can answer for, such as a render, a \
+                deployment or a sign-off in another app (later, with a note that says what: then \
+                end your turn, and Mother Claude hands it back to you at that time), or give it \
+                back (status todo). \
                 The lead also answers what a task needs (blocked: \"\" with a note) or passes \
                 the question on to your user when only they can answer it (askUser: true), \
                 records what it decided rather than let the work stall (ruling: decided, why, \
@@ -172,6 +176,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "status": { "type": "string", "enum": ["todo", "in_progress", "done", "failed", "cancelled"] },
                     "note": { "type": "string" },
                     "blocked": { "type": "string" },
+                    "later": { "type": "string", "description": "With note: how long until it is looked at again, \"5m\" to \"7d\" (\"30m\", \"2h\", \"1h30m\"). \"now\" ends it early: your own, or as the lead a worker's." },
+                    "forUser": { "type": "string", "description": "With later, when it waits for your user to do something elsewhere: what, in one line, with the address when there is one. They read it under What needs you, are told once, and have nothing to answer. It stays there while you set the task aside again, until you send another, or \"\" once it is done." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "role": { "type": "string" },
                     "kind": { "type": "string", "description": "For any role of this kind instead of one role (nobody holds it then)." },
