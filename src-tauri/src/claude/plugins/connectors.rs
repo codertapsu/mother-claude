@@ -354,7 +354,7 @@ pub async fn list(
 }
 
 /// The names servers have already, programs' too: one name is one server.
-async fn names(
+pub(crate) async fn names(
     state: &AppState,
     account: Option<&str>,
     project: Option<&Path>,

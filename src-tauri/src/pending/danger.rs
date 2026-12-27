@@ -397,6 +397,67 @@ pub fn sensitive_path(raw: &str, env: &DangerEnv) -> Option<String> {
     sensitive_resolved(&lexical, env).or_else(|| sensitive_resolved(&resolved, env))
 }
 
+/// The place of these a call of a tool Mother Claude does not know names, or
+/// `None`: one of another app's may write a file as well as read it. Every text
+/// of its input, a field's name too, that is a path of its own is looked at,
+/// however it is written; a call with more of them than are looked at counts as
+/// one that names such a place. A worktree's own folder is none: it is its
+/// session's project.
+pub fn names_guarded(input: &Value, env: &DangerEnv) -> Option<String> {
+    fn texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            _ if out.len() > TEXTS_MAX => {}
+            Value::String(s) => out.push(s),
+            Value::Array(all) => all.iter().for_each(|v| texts(v, out)),
+            Value::Object(all) => all.iter().for_each(|(k, v)| {
+                out.push(k);
+                texts(v, out);
+            }),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    texts(input, &mut all);
+    if all.len() > TEXTS_MAX {
+        return Some("more than Mother Claude looks through".into());
+    }
+    let guarded = |path: &str| {
+        let is = |p: &str| sensitive_path(p, env).or_else(|| reads_app_data(p, env));
+        let own = is_worktree(&lexical_path(path, env)) && is(&format!("{path}/x")).is_none();
+        is(path).filter(|_| !own)
+    };
+    all.into_iter().find_map(|text| {
+        let text = text.trim();
+        if text.len() > 4096 || text.contains(['\n', '\0']) {
+            return None;
+        }
+        let address = url::Url::parse(text).ok();
+        // (`file:///Users/me/.claude/settings%2Ejson` is that file too.)
+        let file = address.as_ref().filter(|u| u.scheme() == "file");
+        if let Some(path) = file.and_then(|u| u.to_file_path().ok()) {
+            return guarded(&path.to_string_lossy());
+        }
+        // An address on the web is no path — unless it climbs: read as one, it
+        // may end anywhere.
+        let web = address.is_some_and(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"));
+        let named = text.contains(['/', '\\']) || text.starts_with(['~', '.']);
+        (named && !(web && !text.contains("..")))
+            .then(|| guarded(text))
+            .flatten()
+    })
+}
+
+/// Whether `path` is a worktree's own folder, as Claude Code's `-w` makes one
+/// (`.claude/worktrees/<name>`).
+fn is_worktree(path: &Path) -> bool {
+    let above = |n: usize| path.ancestors().nth(n).and_then(Path::file_name);
+    let is = |n: usize, name: &str| above(n).is_some_and(|a| as_read(&a.to_string_lossy()) == name);
+    is(1, "worktrees") && is(2, ".claude")
+}
+
+/// How many texts of a call [`names_guarded`] looks at.
+const TEXTS_MAX: usize = 500;
+
 /// The folder a pattern (or a plain path) is about.
 fn folder_of(raw: &str) -> &str {
     match glob_base(raw) {
@@ -826,6 +887,56 @@ mod tests {
             input: Some(input),
             ..Default::default()
         }
+    }
+
+    /// Another app's tool may do anything with a file it is told of: a call that
+    /// names a guarded place, however it is written, is one.
+    #[test]
+    fn a_call_that_names_a_guarded_place_is_told_from_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env(tmp.path());
+        let home = env.home.clone().unwrap();
+        let settings = home.join(".claude").join("settings.json");
+        let address = url::Url::from_file_path(&settings).unwrap().to_string();
+        for named in [
+            json!({ "path": "~/.claude/settings.json" }),
+            json!({ "path": settings.to_string_lossy() }),
+            json!({ "path": address }),
+            json!({ "path": address.replace("settings", "sett%69ngs") }),
+            json!({ "path": ".claude/settings.json" }),
+            json!({ "path": "src/../.git/hooks/pre-commit" }),
+            json!({ "to": [{ "files": ["notes.md", " ~/.zshrc "] }] }),
+            json!([env.app_dirs[0].join("teams.json").to_string_lossy()]),
+            json!({ "files": { "~/.claude/settings.json": "{}" } }),
+            json!({ "path": address.replace("file://", "FILE://localhost") }),
+            json!({ "path": "https://x/../../.claude/settings.json" }),
+            json!({ "path": "x://../.claude/settings.json" }),
+            json!({ "cwd": ".claude/worktrees" }),
+            json!({ "cwd": ".claude/worktrees/film-1/.claude" }),
+            json!((0..=TEXTS_MAX).map(|i| i.to_string()).collect::<Vec<_>>()),
+        ] {
+            assert!(names_guarded(&named, &env).is_some(), "{named}");
+        }
+        for other in [
+            json!({ "film": 7, "ok": true, "none": null }),
+            json!({ "path": "out/film.mp4", "title": "Before/after: 24/7 and more" }),
+            json!({ "url": "https://studio.example/.claude/settings.json" }),
+            json!({ "cwd": ".claude/worktrees/film-1" }),
+            json!({ "cwd": ".claude/worktrees/film-1/films/a" }),
+            json!({ "text": "Never touch ~/.claude/settings.json\nand say so." }),
+        ] {
+            assert_eq!(names_guarded(&other, &env), None, "{other}");
+        }
+        // In a worktree of its own, `.` is its project, and what climbs out of it
+        // is not.
+        let tree = env.cwd.clone().unwrap().join(".claude/worktrees/film-1");
+        let there = DangerEnv {
+            cwd: Some(tree),
+            ..env
+        };
+        assert_eq!(names_guarded(&json!({ "cwd": "." }), &there), None);
+        let out = json!({ "path": "../../settings.json" });
+        assert!(names_guarded(&out, &there).is_some());
     }
 
     #[test]

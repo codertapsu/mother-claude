@@ -45,6 +45,9 @@ use crate::state::AppState;
 pub const HOOK_CALLBACK_ID: &str = "mc_team_guard";
 /// The tools the callback is asked for.
 pub const GUARDED_MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell";
+/// And the tools of the user's other MCP servers, for what a team may use of
+/// them ([`super::outside`]): never Mother Claude's own.
+pub const OTHER_APPS_MATCHER: &str = "^mcp__(?!plugin_mother-claude_mc__).+";
 const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const SHELL_TOOLS: [&str; 2] = ["Bash", "PowerShell"];
 
@@ -1101,9 +1104,8 @@ pub fn message(rule: &Rule, tool: &str, d: &Denial) -> String {
 
 /// The `hooks` an owned role session registers in `initialize`.
 pub fn initialize_hooks() -> Value {
-    json!({
-        "PreToolUse": [{ "matcher": GUARDED_MATCHER, "hookCallbackIds": [HOOK_CALLBACK_ID] }]
-    })
+    let asked = |matcher| json!({ "matcher": matcher, "hookCallbackIds": [HOOK_CALLBACK_ID] });
+    json!({ "PreToolUse": [asked(GUARDED_MATCHER), asked(OTHER_APPS_MATCHER)] })
 }
 
 /// The `PreToolUse` answer that denies a call with a reason.
@@ -1123,6 +1125,19 @@ fn allow_output(reason: &str) -> Value {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
+            "permissionDecisionReason": reason,
+        }
+    })
+}
+
+/// The `PreToolUse` answer that has a person asked, in any mode: Claude Code
+/// sends its `can_use_tool` then (verified on CLI 2.1.358, also in `dontAsk`,
+/// `auto` and `bypassPermissions`).
+fn ask_output(reason: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
             "permissionDecisionReason": reason,
         }
     })
@@ -1370,6 +1385,16 @@ pub fn owned_hook_callback(state: &AppState, session: &str, req: &Value) -> Valu
         .and_then(Value::as_str)
         .unwrap_or_default();
     let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+    if tool.starts_with("mcp__") {
+        use super::outside::{says, Verdict};
+        let text = |k: &str| input.get(k).and_then(Value::as_str);
+        let mode = text("permission_mode").unwrap_or_default();
+        return match says(state, session, tool, &tool_input, text("cwd"), mode) {
+            Some(Verdict::Allowed(who)) => allow_output(&format!("One of {who} without asking.")),
+            Some(Verdict::Asks(why)) => ask_output(&why),
+            None => json!({}),
+        };
+    }
     let cwd = input
         .get("cwd")
         .and_then(Value::as_str)
@@ -1959,6 +1984,12 @@ mod tests {
         let h = initialize_hooks();
         assert_eq!(h["PreToolUse"][0]["matcher"], GUARDED_MATCHER);
         assert_eq!(h["PreToolUse"][0]["hookCallbackIds"][0], HOOK_CALLBACK_ID);
+        // The tools of other MCP servers too, and never Mother Claude's own.
+        assert_eq!(h["PreToolUse"][1]["matcher"], OTHER_APPS_MATCHER);
+        let ours = crate::mcp::plugin::TOOL_PREFIX.trim_start_matches("mcp__");
+        assert!(OTHER_APPS_MATCHER.contains(&format!("(?!{ours})")));
+        let a = ask_output("why");
+        assert_eq!(a["hookSpecificOutput"]["permissionDecision"], "ask");
         let d = deny_output("no");
         assert_eq!(d["hookSpecificOutput"]["hookEventName"], "PreToolUse");
         assert_eq!(d["hookSpecificOutput"]["permissionDecision"], "deny");

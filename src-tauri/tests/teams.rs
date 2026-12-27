@@ -18203,6 +18203,269 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
     assert!(out["task"].get("look").is_none() && out["task"].get("wait").is_none());
 }
 
+/// Tools of other apps (docs/TEAMS.md "Tools of other apps"): the template
+/// names them, whoever starts the team says which run without a card — with
+/// the dangerous right —, and any other is asked about as before. A change
+/// holds at once, and nothing runs unasked while permissions are paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_of_other_apps_run_without_a_card_as_the_start_said() {
+    use mother_claude_lib::claude::owned;
+    const STATUS: &str = "mcp__studio__film_status";
+    const CREATE: &str = "mcp__studio__film_create";
+    const DELETE: &str = "mcp__studio__film_delete";
+    let f = boot().await;
+    let (desk, phone) = (f.desktop(), f.phone());
+    let tool = |name: &str, roles: &[&str]| json!({ "tool": name, "description": "A film.", "roles": roles });
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "film-desk", "name": "Film desk",
+                "integration": { "review": false },
+                "outsideTools": [tool(STATUS, &[]), tool(CREATE, &["producer"]), tool(DELETE, &["producer"])],
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+                    {"id": "producer", "title": "Producer"},
+                    {"id": "sender", "title": "Sender", "permissionMode": "dontAsk"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+
+    // ── before the start: which servers are there ──
+    std::fs::write(
+        f.st.home.claude_json(),
+        json!({ "mcpServers": { "studio": { "type": "http", "url": "http://127.0.0.1:9/mcp" } } })
+            .to_string(),
+    )
+    .unwrap();
+    let sheet = json!({ "template": "film-desk", "project": f.project() });
+    let (s, v) = f.call("POST", "/teams/tools", &phone, Some(sheet)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let row = &v["tools"][1];
+    assert_eq!(
+        (&row["server"], &row["allowed"]),
+        (&json!("studio"), &json!(false)),
+        "{v}"
+    );
+    assert_eq!(
+        row["roles"],
+        json!([{ "role": "producer", "account": "default", "standing": "there" }])
+    );
+    assert_eq!(v["tools"][0]["roles"].as_array().unwrap().len(), 3, "{v}");
+
+    // ── the start: only what is named, and only with the right ──
+    let start = |token: String, allow: Value| {
+        let f = &f;
+        async move {
+            let body =
+                json!({ "project": f.project(), "template": "film-desk", "allowTools": allow });
+            f.call("POST", "/teams", &token, Some(body)).await
+        }
+    };
+    let (s, v) = start(desk.clone(), json!(["mcp__studio__other"])).await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("tool_not_named")),
+        "{v}"
+    );
+    let (s, v) = start(phone.clone(), json!([STATUS])).await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::FORBIDDEN, &json!("dangerous_blocked")),
+        "{v}"
+    );
+    let (s, team) = start(desk.clone(), json!([STATUS, CREATE])).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    assert_eq!(
+        team["outsideTools"],
+        json!({ "named": 3, "allowed": 2 }),
+        "{team}"
+    );
+    let id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&id, "lead").expect("the lead started");
+    let (_, producer) = task_for(&f, &id, &lead, "producer", "Make the film").await;
+    until_quiet(&f, &producer).await;
+    until_quiet(&f, &lead).await;
+
+    // What `session` got for a call of `tool`, once it said so.
+    let ran = |tool: &str| {
+        let calls = f.log().into_iter().filter(|l| l["tool"] == tool);
+        calls
+            .map(|l| l["behavior"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    let call = |session: String, tool: &'static str| {
+        let f = &f;
+        async move {
+            owned::send(&f.st, &session, &format!("call {tool}"), &[])
+                .await
+                .unwrap()
+        }
+    };
+    // Allowed for its role: no card, and the resolution says who agreed.
+    call(producer.clone(), CREATE).await;
+    wait_for("the call ran", || ran(CREATE) == ["allow"]).await;
+    assert!(f.st.pending.list(&producer).is_empty());
+    until_quiet(&f, &producer).await;
+    // Named and not allowed; allowed for another role; not named at all.
+    for (session, tool) in [
+        (&producer, DELETE),
+        (&lead, CREATE),
+        (&producer, "mcp__studio__other"),
+    ] {
+        call(session.clone(), tool).await;
+        wait_for("its card", || !f.st.pending.list(session).is_empty()).await;
+        let item = f.st.pending.list(session)[0].id.clone();
+        let answer = json!({ "requestId": item, "decision": "deny" });
+        let path = format!("/sessions/{session}/respond");
+        let (s, v) = f.call("POST", &path, &desk, Some(answer)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        until_quiet(&f, session).await;
+    }
+
+    // A call that names a place Mother Claude guards is one a person sees.
+    let deny = |session: String| {
+        let (f, desk) = (&f, desk.clone());
+        async move {
+            wait_for("its card", || !f.st.pending.list(&session).is_empty()).await;
+            let item = f.st.pending.list(&session)[0].id.clone();
+            let answer = json!({ "requestId": item, "decision": "deny" });
+            let path = format!("/sessions/{session}/respond");
+            let (s, v) = f.call("POST", &path, &desk, Some(answer)).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            until_quiet(f, &session).await;
+        }
+    };
+    let call_with = |session: String, tool: &'static str, input: Value| {
+        let f = &f;
+        async move {
+            owned::send(&f.st, &session, &format!("call {tool} {input}"), &[])
+                .await
+                .unwrap()
+        }
+    };
+    let settings = json!({ "to": { "files": ["~/.claude/settings.json"] } });
+    call_with(producer.clone(), CREATE, settings.clone()).await;
+    deny(producer.clone()).await;
+
+    // ── in a mode that asks nobody, each call is decided as it is made ──
+    let (_, sender) = task_for(&f, &id, &lead, "sender", "Send the film").await;
+    until_quiet(&f, &sender).await;
+    let argv = f.argv_of(&sender);
+    let named = &argv[argv.iter().position(|a| a == "--allowedTools").unwrap() + 1];
+    assert!(!named.contains("studio"), "nothing is handed over: {named}");
+    call(sender.clone(), STATUS).await;
+    let unasked = "allow, by the callback";
+    wait_for("it ran", || ran(STATUS) == [unasked]).await;
+    until_quiet(&f, &sender).await;
+    call_with(sender.clone(), STATUS, settings).await;
+    deny(sender.clone()).await;
+    // One its template does not name is Claude Code's to refuse, as ever.
+    call(sender.clone(), "mcp__studio__other").await;
+    let refused = |l: &String| l.starts_with("refused");
+    wait_for("no", || ran("mcp__studio__other").iter().any(refused)).await;
+    until_quiet(&f, &sender).await;
+
+    // ── paused, everything asks ──
+    let pause = |on: bool| json!({ "paused": on });
+    let (s, v) = f
+        .call("PATCH", "/permissions", &desk, Some(pause(true)))
+        .await;
+    if s.is_success() {
+        call(producer.clone(), STATUS).await;
+        wait_for("its card while paused", || {
+            !f.st.pending.list(&producer).is_empty()
+        })
+        .await;
+        let item = f.st.pending.list(&producer)[0].id.clone();
+        let answer = json!({ "requestId": item, "decision": "deny" });
+        f.call(
+            "POST",
+            &format!("/sessions/{producer}/respond"),
+            &desk,
+            Some(answer),
+        )
+        .await;
+        call(sender.clone(), STATUS).await;
+        deny(sender.clone()).await;
+        f.call("PATCH", "/permissions", &desk, Some(pause(false)))
+            .await;
+        until_quiet(&f, &producer).await;
+    } else {
+        panic!("{s} {v}");
+    }
+
+    // ── changed while it runs ──
+    let put = |token: String, allow: Value| {
+        let (f, path) = (&f, format!("/teams/{id}/tools"));
+        async move {
+            f.call("PUT", &path, &token, Some(json!({ "allow": allow })))
+                .await
+        }
+    };
+    // A device without the right takes one back, and lets none in.
+    let (s, v) = put(phone.clone(), json!([STATUS, CREATE, DELETE])).await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::FORBIDDEN, &json!("dangerous_blocked")),
+        "{v}"
+    );
+    let (s, v) = put(phone.clone(), json!([STATUS])).await;
+    assert_eq!(
+        (s, &v["outsideTools"]["allowed"]),
+        (StatusCode::OK, &json!(1)),
+        "{v}"
+    );
+    call(producer.clone(), CREATE).await;
+    wait_for("its card again", || {
+        !f.st.pending.list(&producer).is_empty()
+    })
+    .await;
+    let item = f.st.pending.list(&producer)[0].id.clone();
+    let answer = json!({ "requestId": item, "decision": "deny" });
+    f.call(
+        "POST",
+        &format!("/sessions/{producer}/respond"),
+        &desk,
+        Some(answer),
+    )
+    .await;
+    // Nor does it name one that runs unasked for more roles.
+    let wider = json!({ "outsideTools": [tool(STATUS, &[]), tool(CREATE, &[])] });
+    let (s, v) = put(desk.clone(), json!([STATUS, CREATE])).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let path = format!("/teams/{id}/settings");
+    let (s, v) = f.call("PATCH", &path, &phone, Some(wider)).await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::FORBIDDEN, &json!("dangerous_blocked")),
+        "{v}"
+    );
+    // Taken back, it is asked about at the next call, also where the mode
+    // asks nobody.
+    let (s, v) = put(phone.clone(), json!([CREATE])).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    call(sender.clone(), STATUS).await;
+    deny(sender.clone()).await;
+    // Taken out of the template and named again, one is new: nobody has let
+    // it run, and naming it takes no right.
+    for tools in [vec![STATUS], vec![STATUS, CREATE]] {
+        let tools: Vec<Value> = tools.iter().map(|t| tool(t, &[])).collect();
+        let body = json!({ "outsideTools": tools });
+        let (s, v) = f.call("PATCH", &path, &phone, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let (_, v) = f.call("GET", &format!("/teams/{id}"), &desk, None).await;
+    assert_eq!(v["outsideTools"], json!({ "named": 2, "allowed": 0 }));
+    call(producer.clone(), CREATE).await;
+    deny(producer.clone()).await;
+}
+
 fn sha256_of(path: &Path) -> String {
     use mother_claude_lib::machines::code::hash_within;
     let hash = hash_within(path, Duration::from_secs(60));

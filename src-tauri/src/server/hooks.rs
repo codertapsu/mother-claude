@@ -902,6 +902,7 @@ fn build_item(
     }
     if !keep_input {
         item.input = item.input.as_ref().map(slim_input);
+        item.input_cut = true;
     }
     item
 }

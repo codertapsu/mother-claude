@@ -63,6 +63,12 @@ pub const MAX_TEAMS: usize = super::links::MAX_LED;
 pub const MAX_SHARED: usize = 20;
 /// The longest id of one, which may become its label.
 pub const TEAM_SLOT_ID_MAX: usize = 32;
+/// The tools of other apps a template names at most.
+pub const MAX_OUTSIDE_TOOLS: usize = 40;
+/// The longest line on what such a tool is for.
+pub const OUTSIDE_TOOL_FOR_MAX: usize = 200;
+/// The longest name of one, as Claude Code has it.
+pub const TOOL_NAME_MAX: usize = 128;
 /// The home folder's name wherever a folder is named (`addFolders`): the
 /// project the team is started on. Never a slot's id.
 pub const HOME_FOLDER: &str = "home";
@@ -741,6 +747,38 @@ pub struct Review {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// A tool of another app some roles of a team use (docs/TEAMS.md "Tools of
+/// other apps"): one an MCP server of the account they run under gives.
+/// Naming it lets nobody use it: whoever starts the team says which of them
+/// run without a card (`Team::allowed_tools`), and the others go on asking.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OutsideTool {
+    /// Its exact name, as Claude Code has it: `mcp__<server>__<tool>`.
+    pub tool: String,
+    /// What the team uses it for, in a line.
+    pub description: String,
+    /// The roles that use it, by id; empty: every role of the team.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl OutsideTool {
+    /// The server it comes from and its name there (`studio`,
+    /// `film_status`); `None`: that is no MCP tool's name.
+    pub fn parts(&self) -> Option<(&str, &str)> {
+        let (server, tool) = self.tool.strip_prefix("mcp__")?.split_once("__")?;
+        (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+    }
+
+    /// Whether `role` uses it.
+    pub fn is_for(&self, role: &str) -> bool {
+        self.roles.is_empty() || self.roles.iter().any(|r| r == role)
+    }
+}
+
 /// What to ask a team made from a template (docs/TEAMS.md "Examples"): a
 /// brief to start it with, what to have ready first, and what comes out.
 /// Shown on the template and the start sheet; a team never reads it.
@@ -791,6 +829,10 @@ pub struct Template {
     /// when one changes (docs/TEAMS.md "Shared files").
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
+    /// The tools of other apps its roles use, [`MAX_OUTSIDE_TOOLS`] at
+    /// most: whoever starts its team says which run without a card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_tools: Vec<OutsideTool>,
     pub integration: Integration,
     /// How work usually moves on between the roles (docs/TEAMS.md
     /// "Templates"). The editor's node positions are `layout`, kept in

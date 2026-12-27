@@ -32,6 +32,10 @@ pub struct StartBody {
     /// The sessions its roles may ask without a card (docs/TEAMS.md
     /// "Sessions a team may ask").
     pub sources: Vec<super::super::sources::SourceAsk>,
+    /// The tools of other apps its template names that run without a card in
+    /// its roles, by name (docs/TEAMS.md "Tools of other apps"): none unless
+    /// said.
+    pub allow_tools: Vec<String>,
     /// Its workers spread over the user's computers; absent: as the user
     /// set for new teams (`limits::Limits::spread_teams`).
     pub spread: Option<bool>,
@@ -800,6 +804,7 @@ pub async fn start_team(
         .map(|b| super::super::board::clean(b, super::super::board::BRIEF_MAX))
         .filter(|b| !b.is_empty());
     let starter = who(&state, &ctx);
+    let allowed_tools = super::super::outside::settle(&ctx, &template, &body.allow_tools)?;
     let sources = super::super::sources::settle(&state, &ctx, &body.sources).await?;
     // The template's routines its starter chose, for the roles the team
     // has (a role whose optional folder was left out has none).
@@ -869,6 +874,7 @@ pub async fn start_team(
         routines,
         led_by,
         sources,
+        allowed_tools,
         spread: body.spread.unwrap_or(state.scheduler.limits().spread_teams),
         quick: body.quick,
         extra: BTreeMap::new(),
@@ -889,6 +895,7 @@ pub async fn start_team(
             "gateCommandSha256": team.gate_sha256,
             "routines": team.routines.len(),
             "sources": team.sources.iter().map(|s| &s.session).collect::<Vec<_>>(),
+            "allowedTools": team.allowed_tools,
             "spread": team.spread,
             "quick": team.quick,
             "ledBy": super::super::links::audited(team.led_by.as_ref()),

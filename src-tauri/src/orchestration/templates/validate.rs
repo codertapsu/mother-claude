@@ -185,6 +185,62 @@ fn validate_teams(t: &Template, r: &mut Report) {
     }
 }
 
+/// The tools of other apps its roles use: each by its exact name, once, with
+/// what it is for, and for roles there are.
+fn validate_outside_tools(t: &Template, r: &mut Report) {
+    if t.outside_tools.len() > MAX_OUTSIDE_TOOLS {
+        r.error(
+            "outsideTools",
+            format!("At most {MAX_OUTSIDE_TOOLS} tools."),
+        );
+    }
+    for (i, o) in t.outside_tools.iter().enumerate() {
+        let at = |x: &str| format!("outsideTools[{i}].{x}");
+        let ours = o.tool.starts_with(crate::mcp::plugin::TOOL_PREFIX);
+        if !ours && !crate::orchestration::outside::is_name(&o.tool) {
+            r.error(
+                at("tool"),
+                "Give the tool's exact name, as Claude Code has it: mcp__<server>__<tool>. No \
+                 pattern, and no whole server.",
+            );
+        } else if ours {
+            r.error(
+                at("tool"),
+                "That is one of Mother Claude's own tools: what a team may do with them is \
+                 settled elsewhere.",
+            );
+        } else if t.outside_tools[..i].iter().any(|b| b.tool == o.tool) {
+            r.error(at("tool"), format!("{} is named twice.", o.tool));
+        }
+        if o.description.trim().is_empty() {
+            r.error(
+                at("description"),
+                "Say in a line what the team uses it for: whoever starts the team reads it.",
+            );
+        } else if o.description.chars().count() > OUTSIDE_TOOL_FOR_MAX {
+            r.error(
+                at("description"),
+                format!("At most {OUTSIDE_TOOL_FOR_MAX} characters."),
+            );
+        }
+        for (j, id) in o.roles.iter().enumerate() {
+            let at = format!("outsideTools[{i}].roles[{j}]");
+            match t.role(id) {
+                None => r.error(at, format!("No role is called {id:?}.")),
+                Some(role) if role.is_chatgpt() => r.warn(
+                    at,
+                    format!(
+                        "ChatGPT runs the {} role: it does not get the tools of Claude Code's \
+                         MCP servers.",
+                        role.title
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+}
+
 const LEAD_IS_CLAUDES: &str = "The lead is Claude's: ChatGPT can run any other role.";
 
 /// What a role ChatGPT runs cannot have (docs/TEAMS.md "Who runs a role"):
@@ -285,6 +341,7 @@ pub fn validate(t: &Template) -> Report {
     }
     validate_teams(t, &mut r);
     validate_shared(t, &mut r);
+    validate_outside_tools(t, &mut r);
     let mut seen: Vec<&str> = Vec::new();
     for (i, role) in t.roles.iter().enumerate() {
         let at = |f: &str| format!("roles[{i}].{f}");

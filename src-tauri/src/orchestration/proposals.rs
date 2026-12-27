@@ -369,6 +369,10 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
         r.description = unmarked(&r.description);
         r.charter = unmarked(&r.charter);
     }
+    // Each role reads what the tools it uses are for.
+    for o in &mut t.outside_tools {
+        o.description = unmarked(&o.description);
+    }
     // The lead reads what each team it names is called.
     for s in &mut t.teams {
         s.title = unmarked(&s.title);
@@ -392,6 +396,14 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
                 .keys()
                 .map(|k| issue(format!("teams[{i}].{k}"), "A team has no such field.")),
         );
+    }
+    for (i, o) in t.outside_tools.iter().enumerate() {
+        problems.extend(o.extra.keys().map(|k| {
+            issue(
+                format!("outsideTools[{i}].{k}"),
+                "A tool has no such field.",
+            )
+        }));
     }
     let report = templates::validate(&t);
     problems.extend(report.errors);

@@ -31,6 +31,8 @@ use super::routes::{audit, team_of};
 use super::teams::{self, Team};
 use crate::claude::ids;
 use crate::claude::model::Assistant;
+use crate::machines::grants::Grant;
+use crate::machines::work::roles;
 use crate::mcp::sessions::target::{self, Me, Reach};
 use crate::server::auth::{note_device_action, ManageData};
 use crate::server::context::ClientContext;
@@ -155,9 +157,14 @@ pub(crate) fn of_role(state: &AppState, session: &str) -> Option<(String, Vec<So
         return Some((team.label, team.sources));
     }
     let r = state.machines.work.roles.of_session(session)?.record();
-    let mut sources = r.spec.map(|s| s.sources).unwrap_or_default();
-    // As far as this computer lets the lead's go.
-    sources.iter_mut().for_each(|s| s.ungated &= r.asks_ungated);
+    let mut sources = r
+        .spec
+        .as_ref()
+        .map(|s| s.sources.clone())
+        .unwrap_or_default();
+    // As far as this computer lets the lead's go, now too.
+    let may = r.asks_ungated && roles::grants_now(state, &r, Grant::Dangerous);
+    sources.iter_mut().for_each(|s| s.ungated &= may);
     Some((r.team_label, sources))
 }
 

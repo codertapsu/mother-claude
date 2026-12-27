@@ -710,6 +710,7 @@ mod tests {
             routines: Vec::new(),
             led_by: None,
             sources: Vec::new(),
+            allowed_tools: Vec::new(),
             spread: false,
             quick: false,
             extra: Default::default(),

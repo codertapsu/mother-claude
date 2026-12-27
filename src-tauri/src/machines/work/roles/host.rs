@@ -50,6 +50,7 @@ use crate::claude::model::Assistant;
 use crate::claude::owned::{self, Caller};
 use crate::machines::chunks::{self, AppendError, Refusal};
 use crate::machines::code::{self, TaskResult, TaskResultRequest, TaskTip};
+use crate::machines::grants::Grant;
 use crate::machines::work::target::{check_control, check_dangerous, locate, FileSpec};
 use crate::machines::work::tasks::target::{task_account, AccountAsk};
 use crate::machines::{self as m, moves};
@@ -422,6 +423,14 @@ fn check_relative(list: &[String], globs: bool) -> bool {
             .all(|p| templates::is_inside_relative(p) && (globs || !p.contains(['*', '?', '['])))
 }
 
+/// The tools of other apps another computer names for a role: exact names of
+/// other servers' tools alone, as many as a template names.
+fn tool_names(asked: Vec<String>) -> Vec<String> {
+    let exact = |t: &String| crate::orchestration::outside::is_name(t);
+    let named = asked.into_iter().filter(exact);
+    named.take(templates::MAX_OUTSIDE_TOOLS).collect()
+}
+
 /// A role spec from another computer: every field checked before a session
 /// sees it.
 fn check_spec(s: &RoleSpec) -> ApiResult<()> {
@@ -450,6 +459,11 @@ fn check_spec(s: &RoleSpec) -> ApiResult<()> {
     let globs = check_relative(&s.paths, true) && check_relative(&s.owns, true);
     if !globs || !check_relative(&s.add_dirs, false) {
         return Err(bad("The role's paths."));
+    }
+    for tools in [&s.uses, &s.tools] {
+        if tool_names(tools.clone()).len() != tools.len() {
+            return Err(bad("The tools of other apps."));
+        }
     }
     if !owned::PERMISSION_MODES.contains(&s.permission_mode.as_str()) {
         return Err(bad("The permission mode."));
@@ -977,6 +991,12 @@ pub struct MessageBody {
     /// them (an older lead says them only as the role starts).
     #[serde(default)]
     pub sources: Option<Vec<crate::orchestration::sources::Source>>,
+    /// With them, the tools of other apps its role uses from now on, and those
+    /// that run without a card (an older lead says none).
+    #[serde(default)]
+    pub uses: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
     /// The model and effort its session takes its next task with
     /// (`launcher::tune`).
     #[serde(default)]
@@ -1007,6 +1027,8 @@ pub async fn message(
         h.update(|r| {
             r.asks_ungated = may;
             if let Some(spec) = r.spec.as_mut() {
+                spec.uses = tool_names(b.uses);
+                spec.tools = tool_names(b.tools);
                 spec.sources = sources;
                 spec.sources
                     .truncate(crate::orchestration::sources::SOURCES_MAX);
@@ -1263,22 +1285,15 @@ pub fn stop_from(state: &AppState, machine: Option<&str>, why: &str) {
 /// the `run` grant's column that let it in is gone — and one that works in
 /// place when the `control` grant's is.
 pub fn grants_changed(state: &AppState, machine: &str) {
-    use crate::machines::grants::Grant;
     for h in state.machines.work.roles.all() {
-        let (hit, lan, in_place) = h.peek(|r| (r.lead == machine, r.via_lan, r.in_place.is_some()));
-        if !hit || !liveness(state, &h.record()).0 {
+        let r = h.record();
+        if r.lead != machine || !liveness(state, &r).0 {
             continue;
         }
-        let may = |grant: Grant| match lan {
-            Some(lan) => state.machines.allows(machine, grant, lan),
-            None => {
-                state.machines.allows(machine, grant, true)
-                    || state.machines.allows(machine, grant, false)
-            }
-        };
+        let may = |grant: Grant| super::grants_now(state, &r, grant);
         let why = if !may(Grant::Run) {
             "This computer took back the Run permission."
-        } else if in_place && !may(Grant::Control) {
+        } else if r.in_place.is_some() && !may(Grant::Control) {
             "This computer took back the Drive permission."
         } else {
             continue;
@@ -1512,6 +1527,8 @@ mod tests {
             priority: 2,
             assistant: None,
             sources: Vec::new(),
+            uses: vec!["mcp__studio__film_status".into()],
+            tools: Vec::new(),
         }
     }
 
@@ -1519,6 +1536,14 @@ mod tests {
     fn a_spec_from_another_computer_is_checked_field_by_field() {
         assert!(check_spec(&spec()).is_ok());
         let cases: Vec<RoleSpec> = vec![
+            RoleSpec {
+                tools: vec!["mcp__studio__film_status,Bash".into()],
+                ..spec()
+            },
+            RoleSpec {
+                uses: vec!["mcp__plugin_mother-claude_mc__machine_run".into()],
+                ..spec()
+            },
             RoleSpec {
                 session_name: "--danger".into(),
                 ..spec()

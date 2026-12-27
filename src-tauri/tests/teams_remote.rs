@@ -3781,6 +3781,24 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     let (_, d) = w.a.call("GET", &deliverable, None).await;
     assert!(d.get("elsewhere").is_none(), "it is here now: {d}");
     put(&tree, "build.ps1", "cargo build --release\n");
+    // What its check found, once it came, is here while B cannot be asked.
+    let came = brought(22).await;
+    let now = std::fs::read_to_string(&came.path).unwrap();
+    assert_eq!(now, "cargo build --release\n", "never the film before it");
+    machines::set_enabled(&w.a.st, false);
+    let (st, d) = w.a.call("GET", &deliverable, None).await;
+    assert_eq!(
+        (st, &d["text"], &d["changedSince"]),
+        (
+            StatusCode::OK,
+            &json!("cargo build --release\n"),
+            &json!(false)
+        ),
+        "{d}"
+    );
+    assert_eq!(brought(22).await.name, "build.ps1");
+    machines::set_enabled(&w.a.st, true);
+    greet(&w.a, &w.b).await;
     // ── its diff: from where it started to where it ended, both read on B,
     // and read there ──
     assert_eq!(t["work"], json!({ "base": api_head, "head": head }));
@@ -4682,6 +4700,85 @@ async fn a_start_refused_there_goes_on_with_the_binding_it_made_known() {
         "B's folder is in no team"
     );
     assert!(there.api.join("README.md").is_file());
+}
+
+/// Tools of other apps (docs/TEAMS.md "Tools of other apps") in a role on
+/// another computer: they run without a card there only while that computer lets
+/// this one's sessions run things nobody approves, as it is at each call, and
+/// while the role's session runs; a change of the team's reaches it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_of_other_apps_go_as_far_as_the_computer_a_role_runs_on_lets_them() {
+    use mother_claude_lib::pending::{self, PendingItem};
+    const STATUS: &str = "mcp__studio__film_status";
+    const CREATE: &str = "mcp__studio__film_create";
+    let w = world_with_grants(grants(false), grants_with(true, true)).await;
+    let mut t = template("WIN-BOX");
+    let tool = |name: &str| json!({ "tool": name, "description": "A film." });
+    t["outsideTools"] = json!([tool(STATUS), tool(CREATE)]);
+    w.save_template(t).await;
+    let body = json!({ "project": w.r.a.to_string_lossy(), "template": "cross-platform",
+                       "allowTools": [STATUS] });
+    let (s, v) = w.a.call("POST", "/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    w.task_for_windows(&team, "Make the film").await;
+    launcher::tick(&w.a.st).await;
+    let session = spawned(&w.b, 1).await["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let free = |tool: &str, input: Value| {
+        let item = PendingItem {
+            session_id: session.clone(),
+            tool_name: Some(tool.into()),
+            input: Some(input),
+            ..Default::default()
+        };
+        pending::would_be_allowed(&w.b.st, &item, None)
+    };
+    let until = |what: &'static str, is: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + patience(20);
+        while !is() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until("what runs without a card came with the start", &|| {
+        free(STATUS, json!({}))
+    });
+    assert!(!free(CREATE, json!({})), "nobody let it");
+    assert!(!free(STATUS, json!({ "file": "~/.claude/settings.json" })));
+
+    // ── taken back there, and given again ──
+    let path = format!("/machines/{}", w.a.id());
+    for (dangerous, runs) in [(false, false), (true, true)] {
+        let grants = json!({ "grants": grants_with(true, dangerous) });
+        let (s, v) = w.b.call("PATCH", &path, Some(grants)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(free(STATUS, json!({})), runs, "at the next call");
+    }
+
+    // ── changed on the team's page, or by taking one out of its list ──
+    let allow = |tools: Value| {
+        let (a, path) = (&w.a, format!("/teams/{team}/tools"));
+        async move { a.call("PUT", &path, Some(json!({ "allow": tools }))).await }
+    };
+    let (s, v) = allow(json!([STATUS, CREATE])).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(free(CREATE, json!({})), "the next call there");
+    let settings = json!({ "outsideTools": [tool(CREATE)] });
+    let (s, v) =
+        w.a.call("PATCH", &format!("/teams/{team}/settings"), Some(settings))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    until("the other computer hears of it", &|| {
+        !free(STATUS, json!({}))
+    });
+    assert!(free(CREATE, json!({})));
+
+    // ── its session ended: somebody who goes on with it has it to themselves ──
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+    until("it stopped there", &|| !free(CREATE, json!({})));
 }
 
 /// A team removed while the computer that runs one of its roles cannot be

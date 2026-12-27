@@ -44,7 +44,14 @@ pub use history::{accounts_of, get_revision, list_revisions, TeamRevision};
 
 /// What `PATCH /api/teams/{id}/settings` changes at the top of a team's
 /// template (`integration` besides, as [`INTEGRATION`] says).
-const SETTINGS: [&str; 5] = ["approvals", "review", "flow", "idleStopMinutes", "shared"];
+const SETTINGS: [&str; 6] = [
+    "approvals",
+    "review",
+    "flow",
+    "idleStopMinutes",
+    "shared",
+    "outsideTools",
+];
 
 /// What it changes of `integration`: not the team's branch, which a goal's
 /// base and its final review are read on.
@@ -257,6 +264,7 @@ fn field_words(key: &str) -> &str {
         "flow" => "how work moves on between the roles",
         "idleStopMinutes" => "when an idle role stops",
         "shared" => "the files the teams that work for it share",
+        "outsideTools" => "the tools of other apps the roles use",
         "integration.review" => "whether the lead reviews finished work",
         "integration.gate" => "the gate",
         "integration.gateRunner" => "who runs the gate",
@@ -707,7 +715,9 @@ async fn apply(
             let same = t.template == before.template
                 && t.overrides == before.overrides
                 && t.starter == before.starter
-                && t.gate_sha256 == before.gate_sha256;
+                && t.gate_sha256 == before.gate_sha256
+                // (What it is judged by: a tool more may be used by more.)
+                && t.allowed_tools == before.allowed_tools;
             if !same {
                 return Err(team_changed());
             }
@@ -752,6 +762,7 @@ async fn apply(
             t.starter = after.starter.clone();
             t.gate_sha256 = after.gate_sha256.clone();
             t.check_machines = after.check_machines.clone();
+            super::outside::prune(&after.template, &mut t.allowed_tools);
             for r in &changed {
                 if let Some(s) = t.roles.get_mut(r).filter(|s| s.session_id.is_some()) {
                     s.charter_changed = true;
@@ -782,6 +793,9 @@ async fn apply(
             });
         }
     }
+    // The computers its other roles run on hold them to it from now on.
+    let (st, was, now_so) = (state.clone(), before.clone(), made.clone());
+    tokio::spawn(async move { super::outside::tell(&st, &was, &now_so).await });
     let detail = json!({
         "team": made.id,
         "role": id,
@@ -1034,6 +1048,7 @@ pub async fn remove_role(
     }
     let mut template = before.template.clone();
     template.roles.retain(|r| r.id != role_id);
+    super::outside::without_role(&mut template, &role_id);
     let what = vec!["role".to_string()];
     let team = apply(
         &state,
@@ -1113,6 +1128,11 @@ pub async fn change_settings(
             format!("Not settings a team takes: {e}"),
         )
     })?;
+    // A tool that runs without a card for more roles is one more that
+    // nobody is asked about.
+    if !super::outside::no_wider(&before.template, &template, &before.allowed_tools) {
+        require_dangerous(&ctx, super::outside::LETS)?;
+    }
     let mut what = settings_changed(&before.template, &template);
     // Nothing else changes while the gate Mother Claude runs is not the
     // command confirmed for the team (docs/TEAMS.md "What needs you"): its
@@ -1320,6 +1340,7 @@ mod tests {
             routines: Vec::new(),
             led_by: None,
             sources: Vec::new(),
+            allowed_tools: Vec::new(),
             spread: false,
             quick: false,
             extra: Default::default(),

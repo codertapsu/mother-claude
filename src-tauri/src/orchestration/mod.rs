@@ -69,6 +69,7 @@ pub mod host;
 pub mod limits;
 pub mod links;
 pub mod outcomes;
+pub mod outside;
 pub mod policy;
 pub mod reports;
 pub mod scheduler;

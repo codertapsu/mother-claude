@@ -94,6 +94,7 @@ use super::target::FileSpec;
 use crate::claude::model::Assistant;
 use crate::machines::choice::{self, Needs};
 use crate::machines::code::TaskTip;
+use crate::machines::grants::Grant;
 use crate::orchestration::capacity::RunningWorker;
 use crate::orchestration::guard::Rule;
 use crate::orchestration::runner;
@@ -673,6 +674,13 @@ pub struct RoleSpec {
     /// (`orchestration::sources`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
+    /// The tools of other apps it uses (`orchestration::outside`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    /// Those of them that run without a card, as far as this computer lets the
+    /// lead's go at each call ([`tools_now`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 /// A role this computer runs for another one, as it keeps it (`role.json`;
@@ -1164,6 +1172,35 @@ pub fn liveness(state: &AppState, r: &HostedRecord) -> (bool, bool) {
         Some(busy) => (true, busy),
         None => (false, false),
     }
+}
+
+/// Whether this computer gives the one that leads `r` the grant `what` now,
+/// over the way it came for the role (either way while that is not known).
+pub fn grants_now(state: &AppState, r: &HostedRecord, what: Grant) -> bool {
+    match r.via_lan {
+        Some(lan) => state.machines.allows(&r.lead, what, lan),
+        None => [true, false]
+            .iter()
+            .any(|lan| state.machines.allows(&r.lead, what, *lan)),
+    }
+}
+
+/// The tools of other apps the role's session here uses, and those of them that
+/// run without a card now (`orchestration::outside`): whoever let its team use
+/// them had the right to on the lead's computer, and this one lets that
+/// computer's sessions run things nobody approves. `None` once its team, or
+/// somebody here through it, stopped it: who goes on with that conversation by
+/// hand has it for themselves.
+pub fn tools_now(state: &AppState, r: &HostedRecord) -> Option<(Vec<String>, Vec<String>)> {
+    if !matches!(r.state, HostState::Starting | HostState::Running) {
+        return None;
+    }
+    let spec = r.spec.as_ref()?;
+    let tools = match grants_now(state, r, Grant::Dangerous) {
+        true => spec.tools.clone(),
+        false => Vec::new(),
+    };
+    Some((spec.uses.clone(), tools))
 }
 
 /// The guard's rule for a role session this computer runs for another one:

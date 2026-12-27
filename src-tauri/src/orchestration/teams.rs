@@ -503,6 +503,10 @@ pub struct Team {
     /// "Sessions a team may ask").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<super::sources::Source>,
+    /// The tools of other apps its template names that run without a card
+    /// in its roles, as whoever started it said ([`super::outside`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
     /// It spreads its workers over the user's computers (docs/TEAMS.md
     /// "Where a role runs"): each that names none runs, from its first
     /// start, on the one with the most room then.
@@ -1424,6 +1428,18 @@ impl Teams {
         Some((team.clone(), team.role_of(session)?.to_string()))
     }
 
+    /// The running team and the role of a session here, whoever started it:
+    /// never one of a role that runs on another computer.
+    pub fn role_here(&self, session: &str) -> Option<(Team, String)> {
+        let inner = self.lock();
+        let here = |t: &&Team| {
+            let slot = t.role_of(session).map(|r| t.slot(r));
+            inner.holds(t) && slot.is_some_and(|s| s.remote.is_none())
+        };
+        let team = inner.teams.values().find(here)?;
+        Some((team.clone(), team.role_of(session)?.to_string()))
+    }
+
     /// The sessions the roles of running teams have here.
     pub fn running_sessions(&self) -> std::collections::HashSet<String> {
         let inner = self.lock();
@@ -1764,6 +1780,10 @@ pub struct TeamView {
     /// The sessions its roles may ask ([`super::sources`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<super::sources::Source>,
+    /// How many tools of other apps its template names, and how many of
+    /// them run without a card ([`super::outside`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside_tools: Option<super::outside::Count>,
     /// Its user wants a first version soon ([`Team::quick`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
@@ -2130,6 +2150,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         led_by,
         leads,
         sources: team.sources.clone(),
+        outside_tools: super::outside::count(team),
         spread: team.spread,
         quick: team.quick,
         label: team.label.clone(),
@@ -2190,6 +2211,7 @@ mod tests {
             routines: Vec::new(),
             led_by: None,
             sources: Vec::new(),
+            allowed_tools: Vec::new(),
             spread: false,
             quick: false,
             extra: BTreeMap::new(),

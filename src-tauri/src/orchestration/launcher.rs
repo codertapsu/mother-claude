@@ -363,7 +363,9 @@ pub fn launch_options(
             Vec::new()
         },
         // The board without a permission card per call: Mother Claude
-        // decides who may do what on each one.
+        // decides who may do what on each one. (Tools of other apps are
+        // never handed over so: each call is decided as it is made,
+        // `super::outside`.)
         allowed_tools: super::mcp::allowed_tools(l.asks),
         guard_hooks: true,
         // Those tools come with Mother Claude's plugin: a session that
@@ -1514,6 +1516,7 @@ mod tests {
             routines: Vec::new(),
             led_by: None,
             sources: Vec::new(),
+            allowed_tools: Vec::new(),
             spread: false,
             quick: false,
             extra: BTreeMap::new(),

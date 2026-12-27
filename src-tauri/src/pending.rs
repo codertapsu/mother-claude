@@ -33,7 +33,9 @@ mod danger;
 pub mod rules;
 
 pub(crate) use danger::as_read;
-pub use danger::{sensitive_command, sensitive_folder, sensitive_path, sensitive_reads, DangerEnv};
+pub use danger::{
+    names_guarded, sensitive_command, sensitive_folder, sensitive_path, sensitive_reads, DangerEnv,
+};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1192,7 +1194,7 @@ pub async fn raise(
     // A permission the user gave covers it, or what they named for its
     // team: allowed at once, no card.
     let rule = covering(state, &item, cwd.as_deref()).map(|r| rules::describe(&r));
-    let covered = rule.or_else(|| team_asks(state, &item));
+    let covered = rule.or_else(|| team_allows(state, &item));
     let (id, rx) = state.pending.register(item);
     // The guard exists before the first await: if the raiser's future is
     // dropped while publishing (client gone), the item is withdrawn instead
@@ -1331,11 +1333,36 @@ fn team_asks(state: &AppState, item: &PendingItem) -> Option<String> {
     (!may.is_empty()).then(|| format!("the sessions the team on {team} may ask"))
 }
 
+/// A role's call of a tool of another app that whoever started its team let
+/// its roles use (`orchestration::outside`). In words, who agreed.
+fn team_tools(state: &AppState, item: &PendingItem) -> Option<String> {
+    let tool = item.tool_name.as_deref()?;
+    // (ChatGPT's conversations have none of Claude Code's servers.)
+    let asks = item.kind == PendingKind::Permission
+        && rules::tool_source(item.source)
+        && item.source != PendingSource::ChatGpt;
+    // (Of what was cut nobody can say what it names.)
+    if !asks || item.dangerous || item.input_cut || !tool.starts_with("mcp__") {
+        return None;
+    }
+    use crate::orchestration::outside::{verdict, Verdict};
+    match verdict(state, &item.session_id, tool, item.input.as_ref(), None)? {
+        Verdict::Allowed(who) => Some(who),
+        Verdict::Asks(_) => None,
+    }
+}
+
+/// What the user agreed to for a team, as `item` is a call of one of its
+/// roles: in words, what covers it.
+fn team_allows(state: &AppState, item: &PendingItem) -> Option<String> {
+    team_asks(state, item).or_else(|| team_tools(state, item))
+}
+
 /// Whether a permission would allow `item` at once (nothing counted): a
 /// channel that would not hold a request nobody can see asks this first.
 pub fn would_be_allowed(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> bool {
     let covers = |a: rules::Ask| state.rules.would_cover(&a).then_some(());
-    read_as(state, item, cwd, covers).is_some() || team_asks(state, item).is_some()
+    read_as(state, item, cwd, covers).is_some() || team_allows(state, item).is_some()
 }
 
 /// How waiting for a decision ended.

@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -1128,6 +1129,37 @@ def run_turn(msg):
             result("denied: " + decision, answered)
         else:
             result("wrote " + path, answered)
+    elif text.startswith("call mcp__"):
+        # A call of a tool of another app's MCP server: `call <its name>
+        # [<its input as JSON>]`. As CLI 2.1.358 does: the host's PreToolUse
+        # callback first, in every permission mode — its "ask" has a person
+        # asked in each of them —, then its launch's own list, and else as the
+        # mode has it.
+        tool, _, given = text[len("call "):].strip().partition(" ")
+        tool_input = json.loads(given) if given else {"film": 7}
+        argv, mode, said = sys.argv, STATE["mode"], None
+        for m in (STATE.get("hooks") or {}).get("PreToolUse", []):
+            matcher = m.get("matcher") or tool
+            plain = re.fullmatch(r"[\w|]+", matcher)
+            if tool in matcher.split("|") if plain else re.search(matcher, tool):
+                for cid in m.get("hookCallbackIds", []):
+                    _, resp = ask({"subtype": "hook_callback", "callback_id": cid,
+                                   "input": {"session_id": SESSION, "cwd": os.getcwd(),
+                                             "hook_event_name": "PreToolUse", "permission_mode": mode,
+                                             "tool_name": tool, "tool_input": tool_input}})
+                    said = ((resp or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+        named = argv[argv.index("--allowedTools") + 1].split(",") if "--allowedTools" in argv else []
+        if said in ("allow", "deny"):
+            behavior = said + ", by the callback"
+        elif said is None and tool in named:
+            behavior = "allowed at launch"
+        elif said is None and mode in ("dontAsk", "auto", "bypassPermissions"):
+            behavior = {"dontAsk": "refused, asking nobody", "auto": "a model decides"}.get(mode, "runs unasked")
+        else:
+            _, resp = ask(can_use_tool(tool, tool_input))
+            behavior = (resp or {}).get("behavior")
+        log({"tool": tool, "behavior": behavior})
+        result("tool " + str(behavior), answered)
     elif text.startswith("bash "):
         # A Bash call as `bash [in <folder>] [ask] <command>`: the host's
         # PreToolUse callback first, then `can_use_tool` unless it let the

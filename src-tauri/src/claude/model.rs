@@ -971,6 +971,10 @@ pub struct PendingItem {
     /// docs/PERMISSIONS.md): absent when nothing can be.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<GrantOffer>,
+    /// Its input was too large to keep: only what tells the call is left of
+    /// it, and nothing is allowed by what it seems to say.
+    #[serde(skip)]
+    pub input_cut: bool,
 }
 
 /// What a permission rule allows (`pending::rules`).

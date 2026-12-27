@@ -118,6 +118,7 @@ async fn a_real_role_session_is_guarded_and_takes_a_leads_message() {
         routines: Vec::new(),
         led_by: None,
         sources: Vec::new(),
+        allowed_tools: Vec::new(),
         spread: false,
         quick: false,
         extra: BTreeMap::new(),

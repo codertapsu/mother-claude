@@ -38,6 +38,7 @@ use crate::machines::work::tasks::target::AccountAsk;
 use crate::machines::{self as m, moves};
 use crate::orchestration::board::{Begin, RemoteWork, Start, Task};
 use crate::orchestration::launcher::{self, StartError};
+use crate::orchestration::outside;
 use crate::orchestration::router;
 use crate::orchestration::sources::{self, Source};
 use crate::orchestration::teams::{RemoteSlot, RoleSlot, Team};
@@ -688,6 +689,8 @@ pub async fn start(
         priority: task.map(|t| t.priority).unwrap_or(2),
         assistant: role.assistant,
         sources: place.sources.clone(),
+        uses: outside::used_by(&team.template, role),
+        tools: outside::allowed_for(team, role),
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
@@ -776,6 +779,22 @@ pub async fn start(
         decision,
         Some(told),
     );
+    // (What it may ask and use may have changed while it started.)
+    if let Some(now) = state.teams.get(&team.id) {
+        let def = now.role(&role.id);
+        let tools = def
+            .map(|r| outside::allowed_for(&now, r))
+            .unwrap_or_default();
+        let same =
+            tools == spec.tools && sources::for_computer(state, &now, &peer.id) == spec.sources;
+        if !same {
+            state.teams.update(&team.id, |t| {
+                if let Some(s) = t.roles.get_mut(&role.id) {
+                    s.sources_due = true;
+                }
+            });
+        }
+    }
     note_status(state, &binding, true, false, &session);
     if chatgpts {
         // The task and the role are its: it may ask for them at once.
@@ -988,21 +1007,53 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
     say(state, team, &r.machine, &r.binding, text).await.is_ok()
 }
 
-/// The sessions `team` may ask changed: the computer role `role` runs on
-/// holds it to them from now on, and its session reads `text` (nothing when
-/// it is empty). False when that computer could not be asked: it is told
-/// with the next look at the role ([`refresh`]). (An older one knows no such
-/// list: each question there is a card.)
+/// The sessions `team` may ask, or the tools of other apps its roles use,
+/// changed: the computer role `role` runs on holds it to them from now on, and
+/// its session reads `text` (nothing when it is empty). False when that
+/// computer could not be asked: it is told with the next look at the role
+/// ([`refresh`]). (An older one knows no such list: each question, and each
+/// call, there is a card.)
 pub async fn tell_sources(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
     let Some(r) = team.slot(role).remote else {
         return false;
     };
     let path = format!("/peer/teams/roles/{}/message", r.binding);
     let sources = sources::for_computer(state, team, &r.machine);
-    let body = json!({ "text": text, "sources": sources });
+    let def = team.role(role);
+    let uses = def.map(|r| outside::used_by(&team.template, r));
+    let tools = def.map(|r| outside::allowed_for(team, r));
+    let body = json!({ "text": text, "sources": sources, "uses": uses.unwrap_or_default(),
+                       "tools": tools.unwrap_or_default() });
     let acting = acting(state, team);
-    let told = call(state, &r.machine, "POST", &path, Some(&body), &acting, CALL);
-    !matches!(told.await, Err(e) if e.code == "machine_unreachable")
+    match call(state, &r.machine, "POST", &path, Some(&body), &acting, CALL).await {
+        Ok(_) => true,
+        // Said again once it can be: not reached, or it lets this computer do
+        // nothing there over the way it was asked just now.
+        Err(e) if e.status.is_server_error() => false,
+        Err(e) => !matches!(e.code.as_str(), "grant_missing" | "machines_off"),
+    }
+}
+
+/// [`tell_sources`] of what the team lets the role `role` do by now: it stays
+/// due until the computer it runs on took that, and nothing changed meanwhile.
+pub async fn tell_due(state: &AppState, team_id: &str, role: &str) {
+    let Some(team) = state.teams.get(team_id) else {
+        return;
+    };
+    if !tell_sources(state, &team, role, "").await {
+        return;
+    }
+    let lets = |t: &Team| {
+        let tools = |r: &RoleDef| (outside::used_by(&t.template, r), outside::allowed_for(t, r));
+        (t.sources.clone(), t.role(role).map(tools))
+    };
+    let said = lets(&team);
+    state.teams.update(team_id, |t| {
+        let same = lets(t) == said;
+        if let Some(s) = t.roles.get_mut(role) {
+            s.sources_due = !same;
+        }
+    });
 }
 
 /// The session of role `role`, which runs on another computer, takes `ask`
@@ -1150,7 +1201,8 @@ pub async fn resume_with(
         ));
     }
     // For the task it held, as the launcher's own resume does ("you were
-    // working on this"), then the message.
+    // working on this"), then the message. (One it set aside waits for its
+    // time.)
     let held = state.teams.boards.read(&team.project, |b| {
         let held = b.held_by(session).filter(|t| t.aside().is_none());
         held.map(|t| t.id)
@@ -1531,12 +1583,8 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
         crate::orchestration::delegation::publish_team(state, team_id).await;
     }
     let reached = after.is_some_and(|s| !s.unreachable && !s.gone);
-    if slot.sources_due && reached && tell_sources(state, &team, role, "").await {
-        state.teams.update(team_id, |t| {
-            if let Some(s) = t.roles.get_mut(role) {
-                s.sources_due = false;
-            }
-        });
+    if slot.sources_due && reached {
+        tell_due(state, team_id, role).await;
     }
     if land_now {
         let (st, team_id, role) = (state.clone(), team_id.to_string(), role.to_string());
