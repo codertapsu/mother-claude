@@ -1062,7 +1062,10 @@ their proxy, `view`), each changed on the computer that keeps it.
   to one (`bridge::send_message` refuses, caps `claude_api`). A request
   finds its conversation by the fingerprints of the history it sends, or
   names it (`x-conversation-id`; `latest`: its folder's last one with the
-  same settings); other settings fork it. A new one may start in a Claude
+  same settings); other settings fork it. What it claims and opens is
+  finished in a task of its own (`routes::take`): a handler is dropped with
+  its connection, and a conversation claimed then stayed so, its process
+  open, until a restart. A new one may start in a Claude
   Code process kept ready for its settings (`claude_api::spares`, the SDK's
   `prewarm()`: waiting in `<app data>/api-spares`, at most
   `MOTHER_CLAUDE_API_SPARES`, 2; a client folder named in

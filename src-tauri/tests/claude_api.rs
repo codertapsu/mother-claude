@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use mother_claude_lib::bridge::claude_api::{purge, sweep};
+use mother_claude_lib::bridge::claude_api::{purge, routes, sweep};
 use mother_claude_lib::bridge::control::{self, BridgeDefaults};
 use mother_claude_lib::bridge::{BridgeConfig, TokenPolicy};
 use mother_claude_lib::claude::secrets::Secret;
@@ -2261,6 +2261,86 @@ async fn a_server_may_keep_fewer_conversations_open() {
     assert_eq!(open.len(), 2, "{open:?}");
     assert!(!open.contains(&ids[0]));
     assert_eq!(host_ops("session.close", &ids[0]).len(), 1);
+}
+
+/// A client that hangs up while its conversation still opens leaves nothing
+/// behind: Claude is asked nothing, a new conversation is closed and its files
+/// go, and one there was is free for the next request.
+#[tokio::test]
+async fn a_client_that_hangs_up_as_its_conversation_opens_leaves_nothing_behind() {
+    let f = boot().await;
+    let api = deleting(&f).await;
+    f.st.bridge.api.spares.set_limit(0);
+    let system = "OPENS SLOWLY (hangs up).";
+    let hangs_up = async |body: Value, id: &str| {
+        let r = reqwest::Client::new()
+            .post(format!("{api}/v1/messages"))
+            .header("anthropic-version", "2023-06-01")
+            .header("x-conversation-id", id)
+            .timeout(Duration::from_millis(100));
+        let r = r.json(&body).send().await;
+        assert!(r.unwrap_err().is_timeout());
+    };
+    let until = async |what: &str, is: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if is() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never: {what}");
+    };
+
+    for stream in [false, true] {
+        let mut body = ask(system, "a board");
+        body["stream"] = json!(stream);
+        hangs_up(body, "").await;
+    }
+    let opened = || host_ops_for("session.create", system);
+    until("both opened", &|| opened().len() == 2).await;
+    for c in opened() {
+        let id = c["sessionId"].as_str().unwrap();
+        until("its process is closed", &|| {
+            host_ops("session.close", id).len() == 1
+        })
+        .await;
+        assert!(host_ops("session.input", id).is_empty());
+        assert_eq!(f.st.bridge.api.state_of(id), None);
+    }
+    assert_eq!(f.st.bridge.api.open_ids(), Vec::<String>::new());
+    let list = f.scratch.path().join("app-data").join(purge::FILE);
+    until("its files are gone", &|| !list.exists()).await;
+
+    let (s, h, v) = messages(&api, ask(system, "one"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = conversation(&h);
+    let free = || f.st.bridge.api.state_of(&id) == Some((false, false));
+    until("its turn ends", &free).await;
+    routes::close_conversation(&f.st, &id).await;
+    hangs_up(ask(system, "two"), &id).await;
+    let again = || host_ops("session.create", &id).len() == 2;
+    until("it opened again and is free", &|| again() && free()).await;
+    let named = [("x-conversation-id", id.as_str())];
+    let (s, _, v) = messages(&api, ask(system, "three"), &named).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(text_of(&v).ends_with(": three"), "{v}");
+    assert_eq!(host_ops("session.input", &id).len(), 2, "never the second");
+
+    // A conversation of the bridge's own is there to be seen, and closed.
+    let known = f.st.bridge.threads().await.len();
+    let body = json!({ "cwd": f.scratch.path(), "system_prompt_append": system });
+    let r = reqwest::Client::new()
+        .post(format!("{api}/v1/threads"))
+        .timeout(Duration::from_millis(100));
+    let r = r.json(&body).send().await;
+    assert!(r.unwrap_err().is_timeout());
+    for _ in 0..1000 {
+        if f.st.bridge.threads().await.len() > known {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("nobody knows of the session it opened");
 }
 
 /// `speed: "fast"` runs the conversation in Claude Code's fast mode (the

@@ -528,12 +528,29 @@ pub async fn takeover(state: &AppState, id: &str) -> BridgeResult<Takeover> {
     })
 }
 
-/// `POST /threads` — start a conversation and return its id.
+/// `POST /threads` — start a conversation and return its id. To its end, also
+/// when its client hangs up meanwhile: a session that opened for nobody would
+/// run on, and nobody would know of it.
 pub async fn create(
     State(state): State<AppState>,
     ctx: ClientContext,
     mount: MountPolicy,
     Body(body): Body<CreateThread>,
+) -> BridgeResult<Response> {
+    let opening = open(state, ctx, mount, body);
+    let opened = crate::orchestration::launcher::to_the_end(opening).await;
+    opened.unwrap_or_else(|| {
+        Err(BridgeError::runtime_unavailable(
+            "Mother Claude is shutting down.",
+        ))
+    })
+}
+
+async fn open(
+    state: AppState,
+    ctx: ClientContext,
+    mount: MountPolicy,
+    body: CreateThread,
 ) -> BridgeResult<Response> {
     // A server that runs as one account serves no other: neither a request
     // naming another, nor continuing another's conversation (as if it did not

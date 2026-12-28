@@ -38,6 +38,7 @@ use super::timing::{self, Clock};
 use super::wire::{self, ApiError, Message, MessagesRequest, Role};
 use crate::bridge::ops::Operation;
 use crate::bridge::{MountPolicy, ThreadRecord};
+use crate::orchestration::launcher::to_the_end;
 use crate::server::context::ClientContext;
 use crate::state::AppState;
 
@@ -337,7 +338,67 @@ pub async fn create(
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .or_else(|| req.conversation.clone());
-    let req = Arc::new(req);
+    let (done_tx, done_rx) = oneshot::channel();
+    let taking = take(
+        cx.clone(),
+        mount,
+        client,
+        dir,
+        Arc::new(req),
+        named,
+        done_tx,
+    );
+    let Taken {
+        frames,
+        headers: mut extra,
+    } = match to_the_end(taking).await {
+        Some(Ok(taken)) => taken,
+        Some(Err(e)) => return cx.fail(e),
+        None => return cx.fail(ApiError::unavailable("Mother Claude is shutting down.")),
+    };
+    if let Some(rx) = frames {
+        return sse_response(cx, rx, extra).await;
+    }
+    match done_rx.await {
+        Ok(Ok(message)) => {
+            if let Some(v) = cx.clock.header() {
+                extra.push((HeaderName::from_static(timing::HEADER), v));
+            }
+            json_response(&cx, message, extra)
+        }
+        Ok(Err(e)) => cx.fail(e),
+        Err(_) => cx.fail(ApiError::api(
+            "Claude Code ended the turn without an answer.",
+        )),
+    }
+}
+
+/// The whole message of a request, or its error, on its way to its handler:
+/// closed once the client hung up.
+type Done = oneshot::Sender<Result<Value, ApiError>>;
+
+/// A request whose answer is on its way.
+struct Taken {
+    /// Its events, when it streams.
+    frames: Option<mpsc::UnboundedReceiver<Result<String, ApiError>>>,
+    /// What its answer's headers say of it.
+    headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+/// Finds the request's conversation, claims it, opens it and has it answered.
+/// To its end ([`to_the_end`]): a client that hangs up before the answer is on
+/// its way ends its handler wherever that is, and a conversation claimed or
+/// opened just then would stay so, its process too, until Mother Claude stops.
+async fn take(
+    cx: Cx,
+    mount: MountPolicy,
+    client: Client,
+    dir: PathBuf,
+    req: Arc<MessagesRequest>,
+    named: Option<String>,
+    done: Done,
+) -> Result<Taken, ApiError> {
+    let state = cx.state.clone();
     // A new conversation of this request would run as this account: a ready
     // process this server keeps for its settings starts it.
     let new_account = mount
@@ -347,10 +408,7 @@ pub async fn create(
         .unwrap_or_else(|| state.accounts.account_for_bridge(&dir.to_string_lossy()));
     let want = want(&state, &req, mount.server_id(), &new_account, &client.id);
     let spare_key = want.as_ref().map(|w| w.key.as_str());
-    let (id, plan) = match resolve(&cx, &dir, &req, named.as_deref(), spare_key).await {
-        Ok(p) => p,
-        Err(e) => return cx.fail(e),
-    };
+    let (id, plan) = resolve(&cx, &dir, &req, named.as_deref(), spare_key).await?;
     // `latest` keeps one conversation going: the one it began or went on in
     // (never a one-off a request began without it).
     if named.as_deref().is_some_and(is_latest) {
@@ -362,78 +420,38 @@ pub async fn create(
         .with(&id, |c| c.record.account.clone())
         .filter(|a| !a.is_empty() && state.accounts.get(a).is_some())
         .unwrap_or(new_account);
-    if let Some(only) = mount.defaults.only_account() {
-        if account != only {
+    let theirs = mount.defaults.only_account().is_none_or(|a| a == account);
+    let prepared = match theirs {
+        true => prepare(&cx, &mount, &id, &dir, &client, &req, plan, &account, &done).await,
+        false => Err(ApiError::not_found(format!(
+            "{CONVERSATION_HEADER}: no conversation {id} for this client"
+        ))),
+    };
+    let (op, cursor, plan) = match prepared {
+        Ok(v) => v,
+        Err(e) => {
             state.bridge.api.spares.discard(&state, &id);
             forget_unanswered(&state, &id).await;
             state.bridge.api.release(&id);
-            return cx.fail(ApiError::not_found(format!(
-                "{CONVERSATION_HEADER}: no conversation {id} for this client"
-            )));
+            return Err(e);
         }
-    }
-    let (op, cursor, plan) =
-        match prepare(&cx, &mount, &id, &dir, &client, &req, plan, &account).await {
-            Ok(v) => v,
-            Err(e) => {
-                state.bridge.api.spares.discard(&state, &id);
-                forget_unanswered(&state, &id).await;
-                state.bridge.api.release(&id);
-                return cx.fail(e);
-            }
-        };
+    };
     if let Some(want) = want {
         state.bridge.api.spares.wanted(&state, want);
     }
-    let mut extra = vec![(
+    let mut said = vec![(
         HeaderName::from_static(CONVERSATION_HEADER),
         HeaderValue::from_str(&id).unwrap_or_else(|_| HeaderValue::from_static("")),
     )];
     if let Some(h) = wire::ignored_header(&req.ignored) {
-        extra.push(h);
+        said.push(h);
     }
-
-    let (done_tx, done_rx) = oneshot::channel();
-    let clock = cx.clock.clone();
-    if req.stream {
-        let (tx, rx) = mpsc::unbounded_channel();
-        answer(
-            state.clone(),
-            id,
-            req,
-            plan,
-            op,
-            cursor,
-            Some(tx),
-            done_tx,
-            clock,
-        );
-        sse_response(cx, rx, extra).await
-    } else {
-        answer(
-            state.clone(),
-            id,
-            req,
-            plan,
-            op,
-            cursor,
-            None,
-            done_tx,
-            clock,
-        );
-        match done_rx.await {
-            Ok(Ok(message)) => {
-                if let Some(v) = cx.clock.header() {
-                    extra.push((HeaderName::from_static(timing::HEADER), v));
-                }
-                json_response(&cx, message, extra)
-            }
-            Ok(Err(e)) => cx.fail(e),
-            Err(_) => cx.fail(ApiError::api(
-                "Claude Code ended the turn without an answer.",
-            )),
-        }
-    }
+    let (tx, rx) = req.stream.then(mpsc::unbounded_channel).unzip();
+    answer(state, id, req, plan, op, cursor, tx, done, cx.clock);
+    Ok(Taken {
+        frames: rx,
+        headers: said,
+    })
 }
 
 /// The Anthropic API answers instead (`messagesBackend: anthropic`): the
@@ -757,6 +775,14 @@ fn transcript_exists(state: &AppState, account: &str, cwd: &str, id: &str) -> bo
         .is_some_and(|h| h.transcript_path(cwd, id).is_file())
 }
 
+/// Nothing is asked of Claude Code for a client that hung up.
+fn still_there(done: &Done) -> Result<(), ApiError> {
+    match done.is_closed() {
+        true => Err(ApiError::api("The client hung up.")),
+        false => Ok(()),
+    }
+}
+
 /// Opens the conversation's session when needed and starts its turn — or
 /// hands the tools' results to the turn waiting on them: the operation to
 /// read, where its events start, and the plan as it ran.
@@ -770,7 +796,9 @@ async fn prepare(
     req: &MessagesRequest,
     plan: Plan,
     account: &str,
+    done: &Done,
 ) -> Result<(Arc<Operation>, u64, Plan), ApiError> {
+    still_there(done)?;
     let state = &cx.state;
     let store = &state.bridge.api;
     let cwd = dir.to_string_lossy().into_owned();
@@ -848,6 +876,8 @@ async fn prepare(
         Plan::New { input, .. } | Plan::Next { input, .. } => input.clone(),
         Plan::Results { .. } => Vec::new(),
     };
+    // (Opening one may take seconds.)
+    still_there(done)?;
     let op = crate::bridge::routes::turns::begin_turn_blocks(state, id, Value::Array(input))
         .await
         .map_err(ApiError::from)?;
@@ -1481,7 +1511,7 @@ fn answer(
     op: Arc<Operation>,
     cursor: u64,
     frames: Option<mpsc::UnboundedSender<Result<String, ApiError>>>,
-    done: oneshot::Sender<Result<Value, ApiError>>,
+    done: Done,
     clock: Clock,
 ) {
     tokio::spawn(async move {

@@ -448,8 +448,12 @@ off, so the answer reads as before).
    `max_tokens`, a refusal) is interrupted; one waiting on client tools
    waits.
 5. A client that goes away before the answer is whole: the turn is
-   interrupted and a conversation that never answered is forgotten. Errors
-   Claude Code reports (signed out, a rate limit, billing) become the API's.
+   interrupted and a conversation that never answered is forgotten. So for
+   one that goes while its conversation still opens (`routes::take`, a task
+   of its own: the handler ends with its connection, wherever it is): Claude
+   is asked nothing, a new conversation is closed and forgotten, one there
+   was is free again. Errors Claude Code reports (signed out, a rate limit,
+   billing) become the API's.
 
 ### Ready processes
 

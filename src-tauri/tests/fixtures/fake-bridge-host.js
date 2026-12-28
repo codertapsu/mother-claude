@@ -32,6 +32,7 @@
 // `session.create` with `spare` that finds its id's one answers `warm`. A
 // system prompt with "SPAREFAIL" makes the start fail, one with "SPAREDIES"
 // makes the ready process die (a `spare` frame) a moment after it started.
+// "OPENS SLOWLY" in it makes a conversation take 300 ms to open.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -301,7 +302,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         lastModified: Date.now() + store.size,
       });
       live.add(c.sessionId);
-      return reply({ sessionId: c.sessionId, cwd: c.options && c.options.cwd, warm });
+      const opened = () => reply({ sessionId: c.sessionId, cwd: c.options && c.options.cwd, warm });
+      const { systemPrompt = '', systemPromptAppend = '' } = c.options || {};
+      const slow = `${systemPrompt}${systemPromptAppend}`.includes('OPENS SLOWLY');
+      return slow ? setTimeout(opened, 300) : opened();
     }
     case 'session.setModel': {
       const conv = bare.get(c.sessionId);
