@@ -22,8 +22,9 @@ import type { RoleRunner } from '../core/teams';
  * chosen earlier that is no longer listed stays, marked as such.
  *
  * `none`: what no choice means ("Default"), the first entry; without it one
- * has to be chosen. `defaults` and `chatGpt` are another computer's, when it
- * runs there.
+ * has to be chosen. `mixed`: what stands there while it speaks for several
+ * things that do not run on the same one. `defaults` and `chatGpt` are another
+ * computer's, when it runs there.
  */
 @Component({
   selector: 'mc-model-select',
@@ -36,8 +37,11 @@ import type { RoleRunner } from '../core/teams';
       [disabled]="disabled()"
       (change)="picked.emit($any($event.target).value)"
     >
+      @if (mixed(); as text) {
+        <option value="-" disabled selected>{{ text }}</option>
+      }
       @if (none(); as text) {
-        <option value="" [selected]="!value()">{{ text }}</option>
+        <option value="" [selected]="!value() && !mixed()">{{ text }}</option>
       }
       @for (g of groups(); track g.label) {
         @if (g.label) {
@@ -79,6 +83,7 @@ export class ModelSelectComponent {
   /** Whose models. */
   readonly assistant = input<RoleRunner>('claude');
   readonly none = input('');
+  readonly mixed = input('');
   /** The Claude account it runs under ('': the Default's). */
   readonly account = input('');
   readonly defaults = input<DefaultsService | null>(null);

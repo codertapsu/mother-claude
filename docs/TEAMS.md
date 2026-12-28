@@ -515,6 +515,9 @@ picked, never typed: from what Claude Code lists for the role's account, or
 ChatGPT on the computer it would run on
 ([ROUTING.md](ROUTING.md)). What you choose for a role holds in the team, and
 the sheet says what each one would really run with (*What a role runs with*).
+*All roles*, above them, sets the model, the effort and the permission mode of
+every role Claude runs at once, each of which can still be changed: a help of
+the page, as the start sends what each role has.
 Everything else of the template can be changed for that one team too
 (*Changing more for one team*).
 

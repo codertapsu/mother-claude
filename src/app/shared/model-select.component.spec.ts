@@ -68,6 +68,17 @@ describe('ModelSelectComponent', () => {
     expect(select().value).toBe('claude-sonnet-5-6');
   });
 
+  it('says when what it speaks for differs, and can still give the choice back', async () => {
+    render({ value: '', none: 'Each role’s own', mixed: 'Different' });
+    await settle();
+    expect(select().selectedOptions[0].text).toBe('Different');
+    expect(select().selectedOptions[0].disabled).toBe(true);
+    expect(options().slice(0, 2)).toEqual(['Different', 'Each role’s own']);
+    fixture.componentRef.setInput('mixed', '');
+    await settle();
+    expect(select().selectedOptions[0].text).toBe('Each role’s own');
+  });
+
   it("follows the account it runs under, and ChatGPT's plan", async () => {
     backend.routes.set('/defaults', (_m, _b, url) => ({
       status: 200,

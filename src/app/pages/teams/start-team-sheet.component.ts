@@ -629,6 +629,60 @@ function spreadBefore(): Record<string, boolean> {
         @if (template(); as t) {
           <fieldset class="roles">
             <legend class="field-label">{{ 'Roles' | t }}</legend>
+            @if (claudes().length > 1) {
+              <div class="role all" data-all-roles>
+                <strong>{{ 'All roles' | t }}</strong>
+                <span class="field-hint">{{
+                  'Sets every role Claude runs. Each can still be changed below.' | t
+                }}</span>
+                <div class="grid">
+                  <label class="field model">
+                    <span class="field-hint">{{ 'Model' | t }}</span>
+                    <mc-model-select
+                      [name]="'model-all'"
+                      assistant="claude"
+                      [value]="same('model') === mixed ? '' : same('model')"
+                      [none]="'Each role’s own' | t"
+                      [mixed]="same('model') === mixed ? ('Different' | t) : ''"
+                      [account]="teamAccount()"
+                      (picked)="setAll('model', $event)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span class="field-hint">{{ 'Effort' | t }}</span>
+                    <select
+                      name="effort-all"
+                      [ngModel]="same('effort')"
+                      (ngModelChange)="setAll('effort', $event)"
+                    >
+                      @if (same('effort') === mixed) {
+                        <option [value]="mixed" disabled>{{ 'Different' | t }}</option>
+                      }
+                      <option value="">{{ 'Each role’s own' | t }}</option>
+                      @for (e of sharedEfforts(); track e) {
+                        <option [value]="e">{{ e }}</option>
+                      }
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="field-hint">{{ 'Permission mode' | t }}</span>
+                    <select
+                      name="mode-all"
+                      [ngModel]="same('permissionMode')"
+                      (ngModelChange)="setAll('permissionMode', $event)"
+                    >
+                      @if (same('permissionMode') === mixed) {
+                        <option [value]="mixed" disabled>{{ 'Different' | t }}</option>
+                      }
+                      <option value="">{{ 'Each role’s own' | t }}</option>
+                      @for (m of modes; track m) {
+                        <option [value]="m">{{ m }}</option>
+                      }
+                    </select>
+                  </label>
+                </div>
+              </div>
+            }
             @for (r of effective(); track r.id) {
               <div class="role" [attr.data-role]="r.id">
                 <div class="row">
@@ -966,6 +1020,11 @@ function spreadBefore(): Record<string, boolean> {
         display: flex;
         flex-direction: column;
         gap: 0.35rem;
+      }
+      /* What is set for all of them, above each by itself. */
+      .role.all {
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--border);
       }
       .box {
         gap: 0.6rem;
@@ -1411,6 +1470,24 @@ export class StartTeamSheetComponent {
       this.named();
       untracked(() => this.asks.clear());
     });
+    // A role that goes to the other one as that becomes known (ChatGPT is
+    // ready now): what was chosen for the one before goes, as by hand.
+    const ran = new Map<string, boolean>();
+    effect(() => {
+      const [key, roles] = [this.templateKey(), this.effective()];
+      untracked(() => {
+        for (const r of roles) {
+          const [at, now] = [`${key} ${r.id}`, byChatGpt(r)];
+          const o = this.overrides()[r.id];
+          if ((ran.get(at) ?? now) !== now && !o?.assistant) {
+            for (const what of ['model', 'effort', 'permissionMode'] as const) {
+              if (o?.[what]) this.set(r.id, what, '');
+            }
+          }
+          ran.set(at, now);
+        }
+      });
+    });
     // Who runs the roles that prefer ChatGPT, asked again as what it hangs
     // on changes: the project, the folders, their computers, a ChatGPT.
     effect((done) => {
@@ -1789,11 +1866,14 @@ export class StartTeamSheetComponent {
       : tr('They use the ChatGPT plan of {computer}.', { computer: p.name });
   }
 
-  /** The Claude account a role runs under: its own, else the team's, else
-   * the project's. */
+  /** The Claude account a role runs under: its own, else the team's. */
   protected accountOf(r: RoleDef): string {
-    const own = this.overrides()[r.id]?.account || this.account();
-    return own || this.accounts.accountFor(this.project().trim()).id;
+    return this.overrides()[r.id]?.account || this.teamAccount();
+  }
+
+  /** The team's Claude account: the one chosen, else the project's. */
+  protected teamAccount(): string {
+    return this.account() || this.accounts.accountFor(this.project().trim()).id;
   }
 
   /** The ChatGPT that would run it, where it works. */
@@ -1847,6 +1927,35 @@ export class StartTeamSheetComponent {
 
   protected offeredEfforts(r: RoleDef): readonly string[] {
     return withEffort(this.effortsOf(r), this.overrides()[r.id]?.effort);
+  }
+
+  /** The roles Claude runs whose model takes an effort at all. */
+  private readonly withEfforts = computed(() =>
+    this.claudes().filter((r) => this.effortsOf(r).length),
+  );
+  /** The efforts all of them take. */
+  protected readonly sharedEfforts = computed(() => {
+    const [first, ...rest] = this.withEfforts().map((r) => this.effortsOf(r));
+    return (first ?? []).filter((e) => rest.every((l) => l.includes(e)));
+  });
+
+  /** What `same` says of roles that differ. */
+  protected readonly mixed = '-';
+
+  /** What was chosen for every role Claude runs ('': nothing; `mixed`: not the
+   * same). */
+  protected same(key: 'model' | 'effort' | 'permissionMode'): string {
+    const roles = key === 'effort' ? this.withEfforts() : this.claudes();
+    const [first = '', ...rest] = roles.map((r) => this.overrides()[r.id]?.[key] ?? '');
+    return rest.every((v) => v === first) ? first : this.mixed;
+  }
+
+  /** … chosen for each of them now ('': what each has by itself). */
+  protected setAll(key: 'model' | 'effort' | 'permissionMode', value: string): void {
+    for (const r of key === 'effort' ? this.withEfforts() : this.claudes()) {
+      if (key === 'model') this.setModel(r, value);
+      else this.set(r.id, key, value);
+    }
   }
 
   /** Another model may not take the effort chosen. */

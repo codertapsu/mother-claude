@@ -1187,6 +1187,70 @@ describe('StartTeamSheetComponent', () => {
       expect(sent.overrides?.['writer'] ?? {}).toEqual({});
     });
 
+    it('sets every role Claude runs at once, and each still by itself', async () => {
+      asDesktop();
+      const crew: TemplateEntry = {
+        ...byChatGpt,
+        id: 'crew',
+        name: 'Crew',
+        roles: [
+          posts.roles[0],
+          { id: 'dev', title: 'Dev', permissionMode: 'acceptEdits' },
+          { id: 'checker', title: 'Checker', permissionMode: 'plan', readOnly: true },
+          byChatGpt.roles[1],
+        ],
+      };
+      await render([crew, plain]);
+      await choose('project', 'shop');
+      const shown = (key: string) =>
+        ['all', 'lead', 'dev', 'checker'].map((r) => field(`${key}-${r}`).value);
+      expect([shown('model'), shown('effort'), shown('mode')]).toEqual([
+        ['', '', '', ''],
+        ['', '', '', ''],
+        ['', '', '', ''],
+      ]);
+      await choose('model-all', 'claude-opus-5-6');
+      await choose('effort-all', 'xhigh');
+      await choose('mode-all', 'bypassPermissions');
+      expect(shown('model')).toEqual(Array(4).fill('claude-opus-5-6'));
+      expect(shown('effort')).toEqual(Array(4).fill('xhigh'));
+      expect(shown('mode')).toEqual(Array(4).fill('bypassPermissions'));
+      // ChatGPT's keeps what is its own.
+      expect([field('model-artist').value, field('effort-artist').value]).toEqual(['', '']);
+      // One changed by itself: they are no longer the same, and the others stay.
+      await choose('mode-checker', 'acceptEdits');
+      expect(shown('mode')).toEqual(['-', 'bypassPermissions', 'bypassPermissions', 'acceptEdits']);
+      const says = (name: string) => {
+        const select = field(name) as unknown as HTMLSelectElement;
+        return text(select.selectedOptions[0]);
+      };
+      expect(says('mode-all')).toBe('Different');
+      expect(says('model-all')).toBe(says('model-lead'));
+      // Only the efforts each of their models takes are on offer (the one it
+      // had is none of them any more, so they differ); one without any keeps
+      // none.
+      await choose('model-dev', 'claude-opus-4-6');
+      const offered = () =>
+        [...(field('effort-all') as unknown as HTMLSelectElement).options].map((o) => o.value);
+      expect(offered()).toEqual(['-', '', 'low', 'medium', 'high', 'max']);
+      await choose('model-checker', 'claude-haiku-4-5');
+      await choose('effort-all', 'max');
+      expect(shown('effort')).toEqual(['max', 'max', 'max', '']);
+      submit().click();
+      await settle();
+      expect((backend.bodyOf('POST /teams') as { overrides: object }).overrides).toEqual({
+        lead: { model: 'claude-opus-5-6', effort: 'max', permissionMode: 'bypassPermissions' },
+        dev: { model: 'claude-opus-4-6', effort: 'max', permissionMode: 'bypassPermissions' },
+        checker: { model: 'claude-haiku-4-5-20251001', permissionMode: 'acceptEdits' },
+      });
+      // Back to what each has by itself.
+      for (const key of ['model', 'mode'] as const) await choose(`${key}-all`, 'Each role’s own');
+      expect([shown('model'), shown('mode')]).toEqual([Array(4).fill(''), Array(4).fill('')]);
+      // Of one role there is nothing to set at once.
+      await choose('template', 'Research');
+      expect(el().querySelector('[data-all-roles]')).toBeNull();
+    });
+
     it('says when there is none that is ready, and Claude can take over', async () => {
       asDesktop();
       there('off');
@@ -1253,11 +1317,21 @@ describe('StartTeamSheetComponent', () => {
         project: '/Users/me/dev/shop',
       });
       expect(says()).toBe('');
+      for (const key of ['model', 'effort', 'mode'] as const) {
+        const claudes = { model: 'claude-opus-5-6', effort: 'high', mode: 'bypassPermissions' };
+        await choose(`${key}-all`, claudes[key]);
+      }
       // Another folder, another answer.
       who = 'chatgpt';
       await type('input[name="projectPath"]', '/Users/me/dev/other');
       await asked();
       expect(says()).toContain('ChatGPT runs Writer.');
+      // What was chosen for Claude's went with it: ChatGPT takes none of it.
+      submit().click();
+      await settle();
+      const sent = backend.bodyOf('POST /teams') as { overrides: Record<string, object> };
+      expect(sent.overrides['writer']).toEqual({ assistant: 'chatgpt' });
+      expect(sent.overrides['lead']).toMatchObject({ permissionMode: 'bypassPermissions' });
     });
 
     it('says whose plan each role uses', async () => {
