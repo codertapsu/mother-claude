@@ -47,7 +47,7 @@ export const GRID = 16;
 export const NODE_W = 184;
 export const NODE_H = 104;
 /** Room between two layers, and between the nodes of one layer. */
-const GAP_X = 104;
+export const GAP_X = 104;
 const GAP_Y = 24;
 /** Where the first layer starts. */
 const ORIGIN = 32;
