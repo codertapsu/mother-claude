@@ -97,6 +97,8 @@ pub struct Purges {
     more: Notify,
     /// [`SURE`], unless set (milliseconds).
     sure: AtomicU64,
+    /// When this run read the list.
+    started: i64,
 }
 
 fn read_list(kept: Option<&Value>, name: &str) -> BTreeMap<String, i64> {
@@ -122,6 +124,7 @@ impl Purges {
                 before: read_list(kept.as_ref(), "begun"),
                 begun: BTreeMap::new(),
             }),
+            started: now_ms(),
             ..Self::default()
         }
     }
@@ -135,11 +138,12 @@ impl Purges {
         self.lock().waiting.keys().cloned().collect()
     }
 
-    /// How many are still to go, and since when the oldest is.
+    /// How many are still to go, and since when the oldest is — in this run:
+    /// none could go while Mother Claude did not run.
     pub fn left(&self) -> Option<(usize, i64)> {
         let lists = self.lock();
         let oldest = lists.waiting.values().map(|w| w.since).min()?;
-        Some((lists.waiting.len(), oldest))
+        Some((lists.waiting.len(), oldest.max(self.started)))
     }
 
     fn sure(&self) -> Duration {
@@ -396,6 +400,14 @@ mod tests {
         assert_eq!(load().left().map(|(n, _)| n), Some(1));
         purges.keep(ID);
         assert!(!file.exists(), "nothing waits, nothing is kept");
+
+        // One that waited while Mother Claude was off is late only by what it
+        // takes from here on.
+        let before = now_ms();
+        let old = json!({ "conversations": { ID: 1_000 } });
+        std::fs::write(&file, old.to_string()).unwrap();
+        let (n, since) = load().left().unwrap();
+        assert!(n == 1 && since >= before, "{since}");
 
         // Entries that name no conversation are left out, never followed.
         let odd = json!({ "conversations": { "../x": 1, ID: "soon" }, "more": 1 });
