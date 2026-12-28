@@ -209,6 +209,10 @@ const TOPICS: HelpTopicSource[] = [
             text: 'Let sessions read, message, ask and start each other without asking, and the permissions you kept for it.',
           },
           {
+            term: 'Bypass permissions',
+            text: 'Never ask sessions that run so, not even about the risky commands Claude Code still asks about.',
+          },
+          {
             term: 'Appearance',
             text: 'The language, the theme (**Dark**, **Light** or **System**), the accent colour and the background.',
           },
@@ -829,7 +833,7 @@ const TOPICS: HelpTopicSource[] = [
           { term: 'Auto', text: 'A classifier decides what needs you.' },
           {
             term: 'Bypass permissions',
-            text: 'Never ask. Dangerous: only in the desktop app, or on a device allowed dangerous actions.',
+            text: 'Never ask, but for a few risky commands Claude Code itself stops at (**Permissions** says how to end those too). Dangerous: only in the desktop app, or on a device allowed dangerous actions.',
           },
         ],
         points: [
@@ -1009,7 +1013,7 @@ const TOPICS: HelpTopicSource[] = [
           'The desktop app can approve them.',
           'A phone needs **Allow dangerous actions** for the network it is on, set in the desktop app under **Phone & devices**.',
           'Any device can deny them.',
-          'They are never remembered: their card offers **Allow once** only, so they ask every time.',
+          'They are never remembered: their card offers **Allow once** only, so they ask every time. In a session in **Bypass permissions** you can choose never to be asked (see **Permissions**).',
         ],
       },
       {
@@ -1098,7 +1102,36 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Anyone who may answer a request may remember it **In this session**.',
           'A project, or everywhere, needs the desktop app or a phone allowed dangerous actions (**Phone & devices**). Elsewhere those choices are greyed out and say where to answer instead.',
-          'Dangerous actions always ask: their card says **Can’t be remembered** and offers **Allow once** only. The one exception is a message to a session that runs without permission prompts: the desktop app, or a device allowed dangerous actions, may remember it, and the permission says so (**Also sessions without permission prompts**).',
+          'Dangerous actions always ask: their card says **Can’t be remembered** and offers **Allow once** only. There are two exceptions, both for the desktop app or a device allowed dangerous actions: a message to a session that runs without permission prompts, where the permission says so (**Also sessions without permission prompts**), and what Claude Code still asks in **Bypass permissions** (below).',
+        ],
+      },
+      {
+        heading: 'Never be asked in Bypass permissions',
+        intro:
+          'Even in **Bypass permissions** Claude Code asks before a few risky commands, such as one that deletes a folder it can’t name for sure. If you don’t want to be asked about those either, say so once. It is off until you do, and takes the desktop app or a device allowed dangerous actions.',
+        terms: [
+          {
+            term: 'One session or project',
+            text: 'On such a request, press **Allow for…**, then **Never ask this session** or **Never ask any session of …**.',
+          },
+          {
+            term: 'A team',
+            text: 'Tick **Never ask me, not even about dangerous actions** as you start it, or press **Never ask me…** on its page. **Never ask this team** on a role’s request does the same.',
+          },
+          {
+            term: 'This computer',
+            text: 'Turn on **Never ask sessions in Bypass permissions** in **Settings › Bypass permissions**. Each computer has its own. A session in a terminal or an editor is covered once Mother Claude’s plugin is installed (**Sessions started elsewhere**).',
+          },
+        ],
+        points: [
+          'These questions are Claude Code’s last safety check: without it a wrong command can delete the wrong folder before anybody sees it. Use it where the work is yours to lose.',
+          'Some still ask, and their card says why: what touches Mother Claude’s own data, what a rule in Claude Code’s settings or a hook says to ask about, and everything while **Ask for everything** is on.',
+          'Questions, plans, posting through your browser, and running something on another computer ask as before.',
+          'To be asked again: **Remove** it in **Permissions**, or press **Ask me again** on the team’s page. What ran without asking shows on the session’s page as **Allowed without asking you**.',
+        ],
+        links: [
+          { label: 'Open Settings', path: '/settings', fragment: 'bypass-permissions' },
+          { label: 'Open Permissions', path: '/permissions' },
         ],
       },
       {
@@ -3823,7 +3856,7 @@ const TOPICS: HelpTopicSource[] = [
           "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
           'Your phone gets a notification when each one begins, and one reminder if it still waits after the time you chose under **What still needs you** in **Teams › Capacity › Settings** (an hour unless you change it).',
           'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
-          'Claude Code asks about some commands even when a role runs without permission prompts, such as deleting a folder named by a variable. When nobody answers for 10 minutes, the role hears no and goes on another way, so the team does not wait all night. Change the time under **A question nobody answers** in **Teams › Capacity › Settings**.',
+          'Claude Code asks about some commands even when a role runs without permission prompts, such as deleting a folder named by a variable. When nobody answers for 10 minutes, the role hears no and goes on another way, so the team does not wait all night. Change the time under **A question nobody answers** in **Teams › Capacity › Settings**, or press **Never ask me…** on the team’s page to have such roles hear yes at once (see **Permissions**).',
         ],
       },
       {

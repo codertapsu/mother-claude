@@ -232,7 +232,9 @@ without permission prompts all the same (its safety checks: `rm -rf` on a
 path from a variable) waits `scheduler.json` `unansweredMinutes` (10, 0 as
 long as it takes, `ManageData`; `PendingItem.declinesAt`), then the role
 hears no with Claude Code's reason and goes on — never a question, a plan,
-what Mother Claude asks itself, or a card of a role with prompts. **A task's acceptance criteria are answered
+what Mother Claude asks itself, or a card of a role with prompts; it hears yes
+at once where its user never wants to be asked (`Team.unasked`, *Never ask* in
+"Permissions"). **A task's acceptance criteria are answered
 one by one** (`task_done` `acceptance`: passed, failed, blocked, notRun,
 the finisher's claim): `done` needs each passed, but only from a finisher
 whose conversation was told (`charter::knows_acceptance`, its slot's
@@ -290,6 +292,14 @@ the team as it is then, with its checks — `409 confirm_command` for a
 check — and with `alsoTemplate` a new version of their template; the
 audit keeps the text's SHA-256), and their kinds cannot name a permission
 mode, a computer, an account, a budget, or a role's paths or tools.
+**A template has sixteen roles at most** (`templates::MAX_ROLES`; the agent
+definitions a role elsewhere is sent are the first twelve's, 256 KiB,
+`launcher::agents_elsewhere`), and roles of one are **added to another** in the
+editor (*Add from a template…*, `pages/teams/template-combine.ts`): the page's
+alone, saved as any change. **The built-ins** (`templates/builtins.rs`, the
+larger ones in `builtins/`) have no warning, a worked example each and pinned
+charters (`tests/fixtures/charters/`, `UPDATE_CHARTERS=1`); they post, send and
+publish nothing, and name no product of anybody's.
 **A template from a file** (`core/template-file.ts`) is shown whole before
 it is saved, the computers and accounts it names left out; it starts
 nothing. **A template a session proposes** (`team_template_propose`, any
@@ -456,8 +466,10 @@ address, never a path.
 **Review stages** (`Template.review`) are the
 board's, never a prompt's (one with `paths` takes only a task whose change
 touches them, or one Mother Claude could not read: `ReviewRule::stages_with`;
-one with `finalOnly` takes none; a goal's final review is in every stage): at a role's or a kind's stage Mother Claude
-opens a review task (class `review`, `Task.review_of`) that is never
+one with `finalOnly` takes none; a goal's final review is in every stage, but a
+`finalOnly` one that names task classes only where the goal has finished work
+of those: `Stage::takes_goal`, `Board::final_stages`): at a role's or a kind's
+stage Mother Claude opens a review task (class `review`, `Task.review_of`) that is never
 handed to or claimed by the role that did the work (`board::may_take`; a
 stage that would be is the lead's); the verdict is `task_review` (the user's `POST
 /api/teams/{id}/tasks/{task}/review`), a send-back returns the task to its
@@ -1227,11 +1239,26 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   permission prompts, which only a permission for talking to sessions that
   says so covers (`Rule::ungated`, saved with the dangerous right, in any
   place; what goes between Claude and ChatGPT needs `Rule::crossing` the same
-  way) — never a question, plan or elicitation, never while paused; the
-  browser keeps its own standing grants. A command
+  way), and *Never ask* (next) — never a question, plan or elicitation, never
+  while paused; the browser keeps its own standing grants. A command
   pattern never covers a command with a shell metacharacter, and may not
   start with a shell (`bash`, `env`, `sudo`, …) or name an interpreter
   alone.
+- **Never ask** (`pending/unasked.rs`): what Claude Code itself still asks a
+  session in `bypassPermissions` is answered yes at once where its user said so,
+  always with the dangerous right: a team (`Team.unasked`, at the start or `PUT
+  /api/teams/{id}/unasked`; a role elsewhere only while its computer gives this
+  one its `dangerous` grant, `roles::unasked_now`), a session or a project from
+  such a card (`remember.never`), or the computer (Settings › Bypass
+  permissions; the last three are rules, `RuleKind::Unasked`). All its
+  conditions stand in that file, and this is the only yes a dangerous request
+  gets without a person: keep it that narrow. Only Claude Code's own safety check
+  goes (`AskedBy::Check`: by its docs a risky `rm`, or a command it cannot read; no
+  longer a change of its settings), never what else asks (an *ask* rule, a hook, a
+  tool that needs a person: its SDK asks hosts to respect a rule), nor a call whose
+  words name Mother Claude's own data or a folder that holds it
+  (`pending/own_data.rs`); the card then says why (`PendingItem::still_asks`).
+  Audited as `permission.unasked`.
 - **A project or the computer is a standing grant**: saving one, widening
   one and turning them back on need the dangerous right (`is_dangerous`
   on the answer; the routes check it); one for a session does not.
@@ -1391,8 +1418,8 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   machine`). Each read, send, ask and start is a `crate::pending` card on
   the *calling* session (`source: session`) unless a `RuleKind::Sessions`
   permission covers it (a session, a project, every session — Settings ›
-  Sessions working together, `POST /api/permissions`, the one made without
-  a card — or two sessions both ways, `PatternKind::Session`); a target
+  Sessions working together, `POST /api/permissions`, made without a
+  card — or two sessions both ways, `PatternKind::Session`); a target
   without permission prompts makes it dangerous, covered only by an
   `ungated` permission (the delivery then carries the dangerous right).
   **Between Claude and ChatGPT** the card says whose words go to which

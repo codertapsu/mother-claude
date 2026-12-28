@@ -209,6 +209,10 @@ const TOPICS: HelpTopicSource[] = [
             text: 'Cho các phiên đọc, nhắn tin, hỏi và khởi động lẫn nhau mà không cần hỏi, cùng các quyền bạn đã ghi nhớ cho việc đó.',
           },
           {
+            term: 'Bỏ qua quyền',
+            text: 'Không bao giờ hỏi các phiên chạy ở chế độ này, kể cả về những lệnh rủi ro mà Claude Code vẫn hỏi.',
+          },
+          {
             term: 'Hiển thị',
             text: 'Ngôn ngữ, giao diện (**Tối**, **Sáng** hoặc **Theo hệ thống**), màu nhấn và nền.',
           },
@@ -828,7 +832,7 @@ const TOPICS: HelpTopicSource[] = [
           { term: 'Tự động', text: 'Một bộ phân loại quyết định việc gì cần đến bạn.' },
           {
             term: 'Bỏ qua quyền',
-            text: 'Không bao giờ hỏi. Nguy hiểm: chỉ dùng được trong ứng dụng máy tính, hoặc trên thiết bị được phép thực hiện thao tác nguy hiểm.',
+            text: 'Không bao giờ hỏi, trừ vài lệnh rủi ro mà chính Claude Code dừng lại (**Quyền** cho biết cách tắt cả những câu hỏi đó). Nguy hiểm: chỉ dùng được trong ứng dụng máy tính, hoặc trên thiết bị được phép thực hiện thao tác nguy hiểm.',
           },
         ],
         points: [
@@ -1008,7 +1012,7 @@ const TOPICS: HelpTopicSource[] = [
           'Ứng dụng máy tính có thể cho phép các yêu cầu này.',
           'Điện thoại cần **Cho phép thao tác nguy hiểm** cho mạng mà nó đang dùng, bật trong ứng dụng máy tính tại **Điện thoại & thiết bị**.',
           'Thiết bị nào cũng có thể từ chối chúng.',
-          'Chúng không bao giờ được ghi nhớ: thẻ của chúng chỉ có **Cho phép một lần**, nên lần nào cũng hỏi.',
+          'Chúng không bao giờ được ghi nhớ: thẻ của chúng chỉ có **Cho phép một lần**, nên lần nào cũng hỏi. Trong một phiên ở chế độ **Bỏ qua quyền**, bạn có thể chọn không bao giờ bị hỏi (xem **Quyền**).',
         ],
       },
       {
@@ -1097,7 +1101,36 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Ai trả lời được một yêu cầu thì cũng ghi nhớ được nó **Trong phiên này**.',
           'Một dự án, hoặc mọi nơi, cần ứng dụng máy tính hoặc một điện thoại được phép thực hiện thao tác nguy hiểm (**Điện thoại & thiết bị**). Ở nơi khác, các lựa chọn đó bị làm mờ và cho biết nên trả lời ở đâu.',
-          'Thao tác nguy hiểm luôn hỏi: thẻ của chúng ghi **Không thể ghi nhớ** và chỉ có **Cho phép một lần**. Ngoại lệ duy nhất là tin nhắn cho một phiên chạy không hỏi quyền: ứng dụng máy tính, hoặc thiết bị được phép thực hiện thao tác nguy hiểm, có thể ghi nhớ nó, và quyền đó ghi rõ điều này (**Cả phiên không hỏi quyền**).',
+          'Thao tác nguy hiểm luôn hỏi: thẻ của chúng ghi **Không thể ghi nhớ** và chỉ có **Cho phép một lần**. Có hai ngoại lệ, đều cần ứng dụng máy tính hoặc thiết bị được phép thực hiện thao tác nguy hiểm: tin nhắn cho một phiên chạy không hỏi quyền, khi đó quyền ghi rõ điều này (**Cả phiên không hỏi quyền**), và những gì Claude Code vẫn hỏi ở chế độ **Bỏ qua quyền** (bên dưới).',
+        ],
+      },
+      {
+        heading: 'Không bao giờ bị hỏi ở chế độ Bỏ qua quyền',
+        intro:
+          'Ngay cả ở chế độ **Bỏ qua quyền**, Claude Code vẫn hỏi trước vài lệnh rủi ro, như lệnh xóa một thư mục mà nó không biết chắc là gì. Nếu bạn cũng không muốn bị hỏi về những lệnh đó, hãy chọn một lần. Mặc định là tắt, và cần ứng dụng máy tính hoặc thiết bị được phép thực hiện thao tác nguy hiểm.',
+        terms: [
+          {
+            term: 'Một phiên hoặc một dự án',
+            text: 'Trên một yêu cầu như vậy, nhấn **Cho phép và ghi nhớ…**, rồi **Không bao giờ hỏi phiên này** hoặc **Không bao giờ hỏi phiên nào của …**.',
+          },
+          {
+            term: 'Một nhóm',
+            text: 'Đánh dấu **Không bao giờ hỏi tôi, kể cả về thao tác nguy hiểm** khi bắt đầu nhóm, hoặc nhấn **Không bao giờ hỏi tôi…** trên trang của nhóm. **Không bao giờ hỏi nhóm này** trên yêu cầu của một vai trò cũng làm như vậy.',
+          },
+          {
+            term: 'Máy tính này',
+            text: 'Bật **Không bao giờ hỏi các phiên ở chế độ Bỏ qua quyền** trong **Cài đặt › Bỏ qua quyền**. Mỗi máy tính có lựa chọn riêng. Phiên trong terminal hoặc trình soạn thảo được áp dụng khi plugin của Mother Claude đã được cài (**Phiên bắt đầu ở nơi khác**).',
+          },
+        ],
+        points: [
+          'Các câu hỏi này là lớp kiểm tra an toàn cuối cùng của Claude Code: không có nó, một lệnh sai có thể xóa nhầm thư mục trước khi có ai nhìn thấy. Chỉ dùng ở nơi bạn chấp nhận mất công việc.',
+          'Một số việc vẫn hỏi, và thẻ nói rõ lý do: những gì chạm đến dữ liệu riêng của Mother Claude, những gì một quy tắc trong cài đặt của Claude Code hoặc một hook yêu cầu hỏi, và mọi thứ khi **Hỏi mọi thứ** đang bật.',
+          'Câu hỏi, kế hoạch, đăng bài qua trình duyệt của bạn, và chạy việc gì đó trên máy tính khác vẫn hỏi như trước.',
+          'Để được hỏi lại: **Gỡ bỏ** nó trong **Quyền**, hoặc nhấn **Hỏi tôi như trước** trên trang của nhóm. Những gì đã chạy mà không hỏi hiện trên trang của phiên là **Allowed without asking you** (đã cho phép mà không hỏi bạn).',
+        ],
+        links: [
+          { label: 'Mở Cài đặt', path: '/settings', fragment: 'bypass-permissions' },
+          { label: 'Mở trang Quyền', path: '/permissions' },
         ],
       },
       {

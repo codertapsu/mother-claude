@@ -112,6 +112,9 @@ These are **dangerous**:
   Mother Claude's own for a project or this whole computer,
   [PERMISSIONS.md](docs/PERMISSIONS.md)); a caller without the right is
   offered each rule scoped to the session instead;
+- choosing never to be asked what Claude Code still asks in
+  `bypassPermissions`, for a session, a project, a team or this computer
+  ([below](#never-being-asked));
 - starting, resuming or changing a team that has a role without permission
   prompts, or commands Mother Claude runs itself
   ([Teams of sessions](#teams-of-sessions));
@@ -161,6 +164,28 @@ shows no trust dialog. Dangerous actions are allowed for:
 `MOTHER_CLAUDE_ALLOW_REMOTE_DANGEROUS=1` extends this to every device on the LAN
 (never through a tunnel). Every dangerous action by a device raises a desktop
 notice and is written to the audit log.
+
+### Never being asked
+
+Even in `bypassPermissions` Claude Code asks about a few commands: one that may
+delete a folder nobody meant (`rm -rf "$DIR"/*`), or one it cannot read for sure. A
+person with the dangerous right may choose that Mother Claude answers
+these with a yes at once: for one session, a project's sessions, a team or every
+session of this computer ([PERMISSIONS.md](docs/PERMISSIONS.md)). It is off
+everywhere until somebody does. **What it takes away is the last check before a
+wrong command runs**, so use it where the work is yours to lose.
+
+It is the one yes a dangerous request gets without a person, and it is narrow:
+only for what Claude Code's own safety check stops at, only while the session runs
+in `bypassPermissions`, never while permissions are paused, and never for what
+somebody wanted to be asked about (an *ask* rule in Claude Code's settings, a hook
+of a session Mother Claude runs). A call that names Mother Claude's own data, its
+keys, or a folder that holds them always asks, since with those a session could
+answer its own requests. That is read from the words of the call: it stops a
+mistake, not a program that hides what it opens — which, in
+`bypassPermissions`, could do so without being asked in the first place. A session
+cannot turn it on: the local-script token and the token of the sessions' tools
+never hold the dangerous right. Each answer is audited (`permission.unasked`).
 
 ## TLS on the LAN
 
@@ -562,6 +587,12 @@ This is what a team adds.
   variable. For a role that runs so, the card waits the time you set (10
   minutes, or as long as it takes); then the role is told no, never yes, and
   goes on without it. It is audited (`team.unanswered`), without the command.
+- **Never asking a team** ends that question for its roles in
+  `bypassPermissions`: they hear yes at once ([Never being
+  asked](#never-being-asked)). You choose it as you start the team or on its
+  page, with the dangerous right; no template, role or lead can. On a paired
+  computer it holds only while that one gives this one its *Dangerous*
+  permission.
 - **The git commands a task opens with** bring a role's worktree to the
   team's newest code and need no approval: exactly the commands Mother
   Claude wrote into the task, to the letter, in the foreground, by the

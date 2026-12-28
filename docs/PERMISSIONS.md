@@ -5,26 +5,30 @@ page, run a command or hand a task to another computer, talk to another
 session — Mother Claude shows a card. **Allow** answers it once. **Allow for…** answers it and
 remembers the answer as a *permission*, so the same kind of request is
 allowed from then on without a card. Everything else — and everything
-dangerous — still asks, but for one thing a permission may cover when it
+dangerous — still asks, but for two things a permission may cover when it
 says so: talking to a session that runs without permission prompts
-(below, "Sessions working together"). A ChatGPT conversation's requests are
+(below, "Sessions working together"), and what Claude Code itself still asks a
+session in Bypass permissions (below, "Never ask"). A ChatGPT conversation's requests are
 cards like these, and the same permissions hold for it
 ([CHATGPT.md](CHATGPT.md)). Permissions are listed, paused,
 changed and removed on the **Permissions** page; the ones for sessions
-working together also in **Settings › Sessions working together**.
+working together also in **Settings › Sessions working together**, the ones
+that end the asking in **Settings › Bypass permissions**.
 
 Code: `src-tauri/src/pending/rules.rs` (the rules, matching, the store),
 `pending::raise` (applying them), `pending::respond` (saving one),
-`server/routes/permissions.rs` (the page's routes); the card is
+`pending/unasked.rs` (*Never ask*), `server/routes/permissions.rs` (the page's
+routes); the card is
 `shared/pending-card.component` (its *Allow for…*:
 `shared/remember-panel.component`), the page `pages/permissions`, the
-Settings section `pages/settings/session-talk-setting.component`.
+Settings sections `pages/settings/session-talk-setting.component` and
+`never-ask-setting.component`.
 
 ## What a permission names
 
 | Part | Choices |
 |---|---|
-| **Kind** | a session's tool call — by family: `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit), `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact tool such as `mcp__github__create_issue` · a **run**: a command a session runs on another computer (`machine_run`) · a **task** handed to another computer (`machine_task`) · **sessions**: talking to other sessions — reading, messaging, asking or starting one, here or on another computer (`session_read`, `session_send`, `session_ask`, `session_start`; docs/MCP.md "Sessions working together"), and a picture from ChatGPT (`image_create`) |
+| **Kind** | a session's tool call — by family: `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit), `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact tool such as `mcp__github__create_issue` · a **run**: a command a session runs on another computer (`machine_run`) · a **task** handed to another computer (`machine_task`) · **sessions**: talking to other sessions — reading, messaging, asking or starting one, here or on another computer (`session_read`, `session_send`, `session_ask`, `session_start`; docs/MCP.md "Sessions working together"), and a picture from ChatGPT (`image_create`) · **unasked**: whatever Claude Code itself still asks in Bypass permissions (below, "Never ask") |
 | **Where** | **this session** · **this project** (every session whose project folder is this one: the repository's top, a worktree under `.claude/worktrees/` counting as its project and a copy the desktop made for a team as the project it is a copy of, else the folder itself) · **this computer** (every project; for runs and tasks: every project, on the computer they run on; for sessions: every session here, whichever session it talks to) |
 | **Patterns** (optional) | commands: their first words at a word boundary (`cargo test` covers `cargo test --lib`, never `cargo test-foo`; a trailing `*` means the same) · files: globs relative to the session's folder (`src/**`, `*.md`; never a path outside it) · sites: a host (`docs.rs`) or its subdomains (`*.github.com`) · tasks take none · sessions: only the other session of a permission *between two sessions* (its id; for one session only, both ways) |
 
@@ -44,7 +48,9 @@ interpreter alone (`python`, `node`, `npx` — name what it runs:
   calls dangerous; a task that would run in `bypassPermissions` or
   `dontAsk`). Its card says it can't be remembered. A message or question
   for a session that runs in one is dangerous too, but a permission for
-  talking to other sessions that says so covers it (below). A path counts
+  talking to other sessions that says so covers it (below); and what Claude
+  Code asks a session in Bypass permissions may go unasked where its user says
+  so (below, "Never ask"). A path counts
   as what the disk makes of it: `.Claude/` is `.claude/` where case does not
   matter, a name with invisible characters or a dot at its end is the one
   without, and a link counts as where it leads, also to something not there
@@ -57,6 +63,69 @@ interpreter alone (`python`, `node`, `npx` — name what it runs:
 - Browser actions keep their own standing grants (docs/BROWSER.md).
 - Everything, while the permissions are **paused** (the page's switch; the
   rules are kept).
+
+## Never ask
+
+In Bypass permissions Claude Code asks nobody about a tool, but for a few commands
+its own safety check stops at in any mode
+([its docs](https://code.claude.com/docs/en/permission-modes#critical-paths)): one
+that may delete a folder nobody meant (`rm -rf "$DIR"/*`, where an empty `DIR` makes
+it the whole disk), the home folder, a top-level one, the folder it works in, or one
+it cannot read for sure. Those come to Mother Claude as cards, some of them marked
+dangerous for what else they touch, and no other permission answers a dangerous
+request. A user who gave a session Bypass permissions and does not want to be asked
+about these either says so in one of three places. It is off everywhere until then,
+and turning it on needs the dangerous right in each:
+
+| Where | For whom |
+|---|---|
+| **The start of a team**, or its page: *Never ask me, not even about dangerous actions* (`unasked` on `POST /api/teams`, `PUT /api/teams/{id}/unasked`) | the roles of that team that run in Bypass permissions — on another computer too, while that one gives this one its *Dangerous* permission, as it is at each call (docs/TEAMS.md) |
+| **On such a card**: *Allow for… › Never ask this session*, *this team* or *any session of …* (its project) | that session, its team, or the sessions of its project that run in Bypass permissions |
+| **Settings › Bypass permissions**: *Never ask sessions in Bypass permissions* (`POST /api/permissions {kind: "unasked", scope: "computer"}`) | every such session on this computer; each computer has its own. A session started in a terminal or an editor is one only while Mother Claude's plugin is installed for its account |
+
+From then on Mother Claude answers those calls with a yes at once: no card, no
+push, no waiting. Each answer is in the audit log (`permission.unasked`: the
+session, the tool, why the call was dangerous, who agreed, and the command's or
+file's SHA-256, never its text) and on the session's page (*Allowed without
+asking you · …*). What waits as it is turned on is answered with it. The one
+for a session, a project or the computer is a permission like the others
+(`RuleKind::Unasked`): on the Permissions page, paused and removed there by
+anyone who may manage data.
+
+**The risk.** These questions are Claude Code's last safety check. Without it a
+wrong command can delete the wrong folder before anybody sees it. Every place that
+turns it on says so.
+
+**What is asked about all the same**, and the card says why (`stillAsks`):
+
+- **What touches Mother Claude's own data** (`pending/own_data.rs`): a file in
+  its data folder, a command that names it, its keys, or a folder that holds it
+  (`rm -rf ~/Library`, `cd ~`, `/`). With its tokens a session could answer its own
+  requests and reach your other computers. This is read from the words of the call,
+  as a shell reads them, and more is taken for it than the rest of this page calls
+  dangerous: a project whose name is Mother Claude's is asked about too.
+- **Whatever else asks** (`AskedBy`): an *ask* rule in Claude Code's settings
+  (`permissions.ask`), a hook that asks, the setting that closes what is outside of
+  the session's folders, a tool that needs a person's answer, an organization's
+  limit on a connector, a message to another computer. Claude Code says which it is
+  with each request of a session Mother Claude runs (`decision_reason_type`,
+  `classifier_approvable`, `matched_ask_rule`, `requires_user_interaction`), and asks
+  hosts to respect a rule: only its safety check goes. A session started in a
+  terminal or an editor only tells through its hooks that something asks about a
+  command: there Mother Claude reads the settings itself (the accounts', the
+  project's, an organization's), takes a rule by the tool it names, and cannot know
+  of a hook of yours.
+- **Any other mode than Bypass permissions**: its user wants to be asked. So are
+  ChatGPT's conversations and those of the HTTP API's clients, whose own
+  settings say what they may do.
+- **Questions, plans and forms**, and what Mother Claude's own tools ask about: a
+  browser action, a run or a task on another computer, talking to another
+  session. Each has its own permission.
+- **What a role may not change**: the ownership guard denies a write it sees outside
+  of a role's files before anybody is asked, as ever. It does not see a folder a
+  variable names (`X=../other; rm -rf $X/*`), which is just what Claude Code asks
+  about.
+- **Everything, while the permissions are paused.**
 
 ## Sessions working together
 
@@ -153,6 +222,9 @@ A team's own steps are not permissions (docs/TEAMS.md):
   later, is the consent for its roles to ask it and to read what it said. What
   its tools did and returned, a message to it and any other session are cards
   as ever, and so is everything while the permissions are paused.
+- **Never asking a team's roles in Bypass permissions** (above, "Never ask") is
+  the team's own choice, made as it starts or on its page: no permission on the
+  Permissions page, and gone with the team.
 - **Tools of other apps** (docs/TEAMS.md): of the ones a team's template names,
   whoever starts the team says which its roles use without a card, by their exact
   names and with the dangerous right. It holds for that team's roles alone, is
@@ -218,8 +290,9 @@ The card's **Allow for…** offers what fits the request
 may answer the card. **This project** and **this computer** outlive the
 session — a standing grant — so they need the dangerous right: this
 computer, or a device allowed dangerous actions (`403 dangerous_blocked`
-otherwise), as does anything `ungated`, in any place. A pattern that does
-not fit is `422 invalid_pattern`.
+otherwise), as does anything `ungated` and *Never ask* (`remember: {scope,
+never: true}`), in any place. What a card does not offer, and a pattern that
+does not fit, is `422 invalid_pattern`.
 
 On the page, pausing and removing only take away, so any paired device that
 may manage data does them (never the local-script token); turning the
@@ -262,7 +335,8 @@ as `{t:"permissions"}`.
 |---|---|---|
 | `GET /api/permissions` | Authed | `{rules: […], paused}` |
 | `PATCH /api/permissions` `{paused}` | ManageData (resuming: the dangerous right) | pauses or resumes them |
-| `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?, crossing?}` | ManageData and the dangerous right | every session here talks to the others without asking (the one made without a card; the one already there, made `ungated` when asked); `201` with the rule, and the cards it covers that wait are answered |
+| `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?, crossing?}` | ManageData and the dangerous right | every session here talks to the others without asking (made without a card; the one already there, made `ungated` when asked); `201` with the rule, and the cards it covers that wait are answered |
+| … `{kind: "unasked", scope: "computer"}` | the same | no session here in Bypass permissions is asked what Claude Code still asks there (above, "Never ask") |
 | `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?, crossing?}` | ManageData (allowing more: the dangerous right) | the rule as it is now (cards it covers now are answered) |
 | `DELETE /api/permissions/{id}` | ManageData | removes one; answers the list |
 

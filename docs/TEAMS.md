@@ -551,6 +551,10 @@ Everything else of the template can be changed for that one team too
   sheet shows it in place of its buttons, and *Run it and start the team*
   sends its SHA-256 back; *Resume* on the team's page does the same (*Run
   it and resume the team*).
+* **A role that runs without permission prompts** is said there too, and with
+  one in Bypass permissions the start asks whether you want to be asked about
+  what Claude Code still asks such a role (*Never asked*). Unticked, and never
+  remembered for the next start.
 * **The routines a template offers** (*Routines*) are listed with what
   each files and when, **none ticked**: the ones you tick become the
   team's own (`routines`: their places in the template).
@@ -1575,6 +1579,29 @@ Mother Claude itself asks about wait as they always did, and so does every
 card of a role with permission prompts, whose user chose to be asked. A
 role on another computer follows that computer's setting. The checklists
 tell every role how to delete without being asked.
+
+### Never asked
+
+A user who gave a role Bypass permissions may not want to be asked about these
+either. *Never ask me, not even about dangerous actions* on the start sheet
+(`unasked` on `POST /api/teams`), *Never ask me…* on the team's page (`PUT
+/api/teams/{id}/unasked`) and *Never ask this team* on such a card
+(`Team::unasked`, `orchestration::unasked`): from then on Mother Claude answers
+what Claude Code still asks a role in Bypass permissions with a yes at once
+([PERMISSIONS.md](PERMISSIONS.md) "Never ask", which says what is asked about all
+the same). It needs the dangerous right, answers what waits, and says its risk
+where it is turned on: this is Claude Code's last safety check. *Ask me
+again* is any paired device's that may manage data, and holds from the next call
+on. A template cannot say it, nor a role or its lead ask for it.
+
+The roles that run with permission prompts ask as ever, and the guard still
+denies a write it sees outside a role's files — but not a removal of a folder a
+variable names, which is just what Claude Code asks about: until then your answer
+was what stood between a role and such a folder. A role on another computer is spared only
+while that computer gives this one its *Dangerous* permission, looked up at each
+call (`roles::unasked_now`), and only while its session runs for the team; that
+computer hears of a change at once, or as soon as it can be reached. Older
+versions of Mother Claude there pass it over: their roles are asked as before.
 
 ## The board
 
@@ -4255,6 +4282,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tools` (`PUT {allow: [name]}`) | `ManageData`, and the dangerous right to let one more run without asking: all of those that do; `422 tool_not_named` |
 | `…/quick` (`PUT {quick}`) | `ManageData`: a first version soon, or with every review again (*A first version soon*) |
 | `…/spread` (`PUT {spread}`) | `ManageData`, and the dangerous right to turn it on: whether the workers that have not started yet go where there is room (*Where a role runs*) |
+| `…/unasked` (`PUT {unasked}`) | `ManageData`, and the dangerous right to turn it on, as at a start (`unasked`): whether its roles in Bypass permissions are asked what Claude Code still asks there (*Never asked*) |
 | `POST /api/teams/assistants` (`{template, adapted?, project, folders?, overrides?}`) | any authenticated caller: whom each role that is ChatGPT's where a computer has it would go to (*Who runs a role*); nothing starts |
 | `…/tasks/{n}/gate` (`GET ?check=`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log, or a check's on another computer (`404 gate_not_run`), and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/goals/{n}/gate` (`GET ?check=`, `DELETE`) | any authenticated caller reads and cancels the checks on a goal's whole change, as a task's (`404 gate_not_run`, `409 gate_not_running`) |
