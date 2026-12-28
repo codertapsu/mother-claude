@@ -247,6 +247,13 @@ const TEAM_ACTIONS: Readonly<Record<string, (p: { role: string; computer: string
   pause: (p) => tr('paused the team', p),
   unpause: (p) => tr('let the team go on', p),
   settings: (p) => tr("changed the team's settings", p),
+  sources: (p) => tr('changed which sessions the team may ask', p),
+  tools: (p) => tr('changed which tools of other apps run without asking', p),
+  'link.change': (p) => tr('changed what the team owns for the team it works for', p),
+  'team.request': (p) => tr('asked for another team', p),
+  'team.decline': (p) => tr('declined a team it asked for', p),
+  'suggestion.apply': (p) => tr("applied a suggestion of the lead's", p),
+  'suggestion.dismiss': (p) => tr("dismissed a suggestion of the lead's", p),
   'role.add': (p) => tr('added the role {role}', p),
   'role.change': (p) => tr('changed the role {role}', p),
   'role.remove': (p) => tr('removed the role {role}', p),
@@ -263,6 +270,7 @@ const TEAM_ACTIONS: Readonly<Record<string, (p: { role: string; computer: string
   'gate.again': (p) => tr('ran the gate of a task again', p),
   'gate.cancel': (p) => tr('cancelled the gate of a task', p),
   'gate.skip': (p) => tr('went on without the checks on {computer}', p),
+  'gate.files': (p) => tr('kept the files a check made', p),
   config_change: (p) => tr('changed its settings in its session', p),
   'remote.start': (p) => tr('started {role} on {computer}', p),
   'remote.stop': (p) => tr('stopped {role} on {computer}', p),
@@ -334,6 +342,18 @@ export function activityText(e: ActivityEvent, roleTitle: (id: string) => string
         ? tr('was refused a write to {file}', { file })
         : tr('was refused a write outside its paths');
     }
+    case 'quick':
+      return e.facts['quick'] === true
+        ? tr('asked for a first version soon')
+        : tr('asked for its usual care again');
+    case 'spread':
+      return e.facts['spread'] === true
+        ? tr('spread its workers over the computers')
+        : tr('kept its workers on this computer');
+    case 'unasked':
+      return e.facts['unasked'] === true
+        ? tr('turned off every question in Bypass permissions')
+        : tr('asked to be asked again in Bypass permissions');
     case 'unanswered':
       return tr('got no answer in {n} minutes and went on without it', {
         n: num(e.facts['minutes']) ?? '?',
@@ -373,7 +393,7 @@ export function activityIcon(e: ActivityEvent): IconName {
   }
   if (e.action.startsWith('routine.')) return 'clock';
   if (e.action.startsWith('remote.')) return 'monitor';
-  if (e.action === 'guard.deny' || e.action === 'unanswered') return 'shield';
+  if (['guard.deny', 'unanswered', 'unasked'].includes(e.action)) return 'shield';
   if (e.action.startsWith('gate')) return 'shield';
   if (e.action === 'pause') return 'pause';
   if (e.action === 'stop' || e.action === 'role.stop') return 'stop';

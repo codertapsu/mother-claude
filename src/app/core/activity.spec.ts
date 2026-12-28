@@ -81,6 +81,19 @@ describe('activity', () => {
     const alone = ev({ action: 'unanswered', facts: { minutes: 10, tool: 'Bash' } });
     expect(say(alone)).toBe('got no answer in 10 minutes and went on without it');
     expect(activityDetail(alone)).toBe('Bash');
+    for (const [action, on, off] of [
+      ['quick', 'asked for a first version soon', 'asked for its usual care again'],
+      ['spread', 'spread its workers over the computers', 'kept its workers on this computer'],
+      [
+        'unasked',
+        'turned off every question in Bypass permissions',
+        'asked to be asked again in Bypass permissions',
+      ],
+    ]) {
+      expect(say(ev({ action, facts: { [action]: true } }))).toBe(on);
+      expect(say(ev({ action, facts: { [action]: false } }))).toBe(off);
+    }
+    expect(say(ev({ action: 'suggestion.apply' }))).toBe("applied a suggestion of the lead's");
     expect(say(ev({ kind: 'message', action: 'message', to: 'all' }))).toBe('wrote to every role');
     expect(say(ev({ kind: 'message', action: 'message', to: 'lead' }))).toBe('wrote to Lead');
     expect(say(ev({ kind: 'task', action: 'taken over' }))).toBe('took a task over');
