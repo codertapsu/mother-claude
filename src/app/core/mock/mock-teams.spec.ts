@@ -120,9 +120,10 @@ describe('MockTeams', () => {
       'mac-windows-delivery',
       'several-teams',
       'module-team',
+      'campaign-studio',
+      'marketing-campaign',
       'content-production',
       'documentation',
-      'marketing-campaign',
       'long-form-writing',
       'localization',
       'course-design',
@@ -140,7 +141,7 @@ describe('MockTeams', () => {
     // Built-ins with the server's flows (arranged by the editor), yours
     // placed by it.
     expect(builtin.map((t) => t.flow?.length ?? 0)).toEqual([
-      2, 0, 0, 0, 3, 2, 0, 0, 0, 5, 1, 6, 2, 1, 3, 2, 3, 1, 2, 4, 3, 4, 3,
+      2, 0, 0, 0, 3, 2, 0, 0, 0, 12, 6, 5, 1, 2, 1, 3, 2, 3, 1, 2, 4, 3, 4, 3,
     ]);
     const content = builtin.find((t) => t.id === 'content-production');
     expect(content?.flow?.[0]).toEqual({

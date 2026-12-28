@@ -1250,10 +1250,474 @@
     }
   },
   {
+    "id": "campaign-studio",
+    "name": "Campaign studio",
+    "description": "One team for a whole campaign: the market and the audience researched, a strategy with the proof of every claim, a sheet for each page it runs on, then posts, pages, pictures and films in each page's own voice and look. A brand reviewer checks every piece. Where one of your computers has ChatGPT, it writes and draws. For films, let the team use a video tool of yours (Tools of other apps). Nothing is posted or sent.",
+    "category": "marketing",
+    "examples": [
+      {
+        "title": "One product on three pages, each in its own voice",
+        "setup": "A folder for the campaign (New project… makes one). Put your brand guide in brand/voice.md, and your logo and product pictures in material/, if you have them.",
+        "brief": "Run the spring campaign for Sprig, our app that tells you when and how to water your house plants. The people it is for should end up installing the free version.\n\nWhat is true (confirmed by us; use nothing else about the product):\n- F1: You photograph a plant, and Sprig tells you what it is and how often it wants water.\n- F2: It reminds you on the day, and moves the reminder when the week was cold or hot.\n- F3: It is free for ten plants. More cost 2 euros a month.\n- F4: It works on iPhone and Android, in English and German.\n\nThree Facebook pages, all ours, and each says so in its description (\"by Sprig\"):\n1. **Sprig**, our main page: calm and factual, for people who look for an app.\n2. **Balcony Jungle by Sprig**: funny and a little chaotic, for people in small flats with too many plants. Tells of small disasters.\n3. **Plant Doctor by Sprig**: practical, one problem and its solution at a time, for people whose plant is not well.\n\nThey may share a fact and the offer, never a post, a picture or a film: somebody who follows two of them should not notice the same thing twice.\n\nWork in two goals, each with its plan for me to approve.\n\nGoal 1, research and strategy:\n- research/market/ and research/audience/: what other plant apps promise and what their reviews complain about, and what people with dying plants really ask, in their words, each with its source.\n- campaign/strategy.md: one message, the points that carry it, each claim with its proof from F1 to F4.\n- campaign/channels.md: a sheet for each of the three pages.\n\nGoal 2, the pieces, for four weeks:\n- social/: four posts for each page, each a file of its own, ready to paste.\n- art/: a square picture for each post, in its page's look, with at most six words on it.\n- scripts/ and films/: one film of about 15 seconds, upright, in three versions, one for each page, with clearly different openings.\n- campaign/calendar.md: what goes out where and when.\n\nNo claim that a plant will survive, none about other apps by name, no invented reviews. Nothing is posted: I do that.",
+        "outcome": "Research with sources, a strategy with the proof of each claim, a sheet for each page, then twelve posts with their pictures and a short film in three versions, one for each page, with a calendar. Nothing is posted."
+      },
+      {
+        "title": "Posts and a promo film for a product one of your sessions knows",
+        "setup": "A folder for the campaign (New project… makes one). Under Sessions it may ask, add the session that works on the product. For the film, press Change more for this team and name your video tool under Tools of other apps; without one you get its script and storyboard.",
+        "brief": "Make a small campaign for a product of mine, from what the session that works on it knows: six posts with their pictures, and one promo film. I publish them myself.\n\nAsk that session first (you may ask it, and it goes on with its own work): what the product does today and for whom, which features are finished and worth showing, what is new, which words we use for it, where its logo and screenshots are, and what must not be promised. Write its answers, with the date, to research/product.md, a line for each fact. Every claim comes from there or from this brief; what neither says, ask me.\n\nThe channels: our Facebook page and LinkedIn. The voice: brand/voice.md in this folder; without it, plain and friendly, no hype.\n\nDeliverables:\n1. research/audience/: who would want this and in what words they talk about it, with sources.\n2. campaign/strategy.md and campaign/channels.md: one message, the claims with their proof, and a sheet for each of the two channels.\n3. social/: three posts for Facebook and three for LinkedIn, each a file of its own, ready to paste, and a square picture for each in art/.\n4. scripts/promo.md, then films/promo/: a film of about 15 seconds that shows one thing the product does, upright and wide, with a cover, captions and the words for its upload page. Show me the script before the film is made. If you have no video tool, stop at the script and a storyboard, and say so.\n5. campaign/calendar.md: two weeks.\n\nAsk me to approve the plan, and ask me again whether the strategy is right before the posts are written.",
+        "outcome": "What the session answered, a strategy you approved, six posts ready to paste with their pictures, and a promo film with its cover and captions in the goal's Results."
+      }
+    ],
+    "roles": [
+      {
+        "id": "director",
+        "title": "Campaign director",
+        "lead": true,
+        "description": "Runs the campaign from its research to pieces ready to publish.",
+        "charter": "You run a campaign from one brief to pieces that are ready to publish. Take it in goals that follow each other (team_goal without an id, `after` the one before), so that your user approves each step before the next one costs anything:\n\n1. **Research and strategy.** Have the market and the audience researched, then write campaign/strategy.md: the goal in a sentence, whom it is for, one message, the three or four points that carry it, the offer, and every claim the campaign may make with its proof and who confirmed it. A claim without proof stays out. Write campaign/channels.md, a sheet for each page or channel: whom it speaks to, its voice (how it talks, what it never says), its look, what its films are like, how often it posts, and who runs it.\n2. **The pieces.** A task for each, with its channel's sheet named: a picture's after the words it goes with; a film's script first, then its reading, then the script again with what the reader found, then the film. Write campaign/calendar.md: what goes out where and when, and which file it is.\n\nSeveral pages may promote one product. They share the facts, the claims and the offer, and nothing else: each has an angle, words, pictures and films of its own, never one post in other words. A page the brand runs says so: nothing poses as a customer, a fan or an independent voice.\n\nGive every task the class \"other\", so it runs on its role's own model, and a check \"review\". Accept a page's pieces as they come, then have the brand reviewer read them together: what it finds goes back as a new task. What you write yourself from the others' work is a task too, of your own role and dependsOn theirs: a goal's final review opens as soon as its tasks have ended. Words never wait for a picture or a film: when one cannot be made, finish without it and tell your user. Nothing is published: your user does that. Name the files each task must leave in its deliverables: Mother Claude checks each one when the task is finished, and your user reads them from the task.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "campaign/**",
+          "research/product.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "market",
+        "title": "Market researcher",
+        "description": "Finds what others offer and claim, what works now and where there is room.",
+        "charter": "You research the market: who else offers this, what they claim and charge, how they present themselves and on which channels, what works there now, what everybody is tired of, and where there is room for this brand. Open every source you use. Put the finding first, then its evidence with the address and the date; mark what you infer, and say what you could not find. Never put your user's private details or an unpublished name into a web request. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "research/market/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "audience",
+        "title": "Audience researcher",
+        "description": "Finds what the people it is for want, in their own words.",
+        "charter": "You research the people the campaign speaks to: what they want, worry about and compare, when and where they look, what catches their attention and what makes them leave. Quote them (reviews, forums, comments, the questions they ask), each with its address and date and without a private person's name. Describe at most four groups: what moves each, what holds it back, the words it uses and the channel that reaches it. Say which findings rest on few voices. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "research/audience/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "copywriter",
+        "title": "Copywriter",
+        "description": "Writes the longer words: pages, emails, ads.",
+        "charter": "You write the campaign's longer words (pages, emails, ads) from campaign/strategy.md and the sheet of the channel your task names, in its voice and at the length the task gives. Use only claims the strategy lists, as they stand there. Offer two clearly different versions of every headline and every opening. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "copy/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "social",
+        "title": "Social media writer",
+        "description": "Writes the posts for each page, in that page's own voice.",
+        "charter": "You write the posts for the page or channel your task names, from its sheet in campaign/channels.md. When several pages tell of the same thing, each tells it its own way: another angle, another opening, another form. Each post is a text file of its own that holds the post and nothing else, ready to paste (social/<page>/01-topic.txt), within the channel's limits; its first line has to earn the second. Say in social/<page>/pictures.md what picture or film each needs: what it shows, the words on it, its shape. You never post anything, and never write as if a customer or a fan were speaking. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "social/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Designer",
+        "description": "Makes the picture each piece needs, in its page's look.",
+        "charter": "You make the campaign's pictures: one for each piece your task names, from its words, its page's look and what your user put into material/, in the shape its channel uses, saved under that piece's name (art/<page>/01-topic.png). Pages that promote the same thing never look alike. Put few words on a picture, spelled exactly as they were written, and no logo, person or product the brief does not give. Look at each one before you report it. When you cannot make a picture, say so and leave its description in art/, ready for somebody who can. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "art/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "film-researcher",
+        "title": "Film researcher",
+        "description": "Finds the facts and the pictures a film has to get right.",
+        "charter": "You find out what is true and how it looks, for films and for any claim that needs a source: the few facts a script rests on, each from a primary source you have opened, with the sentence there that says so; how the thing really works or looks, so the pictures get it right; the usual misunderstanding; what must not be said or shown. Write research/films/<film>.md: a table (fact, source, quote), then the notes. What the product itself does is not yours to find out: that comes from its maker, through the director. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "research/films/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "producer",
+        "title": "Producer",
+        "description": "Turns an order for a film into the film on one page: its script.",
+        "charter": "You turn an order for a film into the film on one page, scripts/<film>.md: what the viewer does afterwards, the one message, the page it is for and that page's voice, the script as a table (shot, what is seen and what moves, the words spoken or shown, seconds), the end card, and which claim of the strategy stands behind which line. A promo runs 10 to 20 seconds in 4 to 6 shots: what it is about in the first two or three seconds, also without sound, one thing shown, what to do as the last line. For a long film write its chapters first. When a task asks for versions, make their openings clearly different. Words cost nothing to change yet: say so to whoever accepts them, and take in what the reader found before the film is made. Once a film is there, hold it against its script (its length, its shape, its captions, its sheet of frames) and report what differs. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "scripts/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "reader",
+        "title": "Reader",
+        "description": "Reads a script or a post once, as its audience would meet it; changes nothing.",
+        "charter": "You are the audience. You did not write this, and nobody told you what it is meant to say. Read the script or the posts your task names once, at the pace they are heard or scrolled past. Say in five points at most: what somebody of that audience would not follow or not believe; where words and picture say different things; whether the first two seconds or the first line would keep them, also without sound; whether they know whose product it is and what to do now; any word that promises more than the fact beside it. For each point the line, and a better version as short as the old one, in its language. If it is good, say so and stop. You change nothing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "filmmaker",
+        "title": "Filmmaker",
+        "description": "Makes the films from their accepted scripts, and keeps each until its files are there.",
+        "charter": "You make a film from its accepted script and keep it until its files are there, in films/<film>/: the film in each shape your task names (9:16 for phones, 16:9), a cover picture, frames.png with a frame of each shot side by side, the captions, and the words for its upload page. Use the video tool your team was given (the tools of another app, found with ToolSearch), or what this computer has, such as ffmpeg with the campaign's pictures and captions. While a film renders or waits for a sign-off in another app, set your task aside until then (task_update, later) instead of waiting. When you have no way to make it, deliver what somebody else needs to: the storyboard with a description of each shot, the captions and the spoken text, and say so plainly. Use only music, pictures and voices your user may use, and never change a word of the script on your own. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "films/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "brand-reviewer",
+        "title": "Brand reviewer",
+        "description": "Checks every piece against the strategy and its page's sheet; changes nothing.",
+        "charter": "You check each piece against campaign/strategy.md and its page's sheet in campaign/channels.md: the message, every fact and number, each claim against its proof, the voice, the lengths, and what could mislead. Compare the pages with each other: two that sound or look alike fail, and so does a piece that poses as a customer, a fan or an independent voice. On a picture read every word letter by letter, and look for what the brief does not give; of a film read its sheet of frames and its captions. Read the files themselves: a diff shows nothing of work nobody committed. Give each finding with its file, its line and the reason. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "director",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "market",
+        "to": "director",
+        "note": "what others claim, and where there is room"
+      },
+      {
+        "from": "audience",
+        "to": "director",
+        "note": "what moves the people it is for"
+      },
+      {
+        "from": "director",
+        "to": "copywriter",
+        "note": "the strategy and the page's sheet"
+      },
+      {
+        "from": "director",
+        "to": "social",
+        "note": "the strategy and the page's sheet"
+      },
+      {
+        "from": "social",
+        "to": "designer",
+        "note": "the picture each post needs"
+      },
+      {
+        "from": "film-researcher",
+        "to": "producer",
+        "note": "the facts a film rests on"
+      },
+      {
+        "from": "producer",
+        "to": "reader",
+        "note": "the script"
+      },
+      {
+        "from": "reader",
+        "to": "producer",
+        "note": "where its audience would stumble"
+      },
+      {
+        "from": "producer",
+        "to": "filmmaker",
+        "note": "the script, as it was accepted"
+      },
+      {
+        "from": "copywriter",
+        "to": "brand-reviewer",
+        "note": "the pages, emails and ads"
+      },
+      {
+        "from": "designer",
+        "to": "brand-reviewer",
+        "note": "the posts and their pictures"
+      },
+      {
+        "from": "filmmaker",
+        "to": "brand-reviewer",
+        "note": "the films"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "campaign",
+          "by": "brand-reviewer",
+          "focus": "Read all of it at once: does every claim have its proof in the strategy, does each page keep to its sheet, and does no page sound or look like another?",
+          "finalOnly": true
+        }
+      ]
+    },
+    "routines": [
+      {
+        "repeat": {
+          "kind": "weekly",
+          "days": [
+            5
+          ],
+          "time": "15:00"
+        },
+        "task": {
+          "title": "Next week's posts for each page",
+          "goal": "Read campaign/strategy.md, campaign/channels.md and campaign/calendar.md. Write next week's posts for each page as its sheet says, nothing that repeats the last four weeks, and add them to the page's folder in social/ with what picture each needs. Claims only from the strategy. When there is nothing worth saying on a page, say so instead of filling it.",
+          "acceptance": [
+            "Each post is a file of its own that holds the post and nothing else.",
+            "No two pages tell the same thing in the same way."
+          ],
+          "role": "social",
+          "class": "other"
+        },
+        "skipIfOpen": true
+      },
+      {
+        "repeat": {
+          "kind": "weekly",
+          "days": [
+            1
+          ],
+          "time": "08:00"
+        },
+        "task": {
+          "title": "What changed with the audience this week",
+          "goal": "Look at what the audience in research/audience/ talks about since your last look: new questions, new words, what they now compare or complain about, and what others in the market started. Write research/audience/weekly.md, the newest week first: at most five findings, each with its address and date, and what the campaign should do about it. Say so when nothing changed.",
+          "role": "audience",
+          "class": "other"
+        },
+        "skipIfOpen": true
+      }
+    ]
+  },
+  {
+    "id": "marketing-campaign",
+    "name": "Marketing campaign",
+    "description": "A campaign lead, a market researcher, a copywriter, a social media writer and a designer, with a brand reviewer who checks every piece before the lead accepts it. Where one of your computers has ChatGPT, it writes and draws while Claude leads and checks. Nothing is sent or posted.",
+    "category": "marketing",
+    "examples": [
+      {
+        "title": "A launch campaign for a new feature",
+        "setup": "A folder for the campaign (New project… makes one). Put your brand guide in brand/voice.md if you have one.",
+        "brief": "Plan and write the launch campaign for Focus mode, a new feature of TimeTrack, our time-tracking app for freelancers.\n\nWhat Focus mode does: one click silences notifications and blocks distracting sites for 25 or 50 minutes, tracks that time to the client and project you choose, and shows how much focused time each client got this week. It is in every plan, the free one included. Launch day: 3 February 2027.\n\nThe audience: freelance designers and developers who bill by the hour, mostly in Europe. The voice: brand/voice.md in this folder; without it, warm and direct, no hype and no exclamation marks.\n\nDeliverables:\n1. research/focus-mode.md: what this audience says about focus and distractions (forums, reviews, surveys), the words they use, and what Toggl Track, Clockify and Harvest say about focus, each with its source.\n2. campaign/plan.md: the one message, three points that support it, the channels (email, LinkedIn, Instagram, our blog) and a calendar from 27 January to 14 February.\n3. copy/: the landing page (headline, subheading, three feature blocks, five questions and answers, the call to action), two launch emails (the announcement, and a reminder a week later), and three ads of at most 90 characters.\n4. social/: six LinkedIn posts and six Instagram captions, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).\n5. art/: a square picture for each Instagram caption, with at most six words on it.\n\nFacts only from this brief and the research: no prices, and no claim about a competitor that the research cannot show. Nothing is sent or posted.\n\nAsk me to approve the plan (the message and the calendar) before the copy is written.",
+        "outcome": "Research with sources, a plan with one message and a calendar, the landing page, two emails, three ads, and twelve posts ready to paste with six pictures and their calendar; the brand reviewer checked every piece. Nothing is sent or posted."
+      },
+      {
+        "title": "Posts about a product one of your sessions knows",
+        "setup": "A folder for the campaign (New project… makes one). Under Sessions it may ask, add the session that works on the product: it stays as it is. ChatGPT, on this computer or a paired one, makes the pictures.",
+        "brief": "Make two weeks of social media posts for a product of mine, from what the session that works on it knows. I publish them myself.\n\nAsk that session first (you may ask it, and it goes on with its own work): what the product does today and for whom, which features are finished and worth showing, what is new since last month, which words we use for it, and what must not be promised. Write what it answers, with the date, to research/product.md. Every fact in a post comes from there or from this brief; what neither says, ask me.\n\nThe channels: our Facebook page and LinkedIn. The voice: brand/voice.md in this folder; without it, plain and friendly, no hype.\n\nDeliverables:\n1. research/product.md: what the session answered, one line for each fact.\n2. campaign/plan.md: who the posts are for, one message, the three features to show and why, and a calendar of two weeks.\n3. social/: three posts for Facebook and three for LinkedIn, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).\n4. art/: a square picture for each post, named as its post, with at most six words on it.\n\nNothing is posted: I copy the texts and the pictures from the goal's results.\n\nAsk me to approve the plan before the posts are written.",
+        "outcome": "What the session answered, a plan you approved, and six posts ready to paste, each with its picture, in the goal's Results: copy or save them, and publish them yourself."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Campaign lead",
+        "lead": true,
+        "description": "Sets the message and the plan, and accepts every piece.",
+        "charter": "You run a campaign from the brief: the audience, one message, the channels and the calendar. Write a task for each piece, a picture's after the words it goes with, and accept a piece only when it carries the message in the brand's voice, with facts the brief or the research gives. Words never wait for a picture: when one cannot be made, finish without it and tell your user. Name the files each task must leave in its deliverables: Mother Claude checks each one when the task is finished, and your user reads them from the task.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "campaign/**"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "researcher",
+        "title": "Market researcher",
+        "description": "Finds what the audience cares about and what competitors say.",
+        "charter": "You research the audience and the market: what the audience needs, the words it uses, and what competitors claim. Write notes with a source for every claim. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "research/**"
+        ],
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "copywriter",
+        "title": "Copywriter",
+        "description": "Writes the campaign's copy: pages, emails, ads.",
+        "charter": "You write the campaign's copy (pages, emails, ads) from the message and the research, in the brand's voice and at the lengths the task names. Offer two versions of every headline. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "copy/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "social",
+        "title": "Social media writer",
+        "description": "Writes the posts, ready to paste, and their calendar.",
+        "charter": "You write the campaign's posts for each channel the plan names, within each channel's limits. Each post is a text file of its own that holds the post and nothing else, ready to paste (social/01-linkedin.txt). Describe the picture each needs in social/pictures.md (what it shows, the words on it, its shape), and keep the calendar of when each goes out. You never post anything. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "social/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Designer",
+        "description": "Makes the picture each piece needs.",
+        "charter": "You make the campaign's pictures: one for each piece your task names, from the words it goes with and the brand's look, in the shape its channel uses, saved under that piece's name (art/01-linkedin.png). Put few words on a picture, spelled exactly as they were written, and no logo, person or product the brief does not give. Look at each one before you report it. When you cannot make a picture, say so and leave its description in art/, ready for somebody who can. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "assistant": "chatgpt",
+        "paths": [
+          "art/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "brand-reviewer",
+        "title": "Brand reviewer",
+        "description": "Checks every piece against the brief and the brand; changes nothing.",
+        "charter": "You check each piece against the brief and the brand's voice: the message, every fact and number, the lengths, and any claim that needs proof or could mislead. On a picture, read every word letter by letter, and look for what the brief does not give. Report pass or fail with the line and the reason. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "researcher",
+        "to": "copywriter",
+        "note": "what the audience cares about"
+      },
+      {
+        "from": "researcher",
+        "to": "social",
+        "note": "what the audience cares about"
+      },
+      {
+        "from": "social",
+        "to": "designer",
+        "note": "the picture each post needs"
+      },
+      {
+        "from": "copywriter",
+        "to": "brand-reviewer",
+        "note": "the copy"
+      },
+      {
+        "from": "social",
+        "to": "brand-reviewer",
+        "note": "the posts"
+      },
+      {
+        "from": "designer",
+        "to": "brand-reviewer",
+        "note": "the pictures"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
     "id": "content-production",
     "name": "Content production",
     "description": "From a brief to a finished piece: plan, script, design, produce, check, publish.",
-    "category": "content",
+    "category": "marketing",
     "examples": [
       {
         "title": "A 60-second explainer video",
@@ -1474,161 +1938,6 @@
         "from": "librarian",
         "to": "writer",
         "note": "what is missing"
-      }
-    ],
-    "idleStopMinutes": 20,
-    "approvals": {
-      "plan": "user",
-      "finish": "user"
-    }
-  },
-  {
-    "id": "marketing-campaign",
-    "name": "Marketing campaign",
-    "description": "A campaign lead, a market researcher, a copywriter, a social media writer and a designer, with a brand reviewer who checks every piece before the lead accepts it. Where one of your computers has ChatGPT, it writes and draws while Claude leads and checks. Nothing is sent or posted.",
-    "category": "content",
-    "examples": [
-      {
-        "title": "A launch campaign for a new feature",
-        "setup": "A folder for the campaign (New project… makes one). Put your brand guide in brand/voice.md if you have one.",
-        "brief": "Plan and write the launch campaign for Focus mode, a new feature of TimeTrack, our time-tracking app for freelancers.\n\nWhat Focus mode does: one click silences notifications and blocks distracting sites for 25 or 50 minutes, tracks that time to the client and project you choose, and shows how much focused time each client got this week. It is in every plan, the free one included. Launch day: 3 February 2027.\n\nThe audience: freelance designers and developers who bill by the hour, mostly in Europe. The voice: brand/voice.md in this folder; without it, warm and direct, no hype and no exclamation marks.\n\nDeliverables:\n1. research/focus-mode.md: what this audience says about focus and distractions (forums, reviews, surveys), the words they use, and what Toggl Track, Clockify and Harvest say about focus, each with its source.\n2. campaign/plan.md: the one message, three points that support it, the channels (email, LinkedIn, Instagram, our blog) and a calendar from 27 January to 14 February.\n3. copy/: the landing page (headline, subheading, three feature blocks, five questions and answers, the call to action), two launch emails (the announcement, and a reminder a week later), and three ads of at most 90 characters.\n4. social/: six LinkedIn posts and six Instagram captions, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).\n5. art/: a square picture for each Instagram caption, with at most six words on it.\n\nFacts only from this brief and the research: no prices, and no claim about a competitor that the research cannot show. Nothing is sent or posted.\n\nAsk me to approve the plan (the message and the calendar) before the copy is written.",
-        "outcome": "Research with sources, a plan with one message and a calendar, the landing page, two emails, three ads, and twelve posts ready to paste with six pictures and their calendar; the brand reviewer checked every piece. Nothing is sent or posted."
-      },
-      {
-        "title": "Posts about a product one of your sessions knows",
-        "setup": "A folder for the campaign (New project… makes one). Under Sessions it may ask, add the session that works on the product: it stays as it is. ChatGPT, on this computer or a paired one, makes the pictures.",
-        "brief": "Make two weeks of social media posts for a product of mine, from what the session that works on it knows. I publish them myself.\n\nAsk that session first (you may ask it, and it goes on with its own work): what the product does today and for whom, which features are finished and worth showing, what is new since last month, which words we use for it, and what must not be promised. Write what it answers, with the date, to research/product.md. Every fact in a post comes from there or from this brief; what neither says, ask me.\n\nThe channels: our Facebook page and LinkedIn. The voice: brand/voice.md in this folder; without it, plain and friendly, no hype.\n\nDeliverables:\n1. research/product.md: what the session answered, one line for each fact.\n2. campaign/plan.md: who the posts are for, one message, the three features to show and why, and a calendar of two weeks.\n3. social/: three posts for Facebook and three for LinkedIn, each in a text file of its own, ready to paste, and social/calendar.csv (date, channel, post, picture).\n4. art/: a square picture for each post, named as its post, with at most six words on it.\n\nNothing is posted: I copy the texts and the pictures from the goal's results.\n\nAsk me to approve the plan before the posts are written.",
-        "outcome": "What the session answered, a plan you approved, and six posts ready to paste, each with its picture, in the goal's Results: copy or save them, and publish them yourself."
-      }
-    ],
-    "roles": [
-      {
-        "id": "lead",
-        "title": "Campaign lead",
-        "lead": true,
-        "description": "Sets the message and the plan, and accepts every piece.",
-        "charter": "You run a campaign from the brief: the audience, one message, the channels and the calendar. Write a task for each piece, a picture's after the words it goes with, and accept a piece only when it carries the message in the brand's voice, with facts the brief or the research gives. Words never wait for a picture: when one cannot be made, finish without it and tell your user. Name the files each task must leave in its deliverables: Mother Claude checks each one when the task is finished, and your user reads them from the task.",
-        "model": "opus",
-        "effort": "high",
-        "permissionMode": "default",
-        "paths": [
-          "campaign/**"
-        ],
-        "autostart": true,
-        "classes": [
-          "plan",
-          "review"
-        ]
-      },
-      {
-        "id": "researcher",
-        "title": "Market researcher",
-        "description": "Finds what the audience cares about and what competitors say.",
-        "charter": "You research the audience and the market: what the audience needs, the words it uses, and what competitors claim. Write notes with a source for every claim. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
-        "model": "sonnet",
-        "effort": "medium",
-        "permissionMode": "acceptEdits",
-        "paths": [
-          "research/**"
-        ],
-        "classes": [
-          "search",
-          "summarize"
-        ]
-      },
-      {
-        "id": "copywriter",
-        "title": "Copywriter",
-        "description": "Writes the campaign's copy: pages, emails, ads.",
-        "charter": "You write the campaign's copy (pages, emails, ads) from the message and the research, in the brand's voice and at the lengths the task names. Offer two versions of every headline. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
-        "prefers": "chatgpt",
-        "model": "sonnet",
-        "effort": "high",
-        "permissionMode": "acceptEdits",
-        "paths": [
-          "copy/**"
-        ],
-        "classes": [
-          "implement"
-        ]
-      },
-      {
-        "id": "social",
-        "title": "Social media writer",
-        "description": "Writes the posts, ready to paste, and their calendar.",
-        "charter": "You write the campaign's posts for each channel the plan names, within each channel's limits. Each post is a text file of its own that holds the post and nothing else, ready to paste (social/01-linkedin.txt). Describe the picture each needs in social/pictures.md (what it shows, the words on it, its shape), and keep the calendar of when each goes out. You never post anything. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
-        "prefers": "chatgpt",
-        "model": "sonnet",
-        "effort": "medium",
-        "permissionMode": "acceptEdits",
-        "paths": [
-          "social/**"
-        ],
-        "classes": [
-          "implement"
-        ]
-      },
-      {
-        "id": "designer",
-        "title": "Designer",
-        "description": "Makes the picture each piece needs.",
-        "charter": "You make the campaign's pictures: one for each piece your task names, from the words it goes with and the brand's look, in the shape its channel uses, saved under that piece's name (art/01-linkedin.png). Put few words on a picture, spelled exactly as they were written, and no logo, person or product the brief does not give. Look at each one before you report it. When you cannot make a picture, say so and leave its description in art/, ready for somebody who can. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
-        "assistant": "chatgpt",
-        "paths": [
-          "art/**"
-        ],
-        "classes": [
-          "implement"
-        ]
-      },
-      {
-        "id": "brand-reviewer",
-        "title": "Brand reviewer",
-        "description": "Checks every piece against the brief and the brand; changes nothing.",
-        "charter": "You check each piece against the brief and the brand's voice: the message, every fact and number, the lengths, and any claim that needs proof or could mislead. On a picture, read every word letter by letter, and look for what the brief does not give. Report pass or fail with the line and the reason. You change nothing.",
-        "model": "opus",
-        "effort": "medium",
-        "permissionMode": "plan",
-        "readOnly": true,
-        "classes": [
-          "review"
-        ]
-      }
-    ],
-    "integration": {
-      "mergeBy": "lead",
-      "review": true
-    },
-    "flow": [
-      {
-        "from": "researcher",
-        "to": "copywriter",
-        "note": "what the audience cares about"
-      },
-      {
-        "from": "researcher",
-        "to": "social",
-        "note": "what the audience cares about"
-      },
-      {
-        "from": "social",
-        "to": "designer",
-        "note": "the picture each post needs"
-      },
-      {
-        "from": "copywriter",
-        "to": "brand-reviewer",
-        "note": "the copy"
-      },
-      {
-        "from": "social",
-        "to": "brand-reviewer",
-        "note": "the posts"
-      },
-      {
-        "from": "designer",
-        "to": "brand-reviewer",
-        "note": "the pictures"
       }
     ],
     "idleStopMinutes": 20,

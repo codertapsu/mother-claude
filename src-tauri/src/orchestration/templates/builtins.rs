@@ -6,6 +6,10 @@ use super::{
     Review, RoleDef, Stage, Template, OTHER_CLASS,
 };
 use crate::claude::model::Assistant;
+use crate::claude::schedule::Repeat;
+use crate::orchestration::routines::{RoutineDef, RoutineTask};
+
+mod campaign;
 
 /// What every coding worker's charter ends with.
 const WORKER_HABITS: &str = "Work in small, reviewable steps. Run the tests that cover what you \
@@ -21,6 +25,12 @@ unclear or you need a file another role owns, ask the lead instead of guessing."
 /// name them, so Mother Claude checks them (docs/TEAMS.md "Deliverables").
 const NAMES_FILES: &str = "Name the files each task must leave in its deliverables: Mother \
 Claude checks each one when the task is finished, and your user reads them from the task.";
+
+/// What a lead that writes something from its workers' findings is told: a goal
+/// whose tasks have ended goes to its final review, without what the lead was
+/// still about to write.
+const OWN_WORK_IS_A_TASK: &str = "What you write yourself from the others' work is a task too, of \
+your own role and dependsOn theirs: a goal's final review opens as soon as its tasks have ended.";
 
 /// An example of a built-in: its brief is one of the files in `briefs/`.
 fn example(title: &str, setup: &str, brief: &str, outcome: &str) -> Example {
@@ -155,6 +165,20 @@ fn checker(id: &str, title: &str, description: &str, charter: &str) -> RoleDef {
     r.read_only = true;
     r.classes = classes(&["review"]);
     r
+}
+
+/// A routine a built-in comes with, offered as its team starts: `task` each
+/// week on `day` (0 is Sunday), left out while its last one is still open.
+fn weekly(day: u8, time: &str, task: RoutineTask) -> RoutineDef {
+    RoutineDef {
+        repeat: Repeat::Weekly {
+            days: vec![day],
+            time: time.into(),
+        },
+        task,
+        skip_if_open: true,
+        extra: Default::default(),
+    }
 }
 
 /// How the work comes together in a built-in whose work is not code: the
@@ -545,7 +569,7 @@ fn content_production() -> Template {
         description: "From a brief to a finished piece: plan, script, design, produce, check, \
                       publish."
             .into(),
-        category: category("content"),
+        category: category("marketing"),
         examples: vec![example(
             "A 60-second explainer video",
             "A folder for the piece (New project… makes one). The producer uses ffmpeg: brew \
@@ -1600,7 +1624,7 @@ fn marketing_campaign() -> Template {
                       lead accepts it. Where one of your computers has ChatGPT, it writes and \
                       draws while Claude leads and checks. Nothing is sent or posted."
             .into(),
-        category: category("content"),
+        category: category("marketing"),
         examples: vec![
             example(
                 "A launch campaign for a new feature",
@@ -2493,10 +2517,12 @@ pub fn builtins() -> Vec<Template> {
         mac_windows_delivery(),
         several_teams(),
         module_team(),
-        // Writing and content
-        content_production(),
-        documentation(),
+        // Marketing and media
+        campaign::campaign_studio(),
         marketing_campaign(),
+        content_production(),
+        // Writing and content
+        documentation(),
         long_form_writing(),
         localization(),
         course_design(),

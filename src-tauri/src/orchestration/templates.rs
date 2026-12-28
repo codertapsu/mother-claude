@@ -112,7 +112,7 @@ pub const GATE_CHECK: &str = "gate";
 
 /// The categories the Templates page groups by (`category`): what a
 /// template's team is for. Another word is listed under "Other".
-pub const CATEGORIES: [&str; 4] = ["software", "content", "research", "business"];
+pub const CATEGORIES: [&str; 5] = ["software", "marketing", "content", "research", "business"];
 /// The longest category.
 pub const CATEGORY_MAX: usize = 32;
 /// Examples a template may carry.
@@ -1126,7 +1126,7 @@ mod tests {
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();
-        assert_eq!(all.len(), 23);
+        assert_eq!(all.len(), 24);
         for t in &all {
             let r = validate(t);
             assert!(r.ok(), "{}: {:?}", t.id, r.errors);
@@ -1197,9 +1197,10 @@ mod tests {
                 "mac-windows-delivery",
                 "several-teams",
                 "module-team",
+                "campaign-studio",
+                "marketing-campaign",
                 "content-production",
                 "documentation",
-                "marketing-campaign",
                 "long-form-writing",
                 "localization",
                 "course-design",
@@ -1220,7 +1221,7 @@ mod tests {
             .collect();
         let mut runs = categories.clone();
         runs.dedup();
-        assert_eq!(runs, ["software", "content", "research", "business"]);
+        assert_eq!(runs, CATEGORIES);
         let builtin = |id: &str| all.iter().find(|t| t.id == id).unwrap();
         // Software delivery's work goes to its reviewer, then to the lead.
         let sd = &all[0];
@@ -2081,7 +2082,7 @@ mod tests {
                 named.push(t.id);
             }
         }
-        assert_eq!(named.len(), 14, "{named:?}");
+        assert_eq!(named.len(), 15, "{named:?}");
     }
 
     #[test]
