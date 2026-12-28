@@ -420,7 +420,7 @@ export const HANDOFF_NOTE_MAX = 200;
 /** The longest role id (it names the role's worktree). */
 export const ROLE_ID_MAX = 32;
 /** The most roles a template may have. */
-export const MAX_ROLES = 12;
+export const MAX_ROLES = 16;
 /** The most folders a template may name besides the home folder. */
 export const MAX_FOLDERS = 8;
 /** The longest folder id. */

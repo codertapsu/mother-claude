@@ -44,7 +44,7 @@ use serde_json::{json, Value};
 
 use super::{
     audit, is_binding_id, liveness, publish, HostState, Hosted, HostedRecord, InPlace, RoleSpec,
-    WorkThere, AGENTS_FILE, IN_DIR, RESULTS_DIR,
+    WorkThere, AGENTS_FILE, IN_DIR, MAX_AGENTS_BYTES, RESULTS_DIR,
 };
 use crate::claude::model::Assistant;
 use crate::claude::owned::{self, Caller};
@@ -86,8 +86,6 @@ const STOP_WAIT: Duration = Duration::from_secs(15);
 /// How long a board call through the lead may take (the tool's own limit
 /// is 120 s).
 const RELAY: Duration = Duration::from_secs(110);
-/// The largest set of role definitions.
-const MAX_AGENTS_BYTES: usize = 256 * 1024;
 
 fn bad(m: &str) -> ApiError {
     ApiError::unprocessable("role_bad_request", m.to_string())

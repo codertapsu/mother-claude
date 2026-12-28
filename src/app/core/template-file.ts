@@ -16,8 +16,8 @@ import { RoleDef, TeamTemplate, TemplateEntry, TemplateProposal, templateJson } 
 /** What an exported file says it is, and the version of that envelope. */
 export const TEMPLATE_FILE_FORMAT = 'mother-claude/team-template';
 export const TEMPLATE_FILE_VERSION = 1;
-/** The largest file an import reads: twelve roles with the longest charters
- * fill about a quarter of it. */
+/** The largest file an import reads: sixteen roles with the longest charters
+ * fill about a third of it. */
 export const TEMPLATE_FILE_MAX_BYTES = 1024 * 1024;
 /** The server's longest template id and name. */
 const TEMPLATE_ID_MAX = 64;

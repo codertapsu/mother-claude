@@ -206,7 +206,7 @@ fn own_follows(n: usize) -> String {
 /// most 10,000 more (`machines::work::roles::host`), and Windows starts no
 /// program whose command line passes 32,767 (a role's other options take
 /// some 2,000 of it).
-pub const GENERATED_MAX: usize = 6_600;
+pub const GENERATED_MAX: usize = 7_400;
 
 /// One change to what every charter says: what a role resumed from before
 /// `rev` is told about it (`None`: nothing changed for that role). The
@@ -2906,7 +2906,7 @@ mod tests {
     /// A template with the most roles one may have, each named at some
     /// length and given globs; kinds, a flow through all of them, and a
     /// folder besides the home one.
-    fn twelve_roles() -> Team {
+    fn most_roles() -> Team {
         let mut t = templates::builtins().remove(0);
         let lead = t.roles.iter().find(|r| r.lead).unwrap().clone();
         let worker = t.roles.iter().find(|r| r.id == "frontend").unwrap().clone();
@@ -2953,7 +2953,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(t.stages().len(), templates::MAX_STAGES);
-        t.roles[11].worktree = false;
+        t.roles.last_mut().unwrap().worktree = false;
         t.integration.gate_runner = Some(templates::GateRunner::Auto);
         t.integration.branch = Some("team/platform-release".into());
         t.integration.finish = Some(templates::FinishStep::Pr);
@@ -3055,7 +3055,7 @@ mod tests {
         let mut teams: Vec<Team> = templates::builtins().into_iter().map(started).collect();
         teams.push(reviews());
         teams.push(with_chatgpt());
-        teams.push(twelve_roles());
+        teams.push(most_roles());
         let places = |lead: bool| -> Vec<(&'static str, Option<Place>)> {
             if lead {
                 return vec![("here", None)];
@@ -3264,7 +3264,7 @@ mod tests {
             most = most.max(generated);
         }
         // The largest team's lead comes closest.
-        let big = twelve_roles();
+        let big = most_roles();
         let lead = big.role("lead").unwrap();
         let generated = charter(&big, lead).chars().count() - lead.charter.trim().chars().count();
         assert_eq!(generated, most);

@@ -182,6 +182,8 @@ pub const OUT_DIR: &str = ".out";
 pub const RESULTS_DIR: &str = ".results";
 /// The team's role definitions (`--agents`), on the computer that runs it.
 pub const AGENTS_FILE: &str = ".agents.json";
+/// The largest set of them a computer takes from another one.
+pub const MAX_AGENTS_BYTES: usize = 256 * 1024;
 /// The OSes `os:` may name.
 pub const OSES: [&str; 3] = ["windows", "macos", "linux"];
 

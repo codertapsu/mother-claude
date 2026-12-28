@@ -35,7 +35,7 @@ pub const TEMPLATE_ID_MAX: usize = 64;
 /// name).
 pub const ROLE_ID_MAX: usize = 32;
 /// Roles in one template.
-pub const MAX_ROLES: usize = 12;
+pub const MAX_ROLES: usize = 16;
 /// Longest charter.
 pub const CHARTER_MAX: usize = 20_000;
 /// The budget ceiling a role may name.

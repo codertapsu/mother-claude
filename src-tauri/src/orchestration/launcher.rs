@@ -52,6 +52,7 @@ use crate::claude::control::SpawnOptions;
 use crate::claude::model::NoticeLevel;
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS};
 use crate::machines::choice::OnItsWay;
+use crate::machines::work::roles::MAX_AGENTS_BYTES;
 use crate::server::ws;
 use crate::state::AppState;
 
@@ -98,35 +99,59 @@ fn now_ms() -> i64 {
 /// as a subagent of any role session. Not ChatGPT's: a subagent is Claude,
 /// and one that took such a role's name would do its work in its place.
 pub fn agents_json(team: &Team) -> Value {
+    let claudes = team.template.roles.iter().filter(|r| !r.is_chatgpt());
+    Value::Object(claudes.map(|r| (r.id.clone(), agent_json(r))).collect())
+}
+
+/// Role definitions a computer takes with a role of another one, whatever
+/// its version: the most roles a team had before v0.30.0.
+const AGENTS_ELSEWHERE: usize = 12;
+
+/// [`agents_json`] for a role on another computer: the first of them, as
+/// many as every version there takes. A role there only lacks the others as
+/// its subagents.
+pub fn agents_elsewhere(team: &Team) -> Value {
     let mut out = serde_json::Map::new();
+    let mut bytes = 2;
     for role in team.template.roles.iter().filter(|r| !r.is_chatgpt()) {
-        let mut def = serde_json::Map::new();
-        let description = if role.description.trim().is_empty() {
-            role.title.clone()
-        } else {
-            role.description.clone()
-        };
-        def.insert("description".into(), json!(description));
-        let prompt = if role.charter.trim().is_empty() {
-            format!("You are the {} role of this team.", role.title)
-        } else {
-            role.charter.clone()
-        };
-        def.insert("prompt".into(), json!(prompt));
-        if let Some(m) = &role.model {
-            def.insert("model".into(), json!(m));
+        let def = agent_json(role);
+        // (With its name in quotes, a colon and a comma.)
+        bytes += def.to_string().len() + role.id.len() + 4;
+        if out.len() == AGENTS_ELSEWHERE || bytes > MAX_AGENTS_BYTES {
+            break;
         }
-        if let Some(e) = &role.effort {
-            def.insert("effort".into(), json!(e));
-        }
-        if !role.tools.is_empty() {
-            def.insert("tools".into(), json!(role.tools));
-        } else if role.read_only {
-            def.insert("disallowedTools".into(), json!(READ_ONLY_DISALLOWED));
-        }
-        out.insert(role.id.clone(), Value::Object(def));
+        out.insert(role.id.clone(), def);
     }
     Value::Object(out)
+}
+
+/// One role as `--agents` takes it.
+fn agent_json(role: &RoleDef) -> Value {
+    let mut def = serde_json::Map::new();
+    let description = if role.description.trim().is_empty() {
+        role.title.clone()
+    } else {
+        role.description.clone()
+    };
+    def.insert("description".into(), json!(description));
+    let prompt = if role.charter.trim().is_empty() {
+        format!("You are the {} role of this team.", role.title)
+    } else {
+        role.charter.clone()
+    };
+    def.insert("prompt".into(), json!(prompt));
+    if let Some(m) = &role.model {
+        def.insert("model".into(), json!(m));
+    }
+    if let Some(e) = &role.effort {
+        def.insert("effort".into(), json!(e));
+    }
+    if !role.tools.is_empty() {
+        def.insert("tools".into(), json!(role.tools));
+    } else if role.read_only {
+        def.insert("disallowedTools".into(), json!(READ_ONLY_DISALLOWED));
+    }
+    Value::Object(def)
 }
 
 /// Write the agents file of a team (`<app data dir>/teams/<team>/agents.json`,
@@ -3121,6 +3146,30 @@ mod tests {
         let a = agents_json(&t);
         assert!(a.get("scout").is_none());
         assert_eq!(a.as_object().unwrap().len(), 4);
+        assert_eq!(agents_elsewhere(&t), a);
+        // A computer from before a team had sixteen roles refuses more than
+        // twelve of them, and any computer more than it has room for.
+        let worker = t.template.roles[1].clone();
+        t.template.roles.truncate(1);
+        for n in t.template.roles.len()..super::super::templates::MAX_ROLES {
+            let id = format!("worker-{n:02}");
+            t.template.roles.push(RoleDef {
+                id,
+                ..worker.clone()
+            });
+        }
+        let ids = |a: &Value| -> Vec<String> { a.as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(ids(&agents_json(&t)).len(), 16);
+        let sent = ids(&agents_elsewhere(&t));
+        assert_eq!(sent.len(), 12);
+        assert!(sent.contains(&"lead".to_string()) && sent.contains(&"worker-11".to_string()));
+        for r in &mut t.template.roles {
+            r.charter = "ă".repeat(super::super::templates::CHARTER_MAX);
+        }
+        let long = agents_elsewhere(&t);
+        let bytes = serde_json::to_vec(&long).unwrap().len();
+        assert!(bytes <= MAX_AGENTS_BYTES && bytes > MAX_AGENTS_BYTES - 41_000);
+        assert_eq!(ids(&long).len(), 6);
     }
 
     #[test]

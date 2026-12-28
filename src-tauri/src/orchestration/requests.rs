@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn three_requests_wait_at_most_and_a_team_keeps_its_twelve_roles() {
+    fn three_requests_wait_at_most_and_a_team_keeps_its_most_roles() {
         let mut t = team();
         assert!(refusal(&t, &role("docs")).is_none());
         // A role the team has, or one asked for already.
@@ -475,7 +475,7 @@ mod tests {
             t.decide_role_request(9, decided),
             Err(teams::RequestError::NotFound)
         );
-        // The roles asked for count toward the twelve.
+        // The roles asked for count toward the most a team has.
         let base = t.template.roles.len();
         for i in 0..(MAX_ROLES - base - 2) {
             t.template.roles.push(role(&format!("extra-{i}")));

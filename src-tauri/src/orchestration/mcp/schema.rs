@@ -2,6 +2,8 @@
 //! arguments each takes.
 
 use super::*;
+use crate::orchestration::teams::ROLE_REQUESTS_OPEN_MAX;
+use crate::orchestration::templates::MAX_ROLES;
 
 pub(super) fn read_only() -> Option<ToolAnnotations> {
     Some(ToolAnnotations {
@@ -521,15 +523,16 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "team_propose_role".into(),
             title: Some("Ask for a role the team lacks".into()),
-            description: "Lead only. Ask for a role the team lacks — a skill none of its roles \
+            description: format!(
+                "Lead only. Ask for a role the team lacks — a skill none of its roles \
                 has, or more hands of a kind: its id, title, what it is for (description), its \
                 charter, the files it may change (paths; or readOnly) and why the team needs it \
                 now. Your user grants or declines it, and you hear of their answer, unless your \
                 team lets you add roles: then it joins at once. Where it runs, its account, \
                 folders beyond the team's, a budget and running without permission prompts stay \
-                your user's to set. At most 3 of your requests wait at once, and a team has at \
-                most 12 roles. Once it joins, hand it tasks as any role's."
-                .into(),
+                your user's to set. At most {ROLE_REQUESTS_OPEN_MAX} of your requests wait at once, and a \
+                team has at most {MAX_ROLES} roles. Once it joins, hand it tasks as any role's."
+            ),
             input_schema: json!({
                 "type": "object",
                 "properties": {

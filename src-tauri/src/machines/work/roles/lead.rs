@@ -676,7 +676,7 @@ pub async fn start(
     let spec = RoleSpec {
         session_name: team.session_name(&role.id),
         charter: launcher::charter_for(team, role, Some(&place)),
-        agents: Some(launcher::agents_json(team)),
+        agents: Some(launcher::agents_elsewhere(team)),
         paths,
         read_only: role.read_only,
         owns,
