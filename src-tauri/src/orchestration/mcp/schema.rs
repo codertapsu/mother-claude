@@ -316,8 +316,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 accepted; minor: worth knowing), the file and line when there is one, and what \
                 is wrong. cannotVerify: what you could not check, and why. A role never reviews \
                 its own work. A task sent back in its role's last round (the team's maxRounds, \
-                three by default) goes to a new session of its role on a stronger model for two \
-                rounds more; sent back after those, it waits for the lead's ruling, and the \
+                three by default) goes to a new session of its role for two rounds more; sent back after those, it waits for the lead's ruling, and the \
                 lead's verdict then carries one. goal instead of id: your verdict on a goal's \
                 whole change (task_diff {goal}) in its final review, which Mother Claude opens \
                 once the goal's tasks have ended — as the holder of its review task, as the lead \

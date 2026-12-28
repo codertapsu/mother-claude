@@ -1067,8 +1067,8 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
             None => format!("Task {} is done.", task.id),
         },
         (TaskStatus::Todo, _) if task.wants_fresh() => format!(
-            "Task {} was sent back {}: a new session of its role takes it over, on a stronger \
-             model, with your findings; its review resumes at this stage when it is done again.",
+            "Task {} was sent back {}: a new session of its role takes it over with your \
+             findings; its review resumes at this stage when it is done again.",
             task.id,
             super::board::times(task.review.as_ref().map_or(0, |r| r.round))
         ),
@@ -1091,7 +1091,7 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
             task.id,
             match &task.team {
                 Some(t) => t.named(),
-                None => "its role's session and new sessions on a stronger model".into(),
+                None => "its role's session and new sessions".into(),
             },
             st.round
         ),

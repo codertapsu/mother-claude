@@ -1760,8 +1760,7 @@ mod tests {
             Some(
                 "[Mother Claude · board] Task 1 (frontend) was sent back by scout — changes at \
                  stage check (1 finding, 1 important): «No retry». That was round 1: Mother \
-                 Claude hands it to a new session of frontend, on a stronger model, with the \
-                 findings."
+                 Claude hands it to a new session of frontend with the findings."
             )
         );
         assert!(lead_may_sleep(&back[0]) && lead_may_sleep(&back[1]));
@@ -1780,7 +1779,7 @@ mod tests {
             Some(
                 "[Mother Claude · board] Task 1 (frontend): scout gave changes at stage check (1 \
                  finding, 1 important): «No retry». Its review is in round 3: its role's session \
-                 and new sessions on a stronger model did not get it through, so it waits for \
+                 and new sessions did not get it through, so it waits for \
                  your ruling. Give your verdict with one — task_review {\"id\": 1, \"verdict\": \
                  \"approve\" or \"changes\", \"ruling\": {\"decided\": …, \"why\": …, \
                  \"costIfWrong\": …}} — to accept it as it is or send it back with what to do; \
@@ -1965,7 +1964,7 @@ mod tests {
             Some(
                 "[Mother Claude · board] Task 1 (frontend): Mother Claude's gate (`npm test`) \
                  failed with exit code 1. That was round 1: Mother Claude hands it to a new \
-                 session of frontend, on a stronger model, with the output."
+                 session of frontend with the output."
             )
         );
         assert!(lead_may_sleep(&failed[0]) && lead_may_sleep(&failed[1]));
@@ -1979,7 +1978,7 @@ mod tests {
             Some(
                 "[Mother Claude · board] Task 1 (frontend): Mother Claude's gate (`npm test`) \
                  failed with exit code 1. Its review is in round 3: its role's session and new \
-                 sessions on a stronger model did not get it through, so it waits for your \
+                 sessions did not get it through, so it waits for your \
                  ruling. Give your verdict with one — task_review {\"id\": 1, \"verdict\": \
                  \"approve\" or \"changes\", \"ruling\": {\"decided\": …, \"why\": …, \
                  \"costIfWrong\": …}} — to accept it as it is or send it back with what to do; \

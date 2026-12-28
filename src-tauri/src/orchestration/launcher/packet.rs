@@ -161,9 +161,9 @@ pub fn packet(task: &Task, board: &Board) -> String {
     if let Some(r) = task.review.as_ref().filter(|r| r.fresh) {
         out.push_str(&format!(
             "\nYou take this task over: your role's work on it was sent back from review {}, so \
-             it goes on in a new session — this one, on a stronger model — and you own it now. \
-             What was done is in your checkout (task_diff {{\"id\": {}}} shows all of it; \
-             task_get has every verdict): keep what is right, redo what is not.\n",
+             it goes on in a new session — this one — and you own it now. What was done is in \
+             your checkout (task_diff {{\"id\": {}}} shows all of it; task_get has every \
+             verdict): keep what is right, redo what is not.\n",
             board::times(r.round),
             task.id
         ));

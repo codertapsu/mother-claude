@@ -49,7 +49,8 @@ pub struct ReviewState {
     pub child: Option<u64>,
     /// Sent back in its role's last round (the template's `maxRounds`) or
     /// the one after: a new session of the role takes it — never its
-    /// conversation resumed — on a stronger model. Cleared once one does.
+    /// conversation resumed — on a stronger model, unless the user chose the
+    /// role's. Cleared once one does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
     /// Sent back after the new sessions' rounds too: it waits at this stage
@@ -692,8 +693,7 @@ pub(super) fn send_back(
             SYSTEM,
             "fresh",
             Some(format!(
-                "sent back in round {round}: a new session of its role takes it, on a stronger \
-                 model"
+                "sent back in round {round}: a new session of its role takes it"
             )),
         );
         kinds.push(ChangeKind::Fresh);

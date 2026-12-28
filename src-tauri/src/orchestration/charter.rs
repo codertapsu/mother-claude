@@ -1585,7 +1585,7 @@ impl Charter<'_> {
             };
             return format!(
                 "Mother Claude{gate} has each finished task reviewed in the team's stages: \
-                 {}{mine}. Sent back past its role's rounds, a new session on a stronger model \
+                 {}{mine}. Sent back past its role's rounds, a new session \
                  takes it; after that it waits for your ruling.{then}",
                 self.stage_words(&stages)
             );
@@ -1615,8 +1615,7 @@ impl Charter<'_> {
             "Review each finished task (status review): its report (task_get) is a claim, its \
              change (task_diff) is what you judge.{mc_gate} {act} with task_review {{\"id\": N, \
              \"verdict\": \"approve\"}} — or \"changes\", with findings, sends it back: past \
-             its role's rounds a new session on a stronger model takes it, and then your verdict \
-             carries a ruling."
+             its role's rounds a new session takes it, and then your verdict carries a ruling."
         )
     }
 

@@ -1626,8 +1626,8 @@ impl Board {
         }
         if task.wants_fresh() {
             return Err(BoardError::Conflict(format!(
-                "Task {id} was sent back {}: a new session of its role takes it over, on a \
-                 stronger model. Mother Claude starts it.",
+                "Task {id} was sent back {}: a new session of its role takes it over. Mother \
+                 Claude starts it.",
                 times(task.review.as_ref().map_or(0, |r| r.round))
             )));
         }

@@ -752,7 +752,7 @@ fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a_rulin
     assert!(logged(
         &c.task,
         "fresh",
-        "sent back in round 3: a new session of its role takes it, on a stronger model"
+        "sent back in round 3: a new session of its role takes it"
     ));
     let json = serde_json::to_value(&c.task).unwrap();
     assert_eq!(json["review"]["fresh"], true, "{json}");

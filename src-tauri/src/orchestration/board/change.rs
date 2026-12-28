@@ -54,7 +54,7 @@ pub enum ChangeKind {
     /// went back to its role.
     Reviewed,
     /// Sent back in its role's last round (or a new session's but the
-    /// last): a new session of the role takes it, on a stronger model.
+    /// last): a new session of the role takes it.
     Fresh,
     /// Sent back after the new sessions' rounds too: it waits for the
     /// lead's ruling.

@@ -824,7 +824,7 @@ async fn tick_team(
                             NoticeLevel::Info,
                             format!(
                                 "Task {} of {} was sent back {}: a new session of the {} role \
-                                 takes it, on a stronger model",
+                                 takes it",
                                 t.id,
                                 team.label,
                                 board::times(t.review.as_ref().map_or(0, |r| r.round)),

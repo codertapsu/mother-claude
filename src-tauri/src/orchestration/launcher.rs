@@ -2520,7 +2520,7 @@ mod tests {
             p.contains(
                 "its review goes on from that stage.\n\nYou take this task over: your role's \
                  work on it was sent back from review 3 times, so it goes on in a new session — \
-                 this one, on a stronger model — and you own it now. What was done is in your \
+                 this one — and you own it now. What was done is in your \
                  checkout (task_diff {\"id\": 1} shows all of it; task_get has every verdict): \
                  keep what is right, redo what is not.\n\nThis packet is the approved plan"
             ),

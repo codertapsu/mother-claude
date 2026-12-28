@@ -31,7 +31,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     let (tried, instead) = match &t.team {
         Some(team) => (team.named(), "cancel it"),
         None => (
-            "its role's session and new sessions on a stronger model".to_string(),
+            "its role's session and new sessions".to_string(),
             "cancel it, split it or give it to another role",
         ),
     };
@@ -216,7 +216,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         } else if change.is(ChangeKind::Fresh) {
             format!(
                 "{failed} That was round {round}: Mother Claude hands it to a new session of \
-                 {role}, on a stronger model, with the output."
+                 {role} with the output."
             )
         } else if change.is(ChangeKind::Reopened) {
             format!("{failed} Mother Claude hands it back to {role} with the output.")
@@ -267,7 +267,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         } else if change.is(ChangeKind::Reopened) && change.is(ChangeKind::Fresh) {
             format!(
                 "{head} was sent back by {who} — {}{said}. That was round {}: Mother Claude hands \
-                 it to a new session of {role}, on a stronger model, with the findings.",
+                 it to a new session of {role} with the findings.",
                 verdict_line(v),
                 v.round
             )

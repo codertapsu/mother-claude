@@ -600,7 +600,7 @@ fn a_gate_that_keeps_failing_counts_the_rounds_of_its_review() {
     assert!(logged(
         &c.task,
         "fresh",
-        "sent back in round 1: a new session of its role takes it, on a stronger model"
+        "sent back in round 1: a new session of its role takes it"
     ));
     finish(&mut b, "s-new-1", 12);
     // Round 2: a new session again.
