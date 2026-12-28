@@ -40,15 +40,15 @@ use serde_json::Value;
 use super::PendingItem;
 
 /// Tools that write the file named in their input.
-const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub(super) const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
 /// Tools whose `command` runs in a shell.
-const SHELL_TOOLS: [&str; 2] = ["Bash", "PowerShell"];
+pub(super) const SHELL_TOOLS: [&str; 3] = ["Bash", "PowerShell", "Monitor"];
 
 /// Tools that read files or list directories. Only Mother Claude's own data
 /// makes them dangerous (its tokens and keys would let the model approve its
 /// own prompts); reading `.claude/`, `.git/config` or rc files stays routine.
-const READ_TOOLS: [&str; 5] = ["Read", "NotebookRead", "Grep", "Glob", "LS"];
+pub(super) const READ_TOOLS: [&str; 5] = ["Read", "NotebookRead", "Grep", "Glob", "LS"];
 
 /// Shell startup / profile files (matched by file name anywhere).
 const SHELL_RC: [&str; 16] = [
@@ -157,12 +157,12 @@ pub fn classify(item: &PendingItem, env: &DangerEnv) -> Option<String> {
 
 /// The literal directory part of a glob pattern (everything before the first
 /// component holding `*`, `?`, `[` or `{`).
-fn glob_base(pattern: &str) -> &str {
+pub(super) fn glob_base(pattern: &str) -> &str {
     glob_base_on(pattern, cfg!(windows))
 }
 
 /// [`glob_base`], on Windows (`windows`) a `\` separating components too.
-fn glob_base_on(pattern: &str, windows: bool) -> &str {
+pub(super) fn glob_base_on(pattern: &str, windows: bool) -> &str {
     let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
     // The `?` of a whole Windows path (`\\?\C:\…`) is none either.
     let prefix = match windows && pattern.starts_with(r"\\?\") {
@@ -179,7 +179,7 @@ fn glob_base_on(pattern: &str, windows: bool) -> &str {
 }
 
 /// Mother Claude's own data dirs, as given and symlink-resolved.
-fn app_dir_forms(env: &DangerEnv) -> Vec<PathBuf> {
+pub(super) fn app_dir_forms(env: &DangerEnv) -> Vec<PathBuf> {
     env.app_dirs
         .iter()
         .flat_map(|d| [d.clone(), resolve_existing(d)])
@@ -189,7 +189,7 @@ fn app_dir_forms(env: &DangerEnv) -> Vec<PathBuf> {
 /// The folder of Mother Claude's data dir this session works in, as given and
 /// symlink-resolved: the code of a task or a role another computer sent.
 /// Nothing for any other session.
-fn own_work(env: &DangerEnv) -> Vec<PathBuf> {
+pub(super) fn own_work(env: &DangerEnv) -> Vec<PathBuf> {
     let Some(cwd) = &env.cwd else {
         return Vec::new();
     };
@@ -205,14 +205,14 @@ fn own_work(env: &DangerEnv) -> Vec<PathBuf> {
 /// The folder of a session's own skills in Mother Claude's data dir
 /// (`claude::skills::live`), as given and symlink-resolved: what the person
 /// gave it to read and to run.
-fn own_skills(session: &str, env: &DangerEnv) -> Vec<PathBuf> {
+pub(super) fn own_skills(session: &str, env: &DangerEnv) -> Vec<PathBuf> {
     let of = |d: PathBuf| crate::claude::skills::live::skills_of(&d, session);
     app_dir_forms(env).into_iter().filter_map(of).collect()
 }
 
 /// `raw` is a file of the session's own skills, wherever it leads; never one
 /// that climbs out of a folder on its way.
-fn in_own_skills(raw: &str, skills: &[PathBuf], env: &DangerEnv) -> bool {
+pub(super) fn in_own_skills(raw: &str, skills: &[PathBuf], env: &DangerEnv) -> bool {
     if raw.trim().is_empty() || raw.contains("..") {
         return false;
     }
@@ -263,7 +263,12 @@ const RUN: [&str; 13] = [
 /// bare name, the script straight behind the one that runs it, and nothing
 /// else of Mother Claude's in it. What such a script does, the person was
 /// shown before the session got it.
-fn uses_own_skill(command: &str, skills: &[PathBuf], env: &DangerEnv, windows: bool) -> bool {
+pub(super) fn uses_own_skill(
+    command: &str,
+    skills: &[PathBuf],
+    env: &DangerEnv,
+    windows: bool,
+) -> bool {
     let command = command.trim();
     // PowerShell starts a quoted path with `&`.
     let command = match windows {
@@ -355,7 +360,7 @@ fn words(command: &str, windows: bool) -> Option<Vec<String>> {
 }
 
 /// `path` is Mother Claude's own data (tokens, keys, devices).
-fn is_app_data(path: &Path, env: &DangerEnv) -> bool {
+pub(super) fn is_app_data(path: &Path, env: &DangerEnv) -> bool {
     app_dir_forms(env).iter().any(|d| path.starts_with(d))
         && !own_work(env).iter().any(|w| path.starts_with(w))
 }
@@ -380,7 +385,7 @@ fn reads_app_data(raw: &str, env: &DangerEnv) -> Option<String> {
 }
 
 /// `root` holds Mother Claude's own data dir somewhere below it.
-fn searches_app_data(root: &Path, env: &DangerEnv) -> Option<String> {
+pub(super) fn searches_app_data(root: &Path, env: &DangerEnv) -> Option<String> {
     let resolved = resolve_existing(root);
     let dirs = app_dir_forms(env);
     [root.to_path_buf(), resolved]
@@ -404,18 +409,6 @@ pub fn sensitive_path(raw: &str, env: &DangerEnv) -> Option<String> {
 /// one that names such a place. A worktree's own folder is none: it is its
 /// session's project.
 pub fn names_guarded(input: &Value, env: &DangerEnv) -> Option<String> {
-    fn texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
-        match v {
-            _ if out.len() > TEXTS_MAX => {}
-            Value::String(s) => out.push(s),
-            Value::Array(all) => all.iter().for_each(|v| texts(v, out)),
-            Value::Object(all) => all.iter().for_each(|(k, v)| {
-                out.push(k);
-                texts(v, out);
-            }),
-            _ => {}
-        }
-    }
     let mut all = Vec::new();
     texts(input, &mut all);
     if all.len() > TEXTS_MAX {
@@ -447,6 +440,21 @@ pub fn names_guarded(input: &Value, env: &DangerEnv) -> Option<String> {
     })
 }
 
+/// Every text of a call's input, a field's name too; one more than
+/// [`TEXTS_MAX`] when there are more.
+pub(super) fn texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        _ if out.len() > TEXTS_MAX => {}
+        Value::String(s) => out.push(s),
+        Value::Array(all) => all.iter().for_each(|v| texts(v, out)),
+        Value::Object(all) => all.iter().for_each(|(k, v)| {
+            out.push(k);
+            texts(v, out);
+        }),
+        _ => {}
+    }
+}
+
 /// Whether `path` is a worktree's own folder, as Claude Code's `-w` makes one
 /// (`.claude/worktrees/<name>`).
 fn is_worktree(path: &Path) -> bool {
@@ -456,7 +464,7 @@ fn is_worktree(path: &Path) -> bool {
 }
 
 /// How many texts of a call [`names_guarded`] looks at.
-const TEXTS_MAX: usize = 500;
+pub(super) const TEXTS_MAX: usize = 500;
 
 /// The folder a pattern (or a plain path) is about.
 fn folder_of(raw: &str) -> &str {
@@ -654,7 +662,7 @@ pub fn sensitive_command(command: &str, env: &DangerEnv) -> Option<String> {
 /// (`windows`), with `\` read as `/` — a path is written either way there
 /// (PowerShell's mostly with `\`), so `C:\Users\me\.claude\settings.json`
 /// touches `.claude/` as much as `~/.claude/settings.json` does.
-fn command_text(command: &str, windows: bool) -> String {
+pub(super) fn command_text(command: &str, windows: bool) -> String {
     let lower = command.to_ascii_lowercase();
     if windows {
         lower.replace('\\', "/")
@@ -749,15 +757,22 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
 /// A command without the paths in the folder of Mother Claude's data dir its
 /// session works in ([`own_work`]), which is a project's code — but not when
 /// one leads out of it again.
-fn without_own_work(lower: &str, env: &DangerEnv, windows: bool) -> String {
+pub(super) fn without_own_work(lower: &str, env: &DangerEnv, windows: bool) -> String {
     let mut out = lower.to_string();
-    if lower.contains("..") {
+    let parts = |c: char| c.is_whitespace() || "/\\'\"=:;,|&()<>".contains(c);
+    if lower.split(parts).any(|p| p == "..") {
         return out;
     }
     for folder in own_work(env) {
         let plain = command_text(&folder.to_string_lossy(), windows);
-        // As a shell's word is written without quotes, too.
-        for form in [plain.replace(' ', "\\ "), plain] {
+        // As Git Bash writes a drive, and as a shell's word is written without
+        // quotes, too.
+        let bash = plain
+            .split_once(':')
+            .filter(|(d, _)| windows && d.len() == 1);
+        let bash = bash.map(|(drive, rest)| format!("/{drive}{rest}"));
+        let forms = [Some(plain), bash].into_iter().flatten();
+        for form in forms.flat_map(|f| [f.replace(' ', "\\ "), f]) {
             for end in ["/", "\"", "'", " ", ";", "&", "|", ")", "\n"] {
                 out = out.replace(&format!("{form}{end}"), end);
             }
@@ -823,8 +838,10 @@ fn contains_word(hay: &str, needle: &str) -> bool {
 
 /// `~` expanded (`~/`, and on Windows `~\`, as Claude Code expands them),
 /// made absolute against cwd when possible, `.`/`..` folded.
-fn lexical_path(raw: &str, env: &DangerEnv) -> PathBuf {
+pub(super) fn lexical_path(raw: &str, env: &DangerEnv) -> PathBuf {
     let raw = raw.trim();
+    let drive = drive_of(raw).filter(|_| cfg!(windows));
+    let raw = drive.as_deref().unwrap_or(raw);
     let in_home = raw
         .strip_prefix("~/")
         .or_else(|| raw.strip_prefix(r"~\").filter(|_| cfg!(windows)));
@@ -854,9 +871,21 @@ fn lexical_path(raw: &str, env: &DangerEnv) -> PathBuf {
     out
 }
 
+/// A path on a drive of Windows as Git Bash writes it (`/c/Users/me`), the way
+/// Windows does (`C:/Users/me`): Claude Code takes either there, for a file as
+/// for a command.
+fn drive_of(raw: &str) -> Option<String> {
+    let mut chars = raw.strip_prefix('/')?.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let rest = chars.as_str();
+    let ends = rest.is_empty() || rest.starts_with(['/', '\\']);
+    let rest = if rest.is_empty() { "/" } else { rest };
+    ends.then(|| format!("{}:{rest}", letter.to_ascii_uppercase()))
+}
+
 /// Where a path leads ([`crate::claude::paths::leads_to`]); itself when
 /// nobody can tell, and then nothing can be opened by it either.
-fn resolve_existing(path: &Path) -> PathBuf {
+pub(super) fn resolve_existing(path: &Path) -> PathBuf {
     crate::claude::paths::leads_to(path).unwrap_or_else(|| path.to_path_buf())
 }
 

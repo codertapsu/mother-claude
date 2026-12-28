@@ -30,12 +30,15 @@
 //! tracking: B3. Channels (B3 owned, B4 hooks) only call the API.
 
 mod danger;
+mod own_data;
 pub mod rules;
+mod unasked;
 
 pub(crate) use danger::as_read;
 pub use danger::{
     names_guarded, sensitive_command, sensitive_folder, sensitive_path, sensitive_reads, DangerEnv,
 };
+pub(crate) use unasked::settle as settle_unasked;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -125,6 +128,11 @@ pub struct Remember {
     pub scope: crate::claude::model::RuleScope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patterns: Vec<String>,
+    /// *Never ask*: nothing Claude Code still asks in Bypass permissions is
+    /// asked any more, for this session or its project
+    /// (`GrantOffer::unasked`; [`unasked`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never: bool,
 }
 
 impl Decision {
@@ -417,6 +425,12 @@ impl PendingStore {
     /// someone had: removed, the decision delivered, the resolution saying
     /// which permission. Whether it was pending.
     pub fn resolve_by_rule(&self, id: &str, what: &str) -> bool {
+        self.allow_at_once(id, what, format!("Allowed by your permission · {what}"))
+    }
+
+    /// Allow an item nobody is asked about: `by` agreed to that, `text` is
+    /// what its session's page says. Whether it was pending.
+    fn allow_at_once(&self, id: &str, by: &str, text: String) -> bool {
         let mut g = self.lock();
         let Some(mut slot) = g.slots.remove(id) else {
             return false;
@@ -426,10 +440,10 @@ impl PendingStore {
             &slot.item,
             PendingOutcome::Allowed,
             Some(ResolverKind::Permission),
-            Some(what.to_string()),
+            Some(by.to_string()),
             None,
         );
-        r.text = Some(format!("Allowed by your permission · {what}"));
+        r.text = Some(text);
         g.resolutions.insert(id.to_string(), r);
         if let Some(tx) = slot.tx.take() {
             let _ = tx.send(Decision::allow());
@@ -494,6 +508,18 @@ impl PendingStore {
         ids.iter()
             .filter_map(|id| self.withdraw(id, reason))
             .collect()
+    }
+
+    /// Says on the card of `id` why it asks all the same (`None`: nothing to
+    /// say). Whether that is another than before.
+    fn set_still_asks(&self, id: &str, why: Option<String>) -> bool {
+        let mut g = self.lock();
+        let Some(slot) = g.slots.get_mut(id) else {
+            return false;
+        };
+        let changed = slot.item.still_asks != why;
+        slot.item.still_asks = why;
+        changed
     }
 
     pub fn get(&self, id: &str) -> Option<PendingItem> {
@@ -605,6 +631,13 @@ fn validate(item: &PendingItem, d: &Decision) -> Result<(), RespondError> {
         let offer = item.grant.as_ref().ok_or_else(|| {
             RespondError::Unrememberable("Nothing can be remembered for this request.".into())
         })?;
+        if rem.never {
+            // Dangerous or not: that is what it is for (and why it takes the
+            // dangerous right, `is_dangerous`).
+            return rules::never_ask(offer, rem, "")
+                .map(|_| ())
+                .map_err(|e| RespondError::Unrememberable(e.to_string()));
+        }
         // Talking to a session that runs without permission prompts is the
         // one dangerous request a permission may cover: one that says so
         // (`ungated`), saved with the dangerous right (`is_dangerous`).
@@ -732,10 +765,11 @@ fn resolution_for_decision(
                 t.push_str(&s.label);
             }
         }
-        if let Some(rule) = d.remember.as_ref().and_then(|rem| {
-            let offer = item.grant.as_ref()?;
-            rules::rule_from_offer(offer, rem.scope, &rem.patterns, "").ok()
-        }) {
+        if let Some(rule) = d
+            .remember
+            .as_ref()
+            .and_then(|rem| remembered(item.grant.as_ref()?, rem, "").ok())
+        {
             if let Some(t) = r.text.as_mut() {
                 t.push_str(" · from now on: ");
                 t.push_str(&rules::describe(&rule));
@@ -748,6 +782,19 @@ fn resolution_for_decision(
         }
     }
     r
+}
+
+/// The permission an answer's `rem` saves of what its card offered (`by`: who
+/// saves it).
+fn remembered(
+    offer: &crate::claude::model::GrantOffer,
+    rem: &Remember,
+    by: &str,
+) -> Result<rules::Rule, rules::RuleError> {
+    match rem.never {
+        true => rules::never_ask(offer, rem, by),
+        false => rules::rule_from_offer(offer, rem.scope, &rem.patterns, by),
+    }
 }
 
 /// Whether allowing `item` with `d` is dangerous: the item says so, the chosen
@@ -766,7 +813,8 @@ pub fn is_dangerous(item: &PendingItem, d: &Decision) -> bool {
     // standing grant. One for the session is not — unless it covers talking
     // to sessions that run without permission prompts.
     if let Some(r) = &d.remember {
-        if r.scope != crate::claude::model::RuleScope::Session {
+        // Never asking again is one wherever it holds.
+        if r.never || r.scope != crate::claude::model::RuleScope::Session {
             return true;
         }
         if item
@@ -1158,11 +1206,7 @@ pub async fn raise(
     let session_id = item.session_id.clone();
     // Classify against the session's cwd (relative paths, symlinks).
     let summary = state.find_session(&session_id).await;
-    let cwd = match &summary {
-        Some(s) if !s.cwd.is_empty() => Some(s.cwd.clone()),
-        _ => state.control.cwd_of(&session_id),
-    };
-    let cwd = place_of(&item, cwd);
+    let cwd = place_of(&item, cwd_in(state, &session_id, summary.as_ref()));
     if let Some(why) = classify_dangerous(&item, cwd.as_deref()) {
         item.dangerous = true;
         item.dangerous_reason.get_or_insert(why);
@@ -1188,6 +1232,9 @@ pub async fn raise(
             // The computer it would apply on, named for a card shown on
             // another one (a session seen through Machines).
             offer.machine_name = Some(crate::machines::this_name(state));
+            // Claude Code's own check in Bypass permissions: nobody has to be
+            // asked about those.
+            offer.unasked = unasked::may_be(&item, &DangerEnv::current(cwd.as_deref()));
             offer
         });
     }
@@ -1195,6 +1242,7 @@ pub async fn raise(
     // team: allowed at once, no card.
     let rule = covering(state, &item, cwd.as_deref()).map(|r| rules::describe(&r));
     let covered = rule.or_else(|| team_allows(state, &item));
+    item.still_asks = unasked::still_asks(state, &item, cwd.as_deref()).map(str::to_string);
     let (id, rx) = state.pending.register(item);
     // The guard exists before the first await: if the raiser's future is
     // dropped while publishing (client gone), the item is withdrawn instead
@@ -1211,11 +1259,52 @@ pub async fn raise(
             return (guard, rx);
         }
     }
+    // Its user never wants to be asked what Claude Code still asks: the one
+    // yes a dangerous request gets without a person ([`unasked`]).
+    if let Some(item) = state.pending.get(&id) {
+        if answer_unasked(state, &item, cwd.as_deref()) {
+            return (guard, rx);
+        }
+    }
     changed(state, &session_id).await;
     if let Some(item) = state.pending.get(&id) {
         crate::server::push::on_pending_added(state, &item);
     }
     (guard, rx)
+}
+
+/// The folder a session works in: its summary's, else its process's.
+fn cwd_in(
+    state: &AppState,
+    session: &str,
+    summary: Option<&crate::claude::model::SessionSummary>,
+) -> Option<String> {
+    match summary {
+        Some(s) if !s.cwd.is_empty() => Some(s.cwd.clone()),
+        _ => state.control.cwd_of(session),
+    }
+}
+
+/// The folder a request that waits is judged in ([`place_of`]).
+async fn cwd_of(state: &AppState, item: &PendingItem) -> Option<String> {
+    let summary = state.find_session(&item.session_id).await;
+    place_of(item, cwd_in(state, &item.session_id, summary.as_ref()))
+}
+
+/// Answers the pending `item`, of a session in `cwd`, yes when its user never
+/// wants to be asked about it: in the audit log and on the session's page.
+/// Whether it was.
+fn answer_unasked(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> bool {
+    let Some(agreed) = unasked::agreed(state, item, cwd) else {
+        return false;
+    };
+    let text = unasked::said(item, &agreed);
+    let answered = state.pending.allow_at_once(&item.id, &agreed.by, text);
+    if answered {
+        unasked::record(state, item, &agreed);
+        publish_resolution(state, &item.id);
+    }
+    answered
 }
 
 /// The folder an item is judged in: its session's — but a command that says
@@ -1362,7 +1451,9 @@ fn team_allows(state: &AppState, item: &PendingItem) -> Option<String> {
 /// channel that would not hold a request nobody can see asks this first.
 pub fn would_be_allowed(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> bool {
     let covers = |a: rules::Ask| state.rules.would_cover(&a).then_some(());
-    read_as(state, item, cwd, covers).is_some() || team_allows(state, item).is_some()
+    read_as(state, item, cwd, covers).is_some()
+        || team_allows(state, item).is_some()
+        || unasked::would_agree(state, item, cwd)
 }
 
 /// How waiting for a decision ended.
@@ -1478,7 +1569,7 @@ pub async fn respond(
             Principal::Device { .. } => "a paired device".to_string(),
             _ => crate::claude::paths::machine_noun().to_string(),
         });
-        match rules::rule_from_offer(offer, rem.scope, &rem.patterns, &by) {
+        match remembered(offer, rem, &by) {
             Ok(rule) => {
                 let rule = state.rules.add(rule);
                 state
@@ -1525,6 +1616,9 @@ fn machine_ask_parts(
 /// covers — the others like the one it was saved from — as `raise` would
 /// have, and publishes them.
 pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
+    if rule.kind == crate::claude::model::RuleKind::Unasked {
+        return unasked::settle(state).await;
+    }
     let what = rules::describe(rule);
     let mut sessions: Vec<String> = Vec::new();
     for item in state.pending.all() {
@@ -1580,11 +1674,7 @@ pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                 },
             )
         } else {
-            let cwd = match state.find_session(&item.session_id).await {
-                Some(s) if !s.cwd.is_empty() => Some(s.cwd),
-                _ => state.control.cwd_of(&item.session_id),
-            };
-            let cwd = place_of(&item, cwd);
+            let cwd = cwd_of(state, &item).await;
             read_as(state, &item, cwd.as_deref(), |a| {
                 rules::applies(rule, &a).then_some(())
             })

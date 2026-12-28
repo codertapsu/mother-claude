@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use crate::claude::model::{
-    Activity, ActivityKind, CommandInfo, PendingItem, PendingKind, PendingSource, StreamFrame,
-    StreamKind,
+    Activity, ActivityKind, AskedBy, CommandInfo, PendingItem, PendingKind, PendingSource,
+    StreamFrame, StreamKind,
 };
 use crate::pending;
 
@@ -226,6 +226,29 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
+/// What has a person asked about a `can_use_tool` request
+/// (`SDKControlPermissionRequest` in Claude Code's SDK 0.3.354: a host that
+/// answers by itself is to take a call that carries `matched_ask_rule` for one
+/// whose user wants to be asked; `classifier_approvable` is there when one of its
+/// safety checks asks, in a part of a command too).
+fn asked_by(req: &Value) -> AskedBy {
+    let rule = req.get("matched_ask_rule").is_some_and(|r| !r.is_null());
+    let person = req.get("requires_user_interaction") == Some(&Value::Bool(true));
+    let check = req
+        .get("classifier_approvable")
+        .is_some_and(Value::is_boolean);
+    match req.get("decision_reason_type").and_then(Value::as_str) {
+        Some("rule") => AskedBy::Rule,
+        _ if rule => AskedBy::Rule,
+        Some("hook") => AskedBy::Hook,
+        Some("workingDir") => AskedBy::Folders,
+        _ if person => AskedBy::Tool,
+        Some("safetyCheck") => AskedBy::Check,
+        _ if check => AskedBy::Check,
+        _ => AskedBy::Other,
+    }
+}
+
 /// The pending item for a `can_use_tool` request (permission, native
 /// AskUserQuestion, or ExitPlanMode plan approval).
 pub fn item_from_can_use_tool(session_id: &str, req: &Value) -> PendingItem {
@@ -287,6 +310,7 @@ pub fn item_from_can_use_tool(session_id: &str, req: &Value) -> PendingItem {
         questions,
         plan,
         suggestions: pending::suggestions_from_raw(req.get("permission_suggestions")),
+        asked_by: Some(asked_by(req)),
         ..Default::default()
     }
 }
@@ -538,6 +562,7 @@ mod tests {
         assert_eq!(p.agent_id.as_deref(), Some("a1"));
         // session copy + the 2 CLI suggestions
         assert_eq!(p.suggestions.len(), 3);
+        assert_eq!(p.asked_by, Some(AskedBy::Other));
 
         let q = item_from_can_use_tool(
             "s",
@@ -565,6 +590,61 @@ mod tests {
         assert_eq!(e.kind, PendingKind::Elicitation);
         assert_eq!(e.title, "gh asks for input");
         assert_eq!(e.input.unwrap()["requestedSchema"]["type"], "object");
+    }
+
+    /// What has a person asked: Claude Code's own check, or whose wish it is — a
+    /// rule of theirs, a hook, a setting, the tool itself.
+    #[test]
+    fn who_has_a_person_asked_is_told_apart() {
+        let asked = |more: Value| {
+            let mut req = json!({ "tool_name": "Bash", "input": { "command": "git push" } });
+            let more = more.as_object().unwrap().clone();
+            req.as_object_mut().unwrap().extend(more);
+            item_from_can_use_tool("s", &req).asked_by.unwrap()
+        };
+        let rule = json!({ "source": "userSettings", "tool_name": "Bash" });
+        for (more, by) in [
+            (json!({}), AskedBy::Other),
+            (json!({ "decision_reason_type": "other" }), AskedBy::Other),
+            (
+                json!({ "decision_reason_type": "subcommandResults" }),
+                AskedBy::Other,
+            ),
+            (
+                json!({ "decision_reason_type": "safetyCheck" }),
+                AskedBy::Check,
+            ),
+            // … and so it does in a part of a command.
+            (
+                json!({ "decision_reason_type": "subcommandResults", "classifier_approvable": false }),
+                AskedBy::Check,
+            ),
+            (
+                json!({ "decision_reason_type": "safetyCheck", "matched_ask_rule": null }),
+                AskedBy::Check,
+            ),
+            (
+                json!({ "decision_reason_type": 7, "requires_user_interaction": "yes" }),
+                AskedBy::Other,
+            ),
+            (json!({ "decision_reason_type": "rule" }), AskedBy::Rule),
+            // The rule rides beside the check's own words.
+            (
+                json!({ "decision_reason_type": "safetyCheck", "matched_ask_rule": rule }),
+                AskedBy::Rule,
+            ),
+            (json!({ "decision_reason_type": "hook" }), AskedBy::Hook),
+            (
+                json!({ "decision_reason_type": "workingDir" }),
+                AskedBy::Folders,
+            ),
+            (
+                json!({ "decision_reason_type": "safetyCheck", "requires_user_interaction": true }),
+                AskedBy::Tool,
+            ),
+        ] {
+            assert_eq!(asked(more.clone()), by, "{more}");
+        }
     }
 
     #[test]

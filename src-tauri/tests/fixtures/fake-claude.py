@@ -1161,13 +1161,17 @@ def run_turn(msg):
         log({"tool": tool, "behavior": behavior})
         result("tool " + str(behavior), answered)
     elif text.startswith("bash "):
-        # A Bash call as `bash [in <folder>] [ask] <command>`: the host's
-        # PreToolUse callback first, then `can_use_tool` unless it let the
-        # call run (`ask`: all the same). `extra`: another input beside it.
+        # A Bash call as `bash [in <folder>] [ruled] [ask] <command>`: the
+        # host's PreToolUse callback first, then `can_use_tool` unless it let
+        # the call run (`ask`: all the same). `ruled`: an ask rule in the
+        # user's settings has them asked, whatever Claude Code's own check says.
         rest = text[len("bash "):].strip()
         cwd = os.getcwd()
         if rest.startswith("in "):
             cwd, rest = rest[len("in "):].split(" ", 1)
+        ruled = rest.startswith("ruled ")
+        if ruled:
+            rest = rest[len("ruled "):]
         ask_too = rest.startswith("ask ")
         if ask_too:
             rest = rest[len("ask "):]
@@ -1193,6 +1197,8 @@ def run_turn(msg):
                 request["decision_reason_type"] = "safetyCheck"
                 request["decision_reason"] = ("Dangerous rm operation on possibly-empty variable path. "
                                               "Pass a literal path, or guard the value with ${NAME:?}.")
+            if ruled:
+                request["matched_ask_rule"] = {"source": "userSettings", "tool_name": "Bash"}
             _, resp = ask(request)
             behavior = (resp or {}).get("behavior")
         log({"bash": tool_input["command"], "hook": said, "behavior": behavior,

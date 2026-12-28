@@ -425,6 +425,7 @@ async fn a_card_waits_for_a_person_and_a_saved_permission_answers_the_next() {
         remember: Some(Remember {
             scope: RuleScope::Session,
             patterns: Vec::new(),
+            never: false,
         }),
         ..Decision::allow()
     };
@@ -499,6 +500,7 @@ async fn a_permission_saved_for_the_project_settles_the_cards_still_waiting() {
         remember: Some(Remember {
             scope: RuleScope::Project,
             patterns: Vec::new(),
+            never: false,
         }),
         ..Decision::allow()
     };
@@ -878,6 +880,7 @@ fn remember(scope: RuleScope, patterns: &[&str]) -> Decision {
         remember: Some(Remember {
             scope,
             patterns: patterns.iter().map(|p| p.to_string()).collect(),
+            never: false,
         }),
         ..Decision::allow()
     }

@@ -2764,6 +2764,7 @@ async fn handle_cli_request(
         }
         ("can_use_tool", Some(cancel)) => {
             let mut item = protocol::item_from_can_use_tool(&h.id, &req);
+            item.asked_in = h.live().permission_mode.clone();
             let tool_use_id = req.get("tool_use_id").cloned();
             // A role that runs without permission prompts, asked all the
             // same: its team does not wait for ever for somebody.

@@ -151,6 +151,7 @@ async fn allow(st: &AppState, item: &PendingItem, remember: Option<RuleScope>) {
         remember: remember.map(|scope| Remember {
             scope,
             patterns: Vec::new(),
+            never: false,
         }),
         ..Decision::allow()
     };

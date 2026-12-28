@@ -35,6 +35,7 @@ mod relay;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -60,7 +61,7 @@ use super::auth::HookOnly;
 use super::context::ClientContext;
 use super::error::{ApiError, ApiResult};
 use crate::claude::model::{
-    NoticeLevel, PendingItem, PendingKind, PendingSource, QueueStatus, QueuedMessage,
+    AskedBy, NoticeLevel, PendingItem, PendingKind, PendingSource, QueueStatus, QueuedMessage,
     SessionSummary, Surface,
 };
 use crate::pending::{self, Decision};
@@ -892,6 +893,7 @@ fn build_item(
         plan,
         suggestions: pending::suggestions_from_raw(p.permission_suggestions.as_ref()),
         dangerous: false,
+        asked_in: p.permission_mode.clone(),
         ..Default::default()
     };
     // Classify now, on the whole input; the pending store only ever raises
@@ -905,6 +907,20 @@ fn build_item(
         item.input_cut = true;
     }
     item
+}
+
+/// The settings that may hold a rule for a session in `cwd`: each account's, its
+/// project's, and an organization's.
+fn settings_files(state: &AppState, cwd: Option<&str>) -> Vec<PathBuf> {
+    let homes = state.accounts.homes();
+    let mut files: Vec<PathBuf> = homes.iter().map(|(_, h)| h.user_settings()).collect();
+    files.extend(crate::claude::settings::managed_files());
+    let project = cwd.map(pending::rules::project_of);
+    for folder in cwd.into_iter().chain(project.as_deref()) {
+        let dir = Path::new(folder).join(".claude");
+        files.extend(["settings.json", "settings.local.json"].map(|f| dir.join(f)));
+    }
+    files
 }
 
 /// The PermissionRequest answer for a decision. A plain permission is
@@ -977,7 +993,14 @@ async fn permission_request(
         .await
         .map(|s| s.cwd)
         .filter(|c| !c.is_empty());
-    let item = build_item(p, agent, tool_use_id.clone(), cwd.as_deref());
+    let mut item = build_item(p, agent, tool_use_id.clone(), cwd.as_deref());
+    // Where nothing else asks, Claude Code's own check does, or somebody wanted
+    // it to: a hook is not told which, so the settings are read.
+    if crate::claude::owned::is_dangerous_mode(item.asked_in.as_deref()) {
+        let files = settings_files(state, cwd.as_deref());
+        let wish = crate::claude::settings::wish(&files, tool_name);
+        item.asked_by = wish.or(Some(AskedBy::Check));
+    }
     let hold_for = match hold_policy(state, session).await {
         Some(hold) => hold,
         // Nobody would see a card, but a permission answers it at once

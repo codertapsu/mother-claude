@@ -5,11 +5,13 @@
 //! | `GET /api/permissions` | Authed | `{rules: […], paused}` |
 //! | `PATCH /api/permissions` `{paused}` | ManageData (resuming: the dangerous right) | pauses or resumes them all; answers the list |
 //! | `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?, crossing?}` | ManageData and the dangerous right | every session here may talk to the others without asking (Settings › Sessions working together); `201` with the rule |
+//! | … `{kind: "unasked", scope: "computer"}` | the same | *Never ask*: no session here that runs in Bypass permissions is asked what Claude Code still asks there (`pending::unasked`) |
 //! | `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?, crossing?}` | ManageData (a change that allows more: the dangerous right) | the rule as it is now |
 //! | `DELETE /api/permissions/{id}` | ManageData | removes one; answers the list |
 //!
 //! Rules are made by answering a card with `remember` (`pending::respond`),
-//! but one: every session talking to the others, which Settings turns on.
+//! but two that Settings turns on: every session talking to the others, and
+//! no session in Bypass permissions being asked.
 //! Pausing and removing only ever take away, so any paired device that may
 //! manage data does them; resuming and a change that lets a rule allow more
 //! are a standing grant, so they need the dangerous right, as saving one
@@ -88,6 +90,10 @@ pub async fn set_paused(
         require_dangerous(&ctx, "Turning the permissions back on")?;
     }
     state.rules.set_paused(body.paused);
+    if !body.paused {
+        // What nobody wants to be asked about may wait since.
+        crate::pending::settle_unasked(&state).await;
+    }
     let (action, what) = if body.paused {
         ("permission.pause", "paused every permission")
     } else {
@@ -127,39 +133,45 @@ fn saved_by(state: &AppState, ctx: &ClientContext) -> String {
 /// crossing?}`: every session here may read, message, ask and start the
 /// others without asking — with `ungated`, sessions that run without
 /// permission prompts too; with `crossing`, also between Claude and ChatGPT.
-/// A standing grant: the dangerous right. The cards it covers that
+/// `{kind: "unasked", scope: "computer"}`: no session in Bypass permissions is
+/// asked what Claude Code still asks there ([`crate::pending`]'s `unasked`).
+/// Either is a standing grant: the dangerous right. The cards it covers that
 /// wait now are answered.
 pub async fn create(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
     Body(body): Body<CreateBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    if body.kind != RuleKind::Sessions || body.scope != RuleScope::Computer {
+    let never = body.kind == RuleKind::Unasked && !body.ungated && !body.crossing;
+    if !(never || body.kind == RuleKind::Sessions) || body.scope != RuleScope::Computer {
         return Err(ApiError::unprocessable(
             "invalid_permission",
-            "Only talking to other sessions, from every session here, is allowed this way: other \
-             permissions come from Allow for… on a card.",
+            "Only talking to other sessions, from every session here, and never asking sessions \
+             in Bypass permissions are allowed this way: other permissions come from Allow for… \
+             on a card.",
         ));
     }
-    require_dangerous(
-        &ctx,
-        if body.ungated {
-            "Letting sessions talk to sessions that run without permission prompts"
-        } else {
-            "Letting every session talk to the others"
-        },
-    )?;
-    let rule = state.rules.add(rules::sessions_everywhere(
-        body.ungated,
-        body.crossing,
-        &saved_by(&state, &ctx),
-    ));
+    let what = match (never, body.ungated) {
+        (true, _) => "Never asking sessions that run in Bypass permissions",
+        (_, true) => "Letting sessions talk to sessions that run without permission prompts",
+        _ => "Letting every session talk to the others",
+    };
+    require_dangerous(&ctx, what)?;
+    let by = saved_by(&state, &ctx);
+    let rule = state.rules.add(match never {
+        true => rules::unasked_everywhere(&by),
+        false => rules::sessions_everywhere(body.ungated, body.crossing, &by),
+    });
+    let did = match never {
+        true => "turned off every question to sessions in Bypass permissions",
+        false => "let sessions talk to each other without asking",
+    };
     changed(
         &state,
         &ctx,
         "permission.add",
         rules::audit_detail(&rule),
-        "let sessions talk to each other without asking",
+        did,
     );
     crate::pending::settle_covered(&state, &rule).await;
     Ok((StatusCode::CREATED, Json(rules::view(&state, &rule))))

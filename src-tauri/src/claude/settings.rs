@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::home::ClaudeHome;
+use super::model::AskedBy;
 use super::model_list::{Catalog, Model};
 use crate::state::AppState;
 
@@ -103,6 +104,59 @@ pub fn always_thinking_enabled(home: &ClaudeHome) -> Option<bool> {
         *g = Some((path, mtime, value));
     }
     value
+}
+
+/// Whose wish it is, in these settings `files`, that a person is asked about
+/// `tool`: an *ask* rule that names it, whatever else it says, or the setting that
+/// closes what is outside of a session's folders. For a session whose hooks do not
+/// say what asks (a session of its own tells: `matched_ask_rule`).
+pub fn wish(files: &[std::path::PathBuf], tool: &str) -> Option<AskedBy> {
+    let read = |f: &std::path::PathBuf| {
+        let text = std::fs::read_to_string(f).ok()?;
+        let v = serde_json::from_str::<Value>(&text).ok()?;
+        v.get("permissions").cloned()
+    };
+    let all: Vec<Value> = files.iter().filter_map(read).collect();
+    let rules = all.iter().filter_map(|p| p.get("ask")?.as_array());
+    let names = |r: &Value| names_tool(r.as_str().unwrap_or_default(), tool);
+    let closed = |p: &Value| p.get("blockReadsOutsideWorkingDirectories") == Some(&true.into());
+    match rules.flatten().any(names) {
+        true => Some(AskedBy::Rule),
+        false => all.iter().any(closed).then_some(AskedBy::Folders),
+    }
+}
+
+/// The settings an organization puts on this computer, which hold for every
+/// session (as Claude Code reads them: one file, and those of a folder).
+pub fn managed_files() -> Vec<std::path::PathBuf> {
+    let dir = std::path::Path::new(match () {
+        () if cfg!(target_os = "macos") => "/Library/Application Support/ClaudeCode",
+        () if cfg!(windows) => r"C:\Program Files\ClaudeCode",
+        () => "/etc/claude-code",
+    });
+    let more = std::fs::read_dir(dir.join("managed-settings.d"));
+    let more = more.into_iter().flatten().flatten().map(|e| e.path());
+    let more = more.filter(|p| p.extension().is_some_and(|x| x == "json"));
+    more.chain([dir.join("managed-settings.json")]).collect()
+}
+
+/// Whether a permission rule (`Bash(git push:*)`, `Edit`, `mcp__gh__*`) is about
+/// `tool`: a rule for `Edit` is about every tool that changes a file, one for
+/// `Read` about every tool that reads one, one for `Bash` about what `Monitor` runs
+/// too, one for a server about its tools.
+fn names_tool(rule: &str, tool: &str) -> bool {
+    let named = rule.split('(').next().unwrap_or_default().trim();
+    let family = match tool {
+        "Write" | "MultiEdit" | "NotebookEdit" => "Edit",
+        "Grep" | "Glob" | "LS" => "Read",
+        "Monitor" => "Bash",
+        _ => tool,
+    };
+    let of_server = named.starts_with("mcp__") && tool.starts_with(&format!("{named}__"));
+    match named.strip_suffix('*') {
+        Some(start) => tool.starts_with(start),
+        None => !named.is_empty() && (named == tool || named == family || of_server),
+    }
 }
 
 /// ~/.claude.json `additionalModelOptionsCache` (and `modelAccessCache`) →
@@ -321,6 +375,56 @@ pub fn trusted_projects(home: &ClaudeHome) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A user who told Claude Code to ask about a tool is asked about it, as far
+    /// as the rule's name says, or closed what is outside of a session's folders;
+    /// nothing is made of a file that is none.
+    #[test]
+    fn who_wants_to_be_asked_is_read_from_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let rules = r#"{"permissions":{"ask":["Bash(git push:*)","Edit(.claude/**)",
+            "mcp__gh__*","mcp__studio",7],"deny":["WebFetch"],"allow":["Read"]}}"#;
+        let files = [
+            dir.path().join("none.json"),
+            file("odd.json", "{ not json"),
+            file("other.json", r#"{"permissions":{"ask":"Read"}}"#),
+            file("settings.json", rules),
+        ];
+        for tool in [
+            "Bash",
+            "Monitor",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "mcp__gh__merge",
+            "mcp__studio__x",
+        ] {
+            assert_eq!(wish(&files, tool), Some(AskedBy::Rule), "{tool}");
+        }
+        for tool in [
+            "PowerShell",
+            "Read",
+            "Grep",
+            "WebFetch",
+            "mcp__studios__x",
+            "mcp__g",
+            "",
+        ] {
+            assert_eq!(wish(&files, tool), None, "{tool}");
+        }
+        assert_eq!(wish(&files[..3], "Read"), None);
+        let key = r#"{"permissions":{"blockReadsOutsideWorkingDirectories":true}}"#;
+        let closed = [file("closed.json", key)];
+        assert_eq!(wish(&closed, "Bash"), Some(AskedBy::Folders));
+        let open = [file("open.json", &key.replace("true", "false"))];
+        assert_eq!(wish(&open, "Bash"), None);
+        assert!(names_tool("Read", "Grep") && names_tool("*", "Bash"));
+    }
 
     #[test]
     fn parses_model_and_effort_from_settings() {

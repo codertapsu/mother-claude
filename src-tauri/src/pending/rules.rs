@@ -21,7 +21,10 @@
 //! nor anything while the rules are paused. The one exception is talking
 //! to a session that runs without permission prompts: a rule for talking to
 //! other sessions that says so (`ungated`, saved only with the dangerous
-//! right) covers it. What goes between Claude and ChatGPT leaves for the
+//! right) covers it; and what Claude Code itself still asks in Bypass
+//! permissions, where the user never wants to be asked (`RuleKind::Unasked`,
+//! read by [`super::unasked`] alone). What goes between Claude and ChatGPT
+//! leaves for the
 //! other one's company, so only a rule that says so (`crossing`, saved from
 //! a card that said it, or in Settings) covers that either. Answering a card
 //! with `remember` makes one: for one
@@ -208,7 +211,7 @@ pub fn pattern_kind(kind: RuleKind, tool: Option<&str>) -> Option<PatternKind> {
     match kind {
         RuleKind::Run => Some(PatternKind::Command),
         RuleKind::Sessions => Some(PatternKind::Session),
-        RuleKind::Task => None,
+        RuleKind::Task | RuleKind::Unasked => None,
         RuleKind::Tool => match tool? {
             "Bash" | "PowerShell" => Some(PatternKind::Command),
             "Edit" | "Read" => Some(PatternKind::Path),
@@ -477,6 +480,12 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
                 return r.scope == RuleScope::Session && between_applies(r, a);
             }
         }
+        // Whatever the call is: [`super::unasked`] says which may go so.
+        RuleKind::Unasked => {
+            if r.machine.is_some() || r.tool.is_some() {
+                return false;
+            }
+        }
     }
     let here = match r.scope {
         RuleScope::Session => r.session.as_deref() == Some(a.session),
@@ -510,6 +519,7 @@ pub fn what(kind: RuleKind, tool: Option<&str>, machine_name: &str) -> String {
         RuleKind::Run => format!("commands on {machine_name}"),
         RuleKind::Task => format!("tasks on {machine_name}"),
         RuleKind::Sessions => "talking to other sessions".into(),
+        RuleKind::Unasked => "never asking in Bypass permissions".into(),
         RuleKind::Tool => match tool.unwrap_or_default() {
             "Bash" => "commands".into(),
             "PowerShell" => "PowerShell commands".into(),
@@ -564,7 +574,7 @@ pub fn describe(r: &Rule) -> String {
         (_, RuleScope::Session) => "in this session".to_string(),
         (_, RuleScope::Project) if !r.project_name.is_empty() => format!("in {}", r.project_name),
         (_, RuleScope::Project) => "in this project".to_string(),
-        (RuleKind::Tool, RuleScope::Computer) => format!(
+        (RuleKind::Tool | RuleKind::Unasked, RuleScope::Computer) => format!(
             "everywhere on this {}",
             crate::claude::paths::machine_noun()
         ),
@@ -965,10 +975,46 @@ pub fn rule_from_offer(
     })
 }
 
+/// *Never ask*, from a card of a session in Bypass permissions (`offer`):
+/// for that session, or every one of its project. For the whole computer it is
+/// chosen in Settings ([`unasked_everywhere`]).
+pub fn never_ask(offer: &GrantOffer, rem: &super::Remember, by: &str) -> Result<Rule, RuleError> {
+    let why = match (offer.unasked, rem.scope) {
+        (false, _) => {
+            "Only what Claude Code asks a session in Bypass permissions can go without asking, and \
+             never what touches Mother Claude's own data."
+        }
+        (_, RuleScope::Computer) => "For every session here, turn it on in Settings.",
+        _ if !rem.patterns.is_empty() => "Never asking takes no patterns.",
+        _ => "",
+    };
+    if !why.is_empty() {
+        return Err(RuleError::Invalid(why.into()));
+    }
+    let plain = GrantOffer {
+        kind: RuleKind::Unasked,
+        tool: None,
+        blocked: None,
+        machine: None,
+        machine_name: None,
+        ..offer.clone()
+    };
+    rule_from_offer(&plain, rem.scope, &[], by)
+}
+
+/// *Never ask*, for every session on this computer that runs in Bypass
+/// permissions (Settings).
+pub fn unasked_everywhere(by: &str) -> Rule {
+    Rule {
+        kind: RuleKind::Unasked,
+        ..sessions_everywhere(false, false, by)
+    }
+}
+
 /// Every session on this computer may talk to the others without asking
 /// (Settings › Sessions working together) — `ungated`: sessions that run
 /// without permission prompts too; `crossing`: also between Claude and
-/// ChatGPT. The one permission made without a card.
+/// ChatGPT. Made without a card, as [`unasked_everywhere`] is.
 pub fn sessions_everywhere(ungated: bool, crossing: bool, by: &str) -> Rule {
     Rule {
         id: new_rule_id(),
@@ -1137,6 +1183,7 @@ fn readable(r: &Rule) -> bool {
                 && r.tool.is_none()
                 && (r.patterns.is_empty() || r.scope == RuleScope::Session)
         }
+        RuleKind::Unasked => r.machine.is_none() && r.tool.is_none(),
     };
     let patterns_ok = clean_patterns(pattern_kind(r.kind, r.tool.as_deref()), &r.patterns)
         .is_ok_and(|c| c == r.patterns);
@@ -1332,6 +1379,11 @@ impl Rules {
     pub fn would_cover(&self, ask: &Ask) -> bool {
         let k = self.lock();
         !k.paused && k.rules.iter().any(|r| applies(r, ask))
+    }
+
+    /// Whether there is a rule for `ask`, paused or not.
+    pub fn has(&self, ask: &Ask) -> bool {
+        self.lock().rules.iter().any(|r| applies(r, ask))
     }
 
     /// Keeps `rule` — or the one there already naming the same thing, the

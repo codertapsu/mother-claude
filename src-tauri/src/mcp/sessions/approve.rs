@@ -287,6 +287,7 @@ pub(crate) fn item(c: &Card) -> PendingItem {
                     name: t.name.clone(),
                     ungated: c.dangerous.is_some() || c.caller_unprompted,
                 }),
+            ..Default::default()
         }),
         ..Default::default()
     }

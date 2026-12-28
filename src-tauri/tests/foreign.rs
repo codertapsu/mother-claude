@@ -379,6 +379,60 @@ async fn a_disconnected_hook_withdraws_its_card() {
     .await;
 }
 
+/// *Never ask* (docs/PERMISSIONS.md), for a session started in a terminal: what
+/// Claude Code still asks it in Bypass permissions goes back as a yes at once, to
+/// a headless run too, whose card nobody would see — but not what the user's own
+/// settings say to ask about, which Claude Code does not tell a hook.
+#[tokio::test]
+async fn a_session_started_elsewhere_is_never_asked_where_its_user_says_so() {
+    let (base, st) = boot().await;
+    foreign_session(&st, S, Surface::Terminal, "cli").await;
+    let never = mother_claude_lib::pending::rules::unasked_everywhere("Mac");
+    let never = st.rules.add(never);
+    let ask = |mode: &str, tool: &str, input: Value| {
+        let call = json!({ "tool_name": tool, "tool_input": input, "permission_mode": mode });
+        ev("PermissionRequest", call)
+    };
+    let risky = |mode: &str| ask(mode, "Bash", json!({ "command": "claude mcp list" }));
+    let behavior = |out: &Value| out["hookSpecificOutput"]["decision"]["behavior"].clone();
+    // One that is asked about: its card, denied here.
+    let asked = |body: Value| {
+        let (base, st) = (base.clone(), st.clone());
+        async move {
+            let held = permission_request(&base, &st, body);
+            wait_for("a card", || !st.pending.list(S).is_empty()).await;
+            let card = st.pending.list(S).remove(0);
+            let no = json!({ "requestId": card.id, "decision": "deny" });
+            assert_eq!(respond(&base, &st, no).await.status(), StatusCode::OK);
+            held.await.unwrap();
+            card
+        }
+    };
+
+    let out = hook(&base, &st, risky("bypassPermissions")).await;
+    assert_eq!(behavior(&out), "allow", "{out}");
+    assert!(st.pending.list(S).is_empty());
+    assert_eq!(asked(risky("default")).await.still_asks, None);
+
+    let settings = r#"{ "permissions": { "ask": ["Bash(claude mcp:*)"] } }"#;
+    std::fs::write(st.home.user_settings(), settings).unwrap();
+    let card = asked(risky("bypassPermissions")).await;
+    assert_eq!(card.still_asks.as_deref(), Some("rule"));
+    let edit = json!({ "file_path": "/tmp/x/.claude/settings.json", "old_string": "a" });
+    let out = hook(&base, &st, ask("bypassPermissions", "Edit", edit)).await;
+    assert_eq!(behavior(&out), "allow", "another tool: {out}");
+    std::fs::remove_file(st.home.user_settings()).unwrap();
+
+    foreign_session(&st, S, Surface::Sdk, "sdk-cli").await;
+    let out = hook(&base, &st, risky("bypassPermissions")).await;
+    assert_eq!(behavior(&out), "allow", "{out}");
+    st.rules.remove(&never.id).unwrap();
+    assert_eq!(
+        hook(&base, &st, risky("bypassPermissions")).await,
+        json!({})
+    );
+}
+
 #[tokio::test]
 async fn owned_and_headless_sessions_are_not_held() {
     let (base, st) = boot().await;

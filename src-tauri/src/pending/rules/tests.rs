@@ -547,6 +547,7 @@ fn remember(scope: RuleScope, patterns: &[&str]) -> Decision {
         remember: Some(Remember {
             scope,
             patterns: patterns.iter().map(|p| p.to_string()).collect(),
+            never: false,
         }),
         ..Decision::allow()
     }

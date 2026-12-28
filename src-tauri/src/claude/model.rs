@@ -975,6 +975,36 @@ pub struct PendingItem {
     /// it, and nothing is allowed by what it seems to say.
     #[serde(skip)]
     pub input_cut: bool,
+    /// The permission mode its session runs in as Claude Code asks, as far as
+    /// the channel knows it (`pending::unasked`).
+    #[serde(skip)]
+    pub asked_in: Option<String>,
+    /// What has a person asked, as far as the channel knows it.
+    #[serde(skip)]
+    pub asked_by: Option<AskedBy>,
+    /// Why it asks although its user never wants to be asked: a word of
+    /// `pending::unasked::still_asks`, which a page puts in its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_asks: Option<String>,
+}
+
+/// What has a person asked about a tool's call in a mode that otherwise asks
+/// nobody: Claude Code's own safety check, or somebody who said so on purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedBy {
+    /// Claude Code's safety check (`rm -rf "$DIR"/*`).
+    Check,
+    /// An *ask* rule in Claude Code's settings.
+    Rule,
+    /// A hook: the user's, a plugin's, or the guard's of a team.
+    Hook,
+    /// The setting that closes what is outside of the session's folders.
+    Folders,
+    /// The tool: a person has to answer on its own card.
+    Tool,
+    /// Something else it says, or nothing: an organization's limit, a file's
+    /// first way to a connector, a message to another computer.
+    Other,
 }
 
 /// What a permission rule allows (`pending::rules`).
@@ -992,6 +1022,9 @@ pub enum RuleKind {
     /// Talking to other sessions (`session_read`, `session_send`,
     /// `session_ask`, `session_start`): here or on another computer.
     Sessions,
+    /// *Never ask*: what Claude Code itself still asks a session that runs in
+    /// Bypass permissions, dangerous or not (`pending::unasked`).
+    Unasked,
 }
 
 /// What a rule's patterns name.
@@ -1067,6 +1100,11 @@ pub struct GrantOffer {
     /// offered as *with this session only* (both ways).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub with: Option<TalkWith>,
+    /// Claude Code's own check asked it of a session in Bypass permissions:
+    /// its session, or its project's, can go on without being asked at all
+    /// (`remember.never`), also when nothing else about it can be remembered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
 }
 
 /// The other session of a permission between two sessions
