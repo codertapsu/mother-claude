@@ -229,24 +229,38 @@ does. The router still chooses its model and effort on the lead's computer.
 
 In order of precedence:
 
-1. **Your override** (`TaskFacts.userOverride`, on the task or the role):
-   always wins, Fable included. Reason: "set by you".
-2. **Escalation**: the task's own steps (`TaskFacts.escalation`) or its class's
+1. **What you chose for the task** (`TaskFacts.userOverride`: `model` on
+   `POST` or `PATCH /api/teams/{id}/tasks…`; no page asks for it): always
+   wins, Fable included. Reason: "set by you".
+2. **What you chose for its role in that team** (`TaskFacts.roleChoice`: a
+   model, an effort or both, as the team started or since;
+   [TEAMS.md](TEAMS.md#what-a-role-runs-with)), the lead's too. It holds for
+   every task of the role, whatever its class, its failed gates or a budget
+   say. What you left open is chosen by the rest: beside a model of yours only
+   the effort (the nearest that model takes), beside an effort of yours only
+   the model. Reasons: "chosen by you for this role", "the model chosen by you
+   for this role; the effort: …".
+3. **Escalation**: the task's own steps (`TaskFacts.escalation`) or its class's
    steps in this project, whichever is higher, climb the ladder from the base
    choice (the highest rung at or below it). The ladder climbs effort before
    model. Fable rungs are skipped unless `fableOnEscalation`.
-3. **The budget gate**, for Opus-tier work (Opus and Fable): while the account's
+4. **The budget gate**, for Opus-tier work (Opus and Fable): while the account's
    Opus weekly window (`seven_day_opus`; the weekly window when the plan has no
    Opus one) is at `opusGatePct` or more, or the project's daily budget is
    `budgets.nearPct` spent, the task runs on `gateChoice` (Sonnet at high
-   effort). Fable from anything but your override runs as Opus at the same
-   effort. Escalation (2) comes before the gate: a task that failed its gates
-   keeps the stronger model.
-4. **The task class** → the policy's model and effort.
-5. **The role's default**, else Sonnet at medium.
+   effort). Fable from anything but a choice of yours (1, 2) runs as Opus at
+   the same effort. Escalation (3) comes before the gate: a task that failed
+   its gates keeps the stronger model.
+5. **The task class** → the policy's model and effort.
+6. **The role's default** — what its template names —, else Sonnet at medium.
 
 A team that wants a first version soon (docs/TEAMS.md) works at high effort at
-most: `TaskFacts.effortCap` lowers what 2 to 5 chose, never your override.
+most: `TaskFacts.effortCap` lowers what 3 to 6 chose, never an effort you
+chose.
+
+`router::would_choose` says the same of a team nobody started yet, and notes
+no decision: the start sheet shows it for each role (`POST /api/teams/models`,
+docs/TEAMS.md).
 
 Default policy (`routing-policy.json`, the plan's first template):
 

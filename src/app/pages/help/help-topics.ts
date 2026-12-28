@@ -3757,7 +3757,8 @@ const TOPICS: HelpTopicSource[] = [
           'Under **How careful**, choose **Its usual care**, or **A first version soon** for something you want to try first (below).',
           "Under **Each goal's plan**, choose **Ask me** to approve each goal's plan before its tasks start, or **Go ahead** to let the lead start them. The template decides which is chosen first; the built-in ones ask you.",
           "Under **Each goal's final review**, choose **Ask me** to give each goal's final verdict yourself once its tasks are done, before the lead finishes it, or **Go ahead** to leave it to the team. The built-in ones ask you.",
-          "Under **Roles**, change a role's **Model** (picked from what Claude Code or ChatGPT offers you), **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
+          'Under **Roles**, the line under each name says what the role really runs with, and why. Change its **Model** (picked from what Claude Code or ChatGPT offers you), **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like: what you choose holds in this team. With several accounts, **Advanced** gives a role an account of its own.',
+          'To change anything else of the template for this team alone, press **Change more for this team…** (below).',
           'If the template comes with **Routines**, tick the ones the team should file on its board at their times; none is ticked at first.',
           'Press **Start the team**.',
         ],
@@ -3774,11 +3775,27 @@ const TOPICS: HelpTopicSource[] = [
         links: [{ label: 'Open Teams', path: '/teams' }],
       },
       {
+        heading: 'Change the template for one team',
+        intro:
+          'A template holds your usual settings. Each team you start from it can have others, and the template stays as it is.',
+        steps: [
+          'In **Start a team**, press **Change more for this team…**. The template opens as a diagram, as this team would have it.',
+          'Select a role to change its instructions, files, budget, kinds of tasks and the rest, or add and delete roles. Select **Review**, **Merge** or nothing for the reviews, the checks and the settings of the team.',
+          'Press **Use for this team**. The sheet says **Changed for this team**; **Undo the changes** goes back to the template.',
+          'Press **Start the team**.',
+        ],
+        points: [
+          "A **Model** or an **Effort** you choose for a role holds for every task of that role in this team, the lead's too.",
+          'Where you choose nothing, the field says **By your rules**: the rules under **Teams › Capacity › Models** choose by the kind of each task. The model and effort a template names are used only where those rules say nothing.',
+          'While the team runs, **Change the team** changes the same settings (below).',
+        ],
+      },
+      {
         heading: 'A first version soon, or with care',
         intro:
           'A team reads every finished task before the next one builds on it. That finds mistakes early, and it takes time: most of a large goal is one task waiting for another.',
         points: [
-          '**A first version soon** leaves that out: the lead plans the smallest version that works from end to end, a finished task counts at once, and the whole is reviewed once, at the end. Everyone works at high effort at most, and small flaws are named instead of fixed. Checks Mother Claude runs go on as ever.',
+          '**A first version soon** leaves that out: the lead plans the smallest version that works from end to end, a finished task counts at once, and the whole is reviewed once, at the end. Everyone works at high effort at most, unless you choose more for a role, and small flaws are named instead of fixed. Checks Mother Claude runs go on as ever.',
           "Choose it when you start the team, or press **Aim for a first version soon** on the page of a team that runs: its roles hear so at once. **Its usual care again** brings the reviews back for every task finished from then on. It is not remembered for the template's next team.",
           "What makes a team slow is mostly not its number of roles: **max** effort (**Teams › Capacity › Models**), many tasks in a row for one role, and a reviewer who reads everything at that effort. A goal's sheet shows which it was, under **Where the time went**.",
           'A job of a few hours is often done sooner by one session. A team pays off when several parts can be built side by side, or when the work must be checked by somebody who did not write it.',
@@ -3890,7 +3907,7 @@ const TOPICS: HelpTopicSource[] = [
           'Change its **Priority**, its **Role** or what it **Builds on (task numbers)** until it ends.',
           'Type a **Note to the session** and press **Add note**.',
           "Press **Unblock** on a blocked task, or **Answer** when its holder needs something (below). One that waits for its goal's plan or for the tasks it builds on starts by itself, once the plan is approved and those tasks are done and merged.",
-          "In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it. With review stages, **Accept outright** ends its review at every stage, and at a stage that is yours or the lead's you give your verdict instead (below).",
+          "In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it; it is not offered for a role whose model and effort you chose. With review stages, **Accept outright** ends its review at every stage, and at a stage that is yours or the lead's you give your verdict instead (below).",
           "Under **Result**, a finished task shows its holder's **Concerns** and **Evidence, as the role reported it**: each command it ran, with its exit code and what it printed. Mother Claude ran none of it. A gate Mother Claude ran itself shows apart, under **Evidence, run by Mother Claude**.",
           "Under **Acceptance**, each criterion shows the answer its role gave when it finished: **Passed**, **Failed**, **Blocked** or **Not run**, with what showed it. Like its evidence, the answers are the role's claim.",
           '**What it changed, read by Mother Claude** gives the files and lines its work changed, as Mother Claude read them itself when it finished, and names the files its task does not.',
@@ -3939,7 +3956,7 @@ const TOPICS: HelpTopicSource[] = [
           'Approved at the last stage, the task is done. Changes send it back to its role with the findings; done again, it comes back to the stage that sent it.',
           "A stage with **Only when these files change** takes only a task whose change touches one of those files, such as `server/auth/`, and lets the others go on to the next stage; a task whose change Mother Claude could not read goes through it, to be safe. A goal's final review goes through every stage.",
           'A stage marked **Only a goal’s final review** takes no task: a tester on Windows, for instance, tries the finished goal once instead of every task.',
-          "After the template's rounds (three unless it says otherwise), a new session of its role takes the task over, on a stronger model, for two more rounds. Sent back after those, it waits for the lead's ruling.",
+          "After the template's rounds (three unless it says otherwise), a new session of its role takes the task over, on a stronger model unless you chose the role's, for two more rounds. Sent back after those, it waits for the lead's ruling.",
           "A task's sheet says the stage and round it is at and who reviews it there, and lists the **Verdicts** with their findings.",
           "Under **What it changed**, press **Show what it changed** for the files the task's work changed, the lines added and removed and its commits, then a file to read its changes. Once a verdict was given, **Since the last verdict** shows only what changed after it.",
           'Without stages, the lead reviews each finished task as before, unless the template says the team reviews nothing.',
@@ -4228,7 +4245,7 @@ const TOPICS: HelpTopicSource[] = [
           "Press **Save changes**. When the change has Mother Claude run a new command, the gate's or a check's, **Run it and save** shows every command first.",
         ],
         points: [
-          'A role whose session runs takes the change at its next start, told its whole new instructions. A role moves to another folder, computer or account, or goes, only once its session stopped and nothing of it runs or waits.',
+          'A role whose session runs takes another model or effort at once, and it holds from then on; **By your rules** gives the choice back to your model rules. It takes any other change at its next start, told its whole new instructions. A role moves to another folder, computer or account, or goes, only once its session stopped and nothing of it runs or waits.',
           'It takes the desktop or a paired device; a role without permission prompts, a role moved to another computer or a gate or checks Mother Claude runs also takes the dangerous right.',
           "Each save keeps the team's settings as they were, the last 20: **Earlier versions**, in the team's diagram, lists them with the change that replaced each, and **Go back to this** loads one, to save as any change.",
         ],
@@ -4439,7 +4456,7 @@ const TOPICS: HelpTopicSource[] = [
           "What fails on one system goes back to its role with that system's output.",
           'While the Windows computer is off, its checks and its roles wait. You may go on without its checks, and the goal then says so for good.',
           'To get installers back, press **Change the team**, open **Merge**, and on the two checks of the whole change name them under **Files to bring back**, such as `dist/*.dmg` and `dist/*.exe`.',
-          'The checks run `npm install-test`, which installs what the project needs and then runs its tests. For a project without npm, duplicate the template and change the command.',
+          'The checks run `npm install-test`, which installs what the project needs and then runs its tests. For a project without npm, change the command under **Change more for this team…** as you start it.',
         ],
         links: [
           { label: 'See Pair your computers', path: '/help/machines-pair' },
@@ -4588,6 +4605,7 @@ const TOPICS: HelpTopicSource[] = [
           'Press **Save the policy**.',
         ],
         points: [
+          'What you choose for a role comes first, as you start a team or change it. This policy chooses the rest, and the model and effort a template names are used only for a class it says nothing about.',
           'Each model is picked from the ones Claude Code lists. **Always the newest** follows new releases; a model chosen by its id stays that one.',
           '**Reset to defaults** puts the policy back.',
           'A phone shows the policy; it is edited in the desktop app.',

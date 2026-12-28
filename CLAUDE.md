@@ -163,10 +163,22 @@ sessions do them, each in its role's folder (`Team::folder_of`; the
 scheduler counts it there, `Team::project_of`). A folder is in one team at a
 time and a team's folders on one computer never overlap (`409
 folder_in_team`, `422 folder_overlap`); a role whose optional folder was
-left out never starts and gets no task. **A running team changes** through
+left out never starts and gets no task. **What you choose for a role in a team holds** (its
+model, its effort: `overrides` as it starts, or an edit since;
+`Team::chosen_for`, `TaskFacts::role_choice`): only what you choose for one
+task ranks above it, and the routing policy chooses what you left open — a
+template's own model and effort are defaults, asked only where the policy
+says nothing. Never let a rule replace such a choice, or a page show one
+that would not hold: the start sheet says what each role would really run
+with (`POST /api/teams/models`, `router::would_choose`). **A start may bring
+the template changed for that team alone** (`adapted`,
+`routes::template_of`: `ManageData`, checked as a save; the saved one is
+never written; *Change more for this team…*). **A running team changes** through
 `orchestration::roster` (roles added, changed, removed; its settings —
 `ManageData`, the dangerous right where a start would need it, the editor
-then its starter): a role takes a change at its next start, told its whole
+then its starter): a role takes another model or effort at once
+(`launcher::tune_role`; one that is starting as soon as it runs,
+`catch_up`), any other change at its next start, told its whole
 charter (`RoleSlot.charter_changed`), and moves or goes only while nothing
 of it runs or waits (`409 role_busy`); an edit and a start share one lock
 (`Teams::edit`, `Teams::claim_start`); each edit keeps the settings it
@@ -229,8 +241,8 @@ rule a running role has not heard.
 **A first version soon** (`Team::quick`, `quick` at the start or `PUT
 /api/teams/{id}/quick`, `ManageData`): no task goes through a review stage
 (`ReviewRule::quick`), the goal's final review through all of them, nobody
-works above `QUICK_EFFORT` (`TaskFacts::effort_cap`; your override on a task
-wins), and each role is told what to leave for later (`Charter::pace`; a
+works above `QUICK_EFFORT` (`TaskFacts::effort_cap`; an effort you chose for a
+task or a role wins), and each role is told what to leave for later (`Charter::pace`; a
 change is told at once, `charter::pace_told`). **A role's running session
 takes the model and effort chosen for its next task** (`launcher::tune`,
 before the packet; elsewhere through its message route), never over what a

@@ -841,7 +841,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Ở **Mức cẩn thận**, chọn **Cẩn thận như thường lệ**, hoặc **Sớm có bản đầu tiên** cho thứ bạn muốn dùng thử trước (bên dưới).',
           'Ở **Kế hoạch của mỗi mục tiêu**, chọn **Hỏi tôi** để tự duyệt kế hoạch của từng mục tiêu trước khi các tác vụ của nó bắt đầu, hoặc **Cứ tiến hành** để trưởng nhóm tự cho chúng bắt đầu. Mẫu quyết định lựa chọn ban đầu; các mẫu có sẵn đều hỏi bạn.',
           'Ở **Lần xem xét cuối của mỗi mục tiêu**, chọn **Hỏi tôi** để tự đưa ra kết luận cuối cho từng mục tiêu khi các tác vụ của nó đã xong, trước khi trưởng nhóm hoàn tất nó, hoặc **Cứ tiến hành** để nhóm tự quyết. Các mẫu có sẵn đều hỏi bạn.',
-          'Ở **Vai trò**, đổi **Mô hình** (chọn trong những gì Claude Code hoặc ChatGPT cung cấp cho bạn), **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
+          'Ở **Vai trò**, dòng dưới mỗi tên cho biết vai trò đó thực sự chạy bằng gì, và vì sao. Đổi **Mô hình** (chọn trong những gì Claude Code hoặc ChatGPT cung cấp cho bạn), **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của nó nếu muốn: điều bạn chọn có hiệu lực trong nhóm này. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
+          'Để đổi bất cứ điều gì khác của mẫu chỉ cho nhóm này, nhấn **Thay đổi thêm cho nhóm này…** (bên dưới).',
           'Nếu mẫu có sẵn **Tác vụ định kỳ**, hãy đánh dấu những cái nhóm sẽ tạo trên bảng vào đúng giờ của chúng; ban đầu không cái nào được đánh dấu.',
           'Nhấn **Bắt đầu nhóm**.',
         ],
@@ -858,11 +859,27 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         links: [{ label: 'Mở Nhóm', path: '/teams' }],
       },
       {
+        heading: 'Thay đổi mẫu cho riêng một nhóm',
+        intro:
+          'Một mẫu giữ các thiết lập thường dùng của bạn. Mỗi nhóm bạn bắt đầu từ mẫu có thể có thiết lập khác, và mẫu vẫn giữ nguyên.',
+        steps: [
+          'Trong **Bắt đầu một nhóm**, nhấn **Thay đổi thêm cho nhóm này…**. Mẫu mở ra dưới dạng sơ đồ, như nhóm này sẽ có.',
+          'Chọn một vai trò để đổi chỉ dẫn, các tệp, ngân sách, loại tác vụ và những thứ khác của nó, hoặc thêm và xóa vai trò. Chọn **Xem xét**, **Gộp** hoặc không chọn gì để đổi các bước xem xét, các lệnh kiểm tra và thiết lập của nhóm.',
+          'Nhấn **Dùng cho nhóm này**. Bảng bắt đầu ghi **Đã thay đổi cho nhóm này**; **Hoàn tác thay đổi** đưa về như mẫu.',
+          'Nhấn **Bắt đầu nhóm**.',
+        ],
+        points: [
+          '**Mô hình** hoặc **Mức nỗ lực** bạn chọn cho một vai trò có hiệu lực với mọi tác vụ của vai trò đó trong nhóm này, kể cả trưởng nhóm.',
+          'Khi bạn không chọn gì, ô đó ghi **Theo quy tắc**: các quy tắc ở **Nhóm › Công suất › Mô hình** chọn theo loại của từng tác vụ. Mô hình và mức nỗ lực mà mẫu nêu chỉ được dùng khi các quy tắc đó không nói gì.',
+          'Khi nhóm đang chạy, **Thay đổi nhóm** đổi được cùng những thiết lập đó (bên dưới).',
+        ],
+      },
+      {
         heading: 'Sớm có bản đầu tiên, hay cẩn thận',
         intro:
           'Một nhóm đọc từng tác vụ đã xong trước khi tác vụ sau dựa vào nó. Cách này tìm ra lỗi sớm, nhưng mất thời gian: phần lớn một mục tiêu lớn là tác vụ này chờ tác vụ kia.',
         points: [
-          '**Sớm có bản đầu tiên** bỏ bước đó: trưởng nhóm lên kế hoạch cho phiên bản nhỏ nhất chạy được từ đầu đến cuối, một tác vụ xong là được tính ngay, và toàn bộ được xem xét một lần, ở cuối. Mọi vai trò làm việc ở mức nỗ lực cao là tối đa, và lỗi nhỏ được nêu ra thay vì sửa. Các lệnh kiểm tra do Mother Claude chạy vẫn như thường.',
+          '**Sớm có bản đầu tiên** bỏ bước đó: trưởng nhóm lên kế hoạch cho phiên bản nhỏ nhất chạy được từ đầu đến cuối, một tác vụ xong là được tính ngay, và toàn bộ được xem xét một lần, ở cuối. Mọi vai trò làm việc ở mức nỗ lực cao là tối đa, trừ khi bạn chọn cao hơn cho một vai trò, và lỗi nhỏ được nêu ra thay vì sửa. Các lệnh kiểm tra do Mother Claude chạy vẫn như thường.',
           'Chọn nó khi bắt đầu nhóm, hoặc nhấn **Hướng tới sớm có bản đầu tiên** trên trang của một nhóm đang chạy: các vai trò của nhóm biết ngay. **Trở lại cẩn thận như thường lệ** đưa các bước xem xét trở lại cho mọi tác vụ xong từ lúc đó. Lựa chọn này không được nhớ cho nhóm sau của mẫu.',
           'Điều làm một nhóm chậm thường không phải là số vai trò: đó là mức nỗ lực **max** (**Nhóm › Công suất › Mô hình**), nhiều tác vụ nối tiếp nhau cho một vai trò, và một người xem xét đọc mọi thứ ở mức đó. Trang của mục tiêu cho biết đó là gì, ở **Thời gian đã đi vào đâu**.',
           'Một việc vài giờ thường được một phiên làm xong sớm hơn. Một nhóm có lợi khi nhiều phần có thể làm song song, hoặc khi công việc phải được kiểm tra bởi ai đó không viết ra nó.',
@@ -974,7 +991,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Đổi **Ưu tiên**, **Vai trò** hoặc **Dựa trên (số của các tác vụ)** của tác vụ khi nó chưa kết thúc.',
           'Nhập **Ghi chú cho phiên** và nhấn **Thêm ghi chú**.',
           'Nhấn **Bỏ chặn** trên tác vụ bị chặn, hoặc **Trả lời** khi phiên giữ nó cần điều gì đó (bên dưới). Tác vụ đang chờ kế hoạch của mục tiêu hoặc chờ các tác vụ mà nó dựa trên sẽ tự bắt đầu, khi kế hoạch được duyệt và các tác vụ đó đã xong và được gộp.',
-          'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước. Khi có các bước xem xét, **Chấp nhận luôn** kết thúc việc xem xét ở mọi bước, còn ở bước của bạn hoặc của trưởng nhóm, bạn đưa ra kết luận thay vào đó (bên dưới).',
+          'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước; lựa chọn này không có với vai trò mà bạn đã chọn mô hình và mức nỗ lực. Khi có các bước xem xét, **Chấp nhận luôn** kết thúc việc xem xét ở mọi bước, còn ở bước của bạn hoặc của trưởng nhóm, bạn đưa ra kết luận thay vào đó (bên dưới).',
           'Ở **Kết quả**, tác vụ đã xong hiện **Điều còn băn khoăn** và **Bằng chứng, theo báo cáo của vai trò** của phiên giữ nó: từng lệnh nó đã chạy, kèm mã thoát và những gì lệnh in ra. Mother Claude không chạy lệnh nào trong số đó. Cổng kiểm tra mà Mother Claude tự chạy nằm riêng, ở **Bằng chứng, do Mother Claude chạy**.',
           'Ở **Tiêu chí nghiệm thu**, mỗi tiêu chí hiện câu trả lời mà vai trò đưa ra khi làm xong: **Đạt**, **Thất bại**, **Bị chặn** hoặc **Chưa chạy**, kèm điều đã cho thấy nó. Cũng như bằng chứng, các câu trả lời là lời khẳng định của vai trò.',
           '**Những gì nó đã thay đổi, do Mother Claude đọc** cho biết các tệp và số dòng mà kết quả của nó đã thay đổi, theo những gì Mother Claude tự đọc khi nó làm xong, và nêu tên các tệp mà tác vụ không nhắc tới.',
@@ -1023,7 +1040,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Được duyệt ở bước cuối, tác vụ xong. Yêu cầu thay đổi trả tác vụ về vai trò của nó kèm các phát hiện; khi xong lại, nó quay về đúng bước đã trả nó lại.',
           'Một bước có **Chỉ khi các tệp này thay đổi** chỉ nhận tác vụ mà thay đổi của nó chạm tới một trong các tệp đó, chẳng hạn `server/auth/`, và để các tác vụ khác đi tiếp sang bước sau; tác vụ mà Mother Claude không đọc được thay đổi thì vẫn đi qua bước đó, cho chắc chắn. Lần xem xét cuối của một mục tiêu đi qua mọi bước.',
           'Một bước được đánh dấu **Chỉ bước xem xét cuối của một mục tiêu** không nhận tác vụ nào: chẳng hạn, người kiểm thử trên Windows thử mục tiêu đã xong một lần thay vì thử từng tác vụ.',
-          'Sau số vòng của mẫu (ba vòng nếu mẫu không nói khác), một phiên mới của vai trò tiếp nhận tác vụ, với mô hình mạnh hơn, thêm hai vòng nữa. Nếu vẫn bị trả lại sau đó, tác vụ chờ phán quyết của trưởng nhóm.',
+          'Sau số vòng của mẫu (ba vòng nếu mẫu không nói khác), một phiên mới của vai trò tiếp nhận tác vụ, với mô hình mạnh hơn trừ khi bạn đã chọn mô hình cho vai trò đó, thêm hai vòng nữa. Nếu vẫn bị trả lại sau đó, tác vụ chờ phán quyết của trưởng nhóm.',
           'Trang của tác vụ cho biết nó đang ở bước và vòng nào, ai xem xét nó ở đó, và liệt kê **Các kết luận** cùng các phát hiện của chúng.',
           'Ở **Những gì nó đã thay đổi**, nhấn **Xem những gì nó đã thay đổi** để thấy các tệp mà tác vụ đã thay đổi, số dòng thêm và bớt và các commit của nó, rồi nhấn vào một tệp để đọc thay đổi. Khi đã có kết luận, **Từ kết luận gần nhất** chỉ hiện những gì thay đổi sau đó.',
           'Khi không có bước nào, trưởng nhóm xem xét từng tác vụ đã xong như trước, trừ khi mẫu nói nhóm không xem xét gì.',
@@ -1312,7 +1329,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Lưu thay đổi**. Khi thay đổi khiến Mother Claude chạy một lệnh mới, của cổng kiểm tra hay của một lệnh kiểm tra, **Cho chạy lệnh và lưu** hiện mọi lệnh trước.',
         ],
         points: [
-          'Một vai trò có phiên đang chạy sẽ nhận thay đổi ở lần khởi động tiếp theo, được báo toàn bộ chỉ dẫn mới. Một vai trò chỉ chuyển sang thư mục, máy tính hoặc tài khoản khác, hoặc bị bỏ, khi phiên của nó đã dừng và không còn gì của nó đang chạy hay đang chờ.',
+          'Một vai trò có phiên đang chạy nhận ngay mô hình hoặc mức nỗ lực khác, và lựa chọn đó có hiệu lực từ lúc ấy; **Theo quy tắc** trả lại việc chọn cho quy tắc chọn mô hình của bạn. Vai trò nhận mọi thay đổi khác ở lần khởi động tiếp theo, được báo toàn bộ chỉ dẫn mới. Một vai trò chỉ chuyển sang thư mục, máy tính hoặc tài khoản khác, hoặc bị bỏ, khi phiên của nó đã dừng và không còn gì của nó đang chạy hay đang chờ.',
           'Việc này cần ứng dụng máy tính hoặc một thiết bị đã ghép đôi; một vai trò không cần hỏi quyền, một vai trò chuyển sang máy tính khác hoặc một cổng kiểm tra hay các lệnh kiểm tra do Mother Claude chạy còn cần quyền thao tác nguy hiểm.',
           'Mỗi lần lưu giữ lại thiết lập của nhóm như trước đó, 20 bản gần nhất: **Phiên bản cũ**, trong sơ đồ của nhóm, liệt kê chúng kèm thay đổi đã thay thế từng bản, và **Quay lại bản này** nạp một bản, để lưu như mọi thay đổi.',
         ],
@@ -1522,7 +1539,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Những gì trượt trên một hệ điều hành quay về vai trò của nó, kèm kết quả in ra trên máy đó.',
           'Khi máy Windows đang tắt, các lệnh kiểm tra và các vai trò trên máy đó chờ. Bạn có thể tiếp tục mà không có các lệnh kiểm tra ấy, và mục tiêu sẽ ghi lại vĩnh viễn điều đó.',
           'Để nhận về các bộ cài đặt, nhấn **Thay đổi nhóm**, mở **Gộp**, và ở hai lệnh kiểm tra trên toàn bộ thay đổi, ghi tên chúng vào **Tệp cần mang về**, ví dụ `dist/*.dmg` và `dist/*.exe`.',
-          'Các lệnh kiểm tra chạy `npm install-test`: cài những gì dự án cần rồi chạy các bài kiểm thử của nó. Với dự án không dùng npm, hãy nhân bản mẫu và đổi lệnh.',
+          'Các lệnh kiểm tra chạy `npm install-test`: cài những gì dự án cần rồi chạy các bài kiểm thử của nó. Với dự án không dùng npm, hãy đổi lệnh ở **Thay đổi thêm cho nhóm này…** khi bắt đầu nhóm.',
         ],
         links: [
           { label: 'Xem Ghép nối các máy tính của bạn', path: '/help/machines-pair' },
@@ -1671,6 +1688,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Lưu chính sách**.',
         ],
         points: [
+          'Điều bạn chọn cho một vai trò đứng trước, khi bạn bắt đầu hoặc thay đổi một nhóm. Chính sách này chọn phần còn lại, và mô hình cùng mức nỗ lực mà mẫu nêu chỉ được dùng cho loại tác vụ mà chính sách không nói gì.',
           'Mỗi mô hình được chọn trong những mô hình Claude Code liệt kê. **Luôn là bản mới nhất** đi theo các bản phát hành mới; một mô hình chọn theo id thì giữ nguyên là mô hình đó.',
           '**Đặt lại mặc định** đưa chính sách về như ban đầu.',
           'Điện thoại chỉ xem được chính sách; việc sửa làm trong ứng dụng máy tính.',

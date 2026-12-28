@@ -235,8 +235,9 @@ project…* makes one, which the lead's plan is committed in): every role
 in the home folder, none in a worktree, each to its own paths; no
 review stages and no gate — the lead reviews each finished task
 (`integration.review`), and the role that checks the work is in the flow.
-Their path globs are guesses at a common layout: duplicate the template
-and set your project's. Each built-in asks you to approve a goal's plan
+Their path globs are guesses at a common layout: set your project's as you
+start a team (*Changing more for one team*), or in a copy of the template.
+Each built-in asks you to approve a goal's plan
 and to give the last verdict in its final review (`"approvals": {"plan":
 "user", "finish": "user"}`, *Goals*, *Finishing a goal*); a team's start
 may leave either to the team instead. Software delivery, Spec-driven
@@ -270,8 +271,9 @@ orchestration::templates` writes it again).
 read it (a built-in, or *View*), and has the tab beside *Visual* and
 *JSON* when you change it: the stations a goal's work passes, top to
 bottom — the brief, the plan and its approval, the work (a lane per role,
-the roles of a kind in one, each with its model, its worktree, its
-computer, its folder, or *changes nothing*; the flow's steps under them),
+the roles of a kind in one, each with its model — in one team only what is
+chosen for it —, its worktree, its computer, its folder, or *changes
+nothing*; the flow's steps under them),
 Mother Claude's gate, the review stages or the lead's review, the lead's
 gate and merge of each task, the final review and the finish — each with
 who acts and what sends the work back (`pages/teams/team-journey.ts`,
@@ -427,7 +429,10 @@ template's, this one, a paired computer, or any of an OS — and, under
 *Advanced*, the **account** it runs under: *An account per role*). A model is
 picked, never typed: from what Claude Code lists for the role's account, or
 ChatGPT on the computer it would run on
-([ROUTING.md](ROUTING.md)).
+([ROUTING.md](ROUTING.md)). What you choose for a role holds in the team, and
+the sheet says what each one would really run with (*What a role runs with*).
+Everything else of the template can be changed for that one team too
+(*Changing more for one team*).
 
 * **The project** is one of the known projects (a folder with sessions or
   one an account trusts), on every device. On the desktop it may be any
@@ -463,6 +468,59 @@ ChatGPT on the computer it would run on
   each files and when, **none ticked**: the ones you tick become the
   team's own (`routines`: their places in the template).
 
+### What a role runs with
+
+A template's `model` and `effort` are a role's **default**: your routing
+policy chooses by the class of each task, and the default is used only for a
+class the policy says nothing about ([ROUTING.md](ROUTING.md)). What **you**
+choose for a role in a team — as it starts (`overrides.<role>.model`,
+`.effort`) or while it runs (*Changing a running team*) — is no default: it
+**holds** for every task of that role, the lead's too (`Team::chosen_for`,
+`router::RoleChoice`). Only what you choose for one task ranks above it.
+Choose a model alone and the policy goes on choosing the effort, and the other
+way round. (Until v0.30.0 such a choice was no more than a default, so the
+policy usually replaced it; a team that runs since then takes what was chosen
+at its start from its next task on.)
+
+The start sheet says it before anything starts, under each role's name: *Runs
+with claude-opus-5-6 · max, as you chose*, or what the policy says for the
+kinds of tasks the role takes. A field nobody chose in says *By your rules*, or
+the template's own where the rules say nothing. That is `POST /api/teams/models
+{template, adapted?, project, account?, folders?, overrides?, quick?}` →
+`{roles: {<role>: {runs: [{classes, model, effort?, reason, ruled?,
+adjusted?}], chosen?}}}`: what `router::choose` would say now for each class
+the role names (planning, for the lead), noted nowhere. Where something else
+than those rules decides now (`adjusted`: an escalation, the budget gate, the
+pace of a first version), the sheet says that reason instead. A task that
+failed its gates may take a better model later, but never against your choice.
+
+A team's view has what was chosen for each role (`RoleView.chosen`), and names
+no model for a role that never ran and has none chosen. A session started
+elsewhere that took a role keeps what it runs with, and the board says so.
+
+### Changing more for one team
+
+A template holds your usual settings; one team may have others. *Change more
+for this team…* on the start sheet opens the whole template in its editor, as
+this team would have it: roles added, changed and removed, their charters,
+paths, budgets and classes, the review stages, the gate and its checks, the
+folders. (A routine on offer goes by its role: renamed with it, gone with it.)
+*Use for this team* checks it as a save would and takes it back to the sheet,
+where *Undo the changes* returns to the template. The template itself is never
+written.
+
+The start sends it whole: `"adapted": {…template}` beside `"template": "<id>"`
+on `POST /api/teams` (and on the requests the sheet asks first: `…/models`,
+`…/tools`, `…/assistants`). It takes the place of the saved one for this start
+and keeps its id (`routes::template_of`): `ManageData`, as saving a template
+is, `422 invalid_template` with what a save would say; the start's own checks
+— the dangerous right, the commands to confirm, the computers — are asked of
+it as of any template. What it says of a role's model and effort is a default,
+as in any template: what is chosen for a role goes in `overrides`. So is the
+model a template names for a routine's task (the sheet shows it): it is left
+out for a role you chose for. The audit line says that the template was changed
+(`adapted`), never how.
+
 ## A first version soon
 
 *How careful* on the start sheet (`"quick": true` on `POST /api/teams`), and
@@ -478,7 +536,7 @@ leaves reviews out. What it changes:
   Checks Mother Claude runs go on as ever.
 * **High effort at most** (`QUICK_EFFORT`), the lead too, whatever the
   routing policy and its escalations say; a hard task still gets a better
-  model. What you set on a task itself wins.
+  model. An effort you chose for a role or a task wins.
 * **Each role hears what to leave for later** (its charter's first line on
   how the team works): the lead plans the smallest version that works from
   end to end, a worker takes the simplest way and checks it once, a reviewer
@@ -1194,9 +1252,10 @@ board change) goes over every running team:
    heard of (*Goals*).
 3. **A role with work and no live session** starts for its highest-priority
    todo task (or resumes for the task its stopped session held). Its model
-   and effort come from `router::choose` (the role's default, the task's
-   class, a user override, the escalation count: the task's own or the
-   steps its failed gates earned, whichever is higher) — and a session that
+   and effort come from `router::choose` (what you chose for the task, else
+   for the role: *What a role runs with*; the task's class, the role's
+   default, the escalation count: the task's own or the steps its failed
+   gates earned, whichever is higher) — and a session that
    runs takes them for its next task too, before it hears of it
    (`launcher::tune`; on another computer through its message route). What you
    set in a role's session yourself stays until that session ends — but for a
@@ -3602,8 +3661,8 @@ A running team's roles and settings change without stopping it
 | Route | What it changes |
 |---|---|
 | `GET /api/teams/{id}/template` | nothing: the template as the team runs it, what a change starts from (each role's own account is on the team's view) |
-| `POST /api/teams/{id}/roles {role, account?}` | adds a role (`201`, the team; `409 role_exists`); it starts when it has work, or with the team when it autostarts |
-| `PATCH /api/teams/{id}/roles/{role} {role, account?}` | changes one: `role` is a JSON merge patch (RFC 7386) on the role as the template has it, `null` taking a field back; its id and whether it leads stay (`422 role_id_fixed`, `lead_fixed`); `account` is its own account (`null` or `""`: the team's) |
+| `POST /api/teams/{id}/roles {role, account?, chosen?}` | adds a role (`201`, the team; `409 role_exists`); it starts when it has work, or with the team when it autostarts |
+| `PATCH /api/teams/{id}/roles/{role} {role?, account?, chosen?}` | changes one: `role` is a JSON merge patch (RFC 7386) on the role as the template has it, `null` taking a field back; its id and whether it leads stay (`422 role_id_fixed`, `lead_fixed`); `account` is its own account (`null` or `""`: the team's). A model or effort changed here is **your choice** for the role (*What a role runs with*) unless `chosen` (`{model?, effort?}`, true or false) says otherwise: `false` gives it back to your routing policy, and what the role has stays as its default |
 | `DELETE /api/teams/{id}/roles/{role}` | removes one |
 | `PATCH /api/teams/{id}/settings {…, acceptCommand?}` | who approves (`approvals`), the review stages (`review`), the flow (`flow`), the idle stop (`idleStopMinutes`), the files its teams share (`shared`, a list, replaced whole), the tools of other apps its roles use (`outsideTools`, a list, replaced whole) and, of `integration`, `review`, `gate`, `gateRunner`, `gateMinutes`, `checks` (a list, replaced whole), `finish`, `target` and `mergeBy`, each merged in the same way. The team's branch stays (a goal's base and its final review are read on it); anything else is `422 invalid_settings` |
 
@@ -3621,12 +3680,18 @@ review stage or a handoff goes before the role it names. What a running
 team keeps shows read-only there (its name, folders, branch and role ids;
 the lead stays the lead), the JSON tab only shows the template, and where
 the roles sit on the canvas is not kept. A role's own account is chosen in
-its panel. A refusal stops the save, and what was made stays made: the
+its panel, and so are its model and effort: there *By your rules* is no choice.
+A refusal stops the save, and what was made stays made: the
 editor reads the team again, so the next save sends only what is left.
 
-* **When a change takes effect.** A role whose session runs takes it at
-  its next start: its model, effort, mode, tools, charter and budget are
-  fixed when a session starts. Its paths hold at once: the guard reads
+* **When a change takes effect.** Another **model or effort** is taken at
+  once by a role whose session runs, for the work at hand too
+  (`launcher::tune_role`; a conversation of ChatGPT's takes it with its next
+  turn), and by one that is starting as soon as it runs
+  (`launcher::catch_up`). Its task on the board says so. One you set in that
+  session yourself stays. The rest waits for its next start: its
+  mode, tools, charter and budget are fixed when a session starts. Its paths
+  hold at once: the guard reads
   them at each tool call. A conversation whose charter changed — its own
   role, or how the team works: the other roles, the review stages, the
   gate, who approves — is told its whole charter at its next resume,
@@ -3664,8 +3729,8 @@ editor reads the team again, so the next save sends only what is left.
   not trusted in). A role made to ask again, or a gate given back to the
   lead, needs no right.
 * **One at a time.** An edit is made under the lock a start claims a role
-  under: a role that is starting is not changed under it (`409 role_busy`:
-  try again in a moment), and a start that read the team before an edit
+  under: what a role that is starting is told, or where it works, is not
+  changed under it (`409 role_busy`: try again in a moment), and a start that read the team before an edit
   is refused once and starts as the team is now at the next pass. An edit
   whose team changed meanwhile is `409 team_changed`.
 
@@ -3675,7 +3740,7 @@ changed — never their text —, whether it needed the dangerous right, and
 the gate command's SHA-256) and a device's is told to the desktop.
 
 **Earlier settings.** Each edit keeps the template it replaced, with the
-roles' own accounts then (`roster::history`: `<app data
+roles' own accounts and what was chosen for them then (`roster::history`: `<app data
 dir>/teams/<team>/revisions/<n>.json`, 0600, the last 20, gone with the
 team), and says the edit that replaced it: its role, the fields it
 changed in words, and who made it. `GET /api/teams/{id}/revisions` lists
@@ -4068,7 +4133,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET /api/team-templates/{id}/revisions`, `…/revisions/{n}`; `POST …/revisions/{n}/restore` | any authenticated caller reads a template's earlier versions; bringing one back is `ManageData`, checked as a save (`422 invalid_template`, `409 builtin_template`, `404 template_not_found`/`revision_not_found`: *Templates*) |
 | `GET /api/team-template-proposals`, `DELETE …/{id}` | any authenticated caller reads what sessions proposed; dismissing one is `ManageData` (`404 proposal_not_found`); saving one is `POST /api/team-templates {template, proposal}` (*A session proposes a template*) |
-| `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; a stop (`confirmLinks`) and a removal (`?confirmLinks=true`) that touch another team are `409 confirm_links` first (*Teams that work for a team*); starting or resuming a team with a role without permission prompts needs the dangerous right; a start that does not say who runs a role ChatGPT would run is `409 confirm_assistants` with its `roles` (*Who runs a role*). Where checks name a computer, `checkMachines` (start, resume, `…/settings`) says which where several fit (`409 choose_computer`, `422 machine_unknown`, `machine_mismatch`, `check_unknown`: *Checks on other computers*) |
+| `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; a stop (`confirmLinks`) and a removal (`?confirmLinks=true`) that touch another team are `409 confirm_links` first (*Teams that work for a team*); starting or resuming a team with a role without permission prompts needs the dangerous right; a start that brings its own changes to the template (`adapted`) is `ManageData` (*Changing more for one team*); one that does not say who runs a role ChatGPT would run is `409 confirm_assistants` with its `roles` (*Who runs a role*). Where checks name a computer, `checkMachines` (start, resume, `…/settings`) says which where several fit (`409 choose_computer`, `422 machine_unknown`, `machine_mismatch`, `check_unknown`: *Checks on other computers*) |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right; starting and taking are `409 team_paused` while the team is paused |
 | `…/pause` (`POST {now?, confirmed?}`), `…/unpause` (`POST`) | any authenticated caller, as a session's *Pause* and *Resume*: `409 confirm_pause` (with `roles`) until `confirmed` while work runs in its sessions, `409 team_stopped`; `409 not_paused` (*Pausing a team*) |
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
@@ -4088,11 +4153,12 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET /api/media?ticket=…` (`&save=1`) | whoever holds that address, while the one it was given to may use it: the file, whole or the part `Range` names (`404 media_gone`, `409 media_changed`) |
 | `…/tasks/{n}/deliverables/{k}/reveal` (`POST`) | the desktop only: that file selected in the file manager (`409 not_delivered` when no folder here has it) |
 | `…/sources` (`PUT {sources: [{session, machine?}]}`) | `ManageData`: the sessions the team may ask, all of them (*Sessions a team may ask*); `422 too_many_sessions`, `session_is_role`, `not_supported`, `unknown_session` |
-| `POST /api/teams/tools` (`{template, project, account?, folders?, overrides?}`), `…/tools` (`GET`) | any authenticated caller: the tools of other apps a team would use, or uses, which run without a card, and whether the roles' accounts have their servers (*Tools of other apps*) |
+| `POST /api/teams/models` (`{template, adapted?, project, account?, folders?, overrides?, quick?}`) | any authenticated caller: what each role of a team started so would run with, and who says so (*What a role runs with*); nothing starts and no decision is noted. With `adapted`: `ManageData`, as on the two like it below |
+| `POST /api/teams/tools` (`{template, adapted?, project, account?, folders?, overrides?}`), `…/tools` (`GET`) | any authenticated caller: the tools of other apps a team would use, or uses, which run without a card, and whether the roles' accounts have their servers (*Tools of other apps*) |
 | `…/tools` (`PUT {allow: [name]}`) | `ManageData`, and the dangerous right to let one more run without asking: all of those that do; `422 tool_not_named` |
 | `…/quick` (`PUT {quick}`) | `ManageData`: a first version soon, or with every review again (*A first version soon*) |
 | `…/spread` (`PUT {spread}`) | `ManageData`, and the dangerous right to turn it on: whether the workers that have not started yet go where there is room (*Where a role runs*) |
-| `POST /api/teams/assistants` (`{template, project, folders?, overrides?}`) | any authenticated caller: whom each role that is ChatGPT's where a computer has it would go to (*Who runs a role*); nothing starts |
+| `POST /api/teams/assistants` (`{template, adapted?, project, folders?, overrides?}`) | any authenticated caller: whom each role that is ChatGPT's where a computer has it would go to (*Who runs a role*); nothing starts |
 | `…/tasks/{n}/gate` (`GET ?check=`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log, or a check's on another computer (`404 gate_not_run`), and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/goals/{n}/gate` (`GET ?check=`, `DELETE`) | any authenticated caller reads and cancels the checks on a goal's whole change, as a task's (`404 gate_not_run`, `409 gate_not_running`) |
 | `…/tasks/{n}/gate/skip`, `…/goals/{n}/gate/skip` (`POST {machine}`) | any authenticated caller, as cancelling: the checks go on without a computer that keeps them waiting, no pass and said for good (`409 gate_not_waiting`); no session can |
