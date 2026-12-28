@@ -317,11 +317,13 @@ export interface TemplateExample {
 }
 
 /** What a template's team is for: the Templates page groups by it. */
-export type TemplateCategory = 'software' | 'marketing' | 'content' | 'research' | 'business';
+export type TemplateCategory =
+  'software' | 'product' | 'marketing' | 'content' | 'research' | 'business';
 
 /** The categories in the order the Templates page lists them. */
 export const TEMPLATE_CATEGORIES: readonly TemplateCategory[] = [
   'software',
+  'product',
   'marketing',
   'content',
   'research',
@@ -333,6 +335,8 @@ export function categoryWords(c: string | undefined): string {
   switch (c) {
     case 'software':
       return tr('Software');
+    case 'product':
+      return tr('Products, apps & games');
     case 'marketing':
       return tr('Marketing & media');
     case 'content':

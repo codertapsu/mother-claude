@@ -10,6 +10,7 @@ use crate::claude::schedule::Repeat;
 use crate::orchestration::routines::{RoutineDef, RoutineTask};
 
 mod campaign;
+mod product;
 
 /// What every coding worker's charter ends with.
 const WORKER_HABITS: &str = "Work in small, reviewable steps. Run the tests that cover what you \
@@ -2517,6 +2518,11 @@ pub fn builtins() -> Vec<Template> {
         mac_windows_delivery(),
         several_teams(),
         module_team(),
+        // Products, apps and games
+        product::product_discovery(),
+        product::game_studio(),
+        product::mobile_app(),
+        product::website(),
         // Marketing and media
         campaign::campaign_studio(),
         marketing_campaign(),

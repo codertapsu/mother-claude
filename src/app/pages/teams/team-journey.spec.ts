@@ -13,7 +13,7 @@ const ids = (t: TeamTemplate) => teamJourney(t).stations.map((s) => s.id);
 
 describe('teamJourney', () => {
   it('walks every built-in from the brief to the finish, each beat at one of its stations', () => {
-    expect(builtins.length).toBe(24);
+    expect(builtins.length).toBe(28);
     for (const t of builtins) {
       const j = teamJourney(t);
       const at = j.stations.map((s) => s.id);
@@ -102,6 +102,22 @@ describe('teamJourney', () => {
     // Without checks the words stay as they were.
     const plain = teamJourney(base).stations.find((s) => s.id === 'final');
     expect(plain?.text).not.toContain('first checks');
+  });
+
+  it('says which goals a stage of the final review alone is for', () => {
+    // Who tries a game waits for one with something to try; the reviewer of
+    // its code reads every goal.
+    const final = (id: string) => teamJourney(builtin(id)).stations.find((s) => s.id === 'final');
+    const game = final('game-studio');
+    expect(game?.who).toBe('Reviewer → Playtester → Store and safety checker → The lead → You');
+    expect(game?.stages?.map((s) => [s.who, s.only])).toEqual([
+      ['Playtester', 'Only for a goal with such work: implementation, test, fix.'],
+      ['Store and safety checker', 'Only for a goal with such work: implementation, test, fix.'],
+    ]);
+    // One without classes: every goal.
+    const campaign = final('campaign-studio');
+    expect(campaign?.stages?.map((s) => [s.who, s.only])).toEqual([['Brand reviewer', '']]);
+    expect(teamJourney(builtin('campaign-studio')).stations.map((s) => s.id)).toContain('review');
   });
 
   it('software delivery: the lead runs the gate and merges; a read-only scout hands on', () => {

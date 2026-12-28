@@ -112,7 +112,14 @@ pub const GATE_CHECK: &str = "gate";
 
 /// The categories the Templates page groups by (`category`): what a
 /// template's team is for. Another word is listed under "Other".
-pub const CATEGORIES: [&str; 5] = ["software", "marketing", "content", "research", "business"];
+pub const CATEGORIES: [&str; 6] = [
+    "software",
+    "product",
+    "marketing",
+    "content",
+    "research",
+    "business",
+];
 /// The longest category.
 pub const CATEGORY_MAX: usize = 32;
 /// Examples a template may carry.
@@ -1126,7 +1133,7 @@ mod tests {
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();
-        assert_eq!(all.len(), 24);
+        assert_eq!(all.len(), 28);
         for t in &all {
             let r = validate(t);
             assert!(r.ok(), "{}: {:?}", t.id, r.errors);
@@ -1197,6 +1204,10 @@ mod tests {
                 "mac-windows-delivery",
                 "several-teams",
                 "module-team",
+                "product-discovery",
+                "game-studio",
+                "mobile-app",
+                "website",
                 "campaign-studio",
                 "marketing-campaign",
                 "content-production",
@@ -2082,7 +2093,7 @@ mod tests {
                 named.push(t.id);
             }
         }
-        assert_eq!(named.len(), 15, "{named:?}");
+        assert_eq!(named.len(), 19, "{named:?}");
     }
 
     #[test]

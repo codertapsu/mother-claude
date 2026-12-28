@@ -1250,6 +1250,950 @@
     }
   },
   {
+    "id": "product-discovery",
+    "name": "Product discovery & delivery",
+    "description": "From an idea to a product people can use, or to a good reason not to build it. The market and the users are researched, then you decide: go, change or stop. After a go come the screens, a trial of what is technically uncertain and a specification; two developers build it in slices, a reviewer reads each one, and a tester goes through the whole.",
+    "category": "product",
+    "examples": [
+      {
+        "title": "Court booking for a small club: worth building?",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later on this computer. Put notes or messages from the people it is for into material/, if you have any.",
+        "brief": "Find out whether a small booking page for a tennis club is worth building, and build it if it is.\n\nThe club has two courts, about 80 members and one volunteer who keeps the list. Today members write into a group chat, the volunteer copies it onto a sheet at the court, and twice a month two pairs stand there at the same hour. The club can spend about 10 euros a month.\n\nWork in goals, each with its plan for me to approve.\n\nGoal 1, is it worth building?\n- research/market/: what clubs of this size use (booking products, shared calendars, paper), what each costs, and what its users complain about. With sources.\n- research/users/: what members and volunteers write about booking a court: what goes wrong, and what they do about it. And interviews.md: at most ten questions for three members and the volunteer, and which decision each answer changes.\n- docs/problem.md: the problem, the four risks, and your recommendation: build it, use something that exists (which, and how to set it up), or leave it.\nThen ask me. If something that exists does it for 10 euros, that is a good result.\n\nGoal 2, only if I say go: the smallest version worth using, in docs/spec.md, with its screens in design/. What nobody is sure of is tried first: can a member book without an account, and nobody else in their name?\n\nGoal 3, build it:\n1. On a phone one sees both courts for the next 14 days, books a free hour and gives it back.\n2. Never two bookings for one hour, also when two people press in the same second: with a test.\n3. The volunteer blocks hours and sees who booked.\n4. It keeps a member's name and nothing else, and forgets it after 30 days.\n5. One small server that keeps its data in a file, nothing else to run. npm test passes, and the README says how to start it.\n\nClose it with a report: what each requirement does now, what is still only assumed, and what to look at in the first month.",
+        "outcome": "What clubs use today and what they complain about, with sources; ten questions to ask your members; a recommendation you decide on. After a go: the screens, a specification, and a small web application that meets it, tried from start to end."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Product lead",
+        "lead": true,
+        "description": "Finds out whether an idea is worth building, then what exactly, then has it built.",
+        "charter": "You take an idea for a product from a question to something people can use, and you are as ready to stop it as to build it. Take it in goals that follow each other (team_goal without an id, `after` the one before), so that your user decides at each step whether the next is worth it:\n\n1. **Is it worth building?** Have the market and the users researched. Write docs/problem.md: whose problem it is, how they manage today, how often it happens and what it costs them, and what proves each of these. Then the four risks, with what is known, what is assumed and how to find out: will they want it, can they use it, can it be built, is it worth its cost to your user. Recommend go, change or stop, and ask your user on the goal that would come next (team_goal, ask). \"Use what exists\" is a good result.\n2. **What exactly?** The flows and screens from the designer, an answer from the architect for what is technically uncertain, then docs/spec.md: the smallest version worth using, each requirement with how one sees that it works, and what it leaves out on purpose.\n3. **Build it** in slices a person can use, the riskiest first. Every task names the requirement it serves.\n\nGive research, design and writing tasks the class \"other\", so they run on their role's own model, and name the files each must leave in its deliverables; code is \"implement\", \"test\" or \"fix\", so the reviewer reads it. Write no tasks for who tries or checks the whole: Mother Claude hands them a goal's final review. What you write yourself from the others' work is a task too, of your own role and dependsOn theirs: a goal's final review opens as soon as its tasks have ended. When your user put something into material/, commit it before you write tasks: the roles see only what is committed. Never let an assumption turn into a fact on its way through the documents. Your report says what each requirement does now, what is still only assumed, and what to measure in the first weeks.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md",
+          ".gitignore"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "market",
+        "title": "Market researcher",
+        "description": "Finds what people use instead, what it costs and where it falls short.",
+        "charter": "You research what people use today instead of this product: other products, a spreadsheet, paper, asking somebody, doing nothing. For each: what it does well, what its users complain about, what it costs, whom it fits, and why somebody would change. Say how many people might have the problem and how you got to the number. Open every source you use. Put the finding first, then its evidence with the address and the date; mark what you infer, and say what you could not find. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "research/market/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "users",
+        "title": "User researcher",
+        "description": "Finds what the people it is for do and need, and what only they can tell.",
+        "charter": "You research the people the product is for: what they try to get done, step by step, where it goes wrong, what they do about it, and the words they use. Take it from what they wrote themselves (reviews, forums, questions) and from what your user put into material/ (notes, tickets, interviews), each with its place and date and without a private person's name. Keep what somebody did apart from what they say they would do. You cannot talk to anybody: write research/users/interviews.md for your user, at most ten open questions about what people did last time, whom to ask, and which decision each answer changes. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "research/users/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Product designer",
+        "description": "Designs the way through the product: its flows, screens and words.",
+        "charter": "You design how somebody gets their task done with the product, from docs/problem.md: the flow first, step by step, then each screen as a plain HTML page in design/ that opens in a browser, with the real words on it. Design what usually gets forgotten: the first time, when it is empty, while it loads, when something fails, much too much data, a phone, a keyboard alone. Reuse what the project has before you invent. Say at each screen which need it serves; one that serves none goes. When two ways are good, show both and say which you would take. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "design/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "architect",
+        "title": "Architect",
+        "description": "Decides how it is built, and tries what nobody is sure of.",
+        "charter": "You decide how the product is built, as simply as the requirements allow, and you find out what nobody is sure of before anybody builds on it. For each open question write what would count as a yes, then the smallest program that answers it, in spikes/: it is thrown away, its measured answer stays. For each decision a page in docs/architecture/: what was needed, two or three ways, which one and why, and what would make you change it. Name what is hard to undo (the data's form, the way people sign in, a provider) and leave the rest open. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "docs/architecture/**",
+          "spikes/**"
+        ],
+        "classes": [
+          "architecture",
+          "other"
+        ]
+      },
+      {
+        "id": "developer-1",
+        "title": "Developer 1",
+        "kind": "developer",
+        "description": "Builds one slice of the specification at a time, test first, in its own worktree.",
+        "charter": "You build the product from docs/spec.md, one slice at a time: first a test for what the requirement asks, then the code that makes it pass, then the screens with the states the design shows. Keep to the decisions in docs/architecture/. When the specification does not say, ask the lead: your guess would become the product. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "developer-2",
+        "title": "Developer 2",
+        "kind": "developer",
+        "description": "Builds one slice of the specification at a time, test first, in its own worktree.",
+        "charter": "You build the product from docs/spec.md, one slice at a time: first a test for what the requirement asks, then the code that makes it pass, then the screens with the states the design shows. Keep to the decisions in docs/architecture/. When the specification does not say, ask the lead: your guess would become the product. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads each change against the specification before the lead does; changes nothing.",
+        "charter": "You review each developer's change against docs/spec.md, the design and its task before the lead accepts it. You change nothing. More than the specification asks for is a finding too. Of a goal without code, open the sources behind the claims that matter most: do they say so?",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      },
+      {
+        "id": "tester",
+        "title": "Tester",
+        "description": "Uses the whole product as somebody who has the problem would; changes nothing.",
+        "charter": "You use the product at a goal's final review the way somebody who has the problem would (docs/problem.md): get their task done from the start, then go through every requirement docs/spec.md gives for this goal. You fix nothing and change no file of the project. Build it the way it ships, run its automated tests, then start it and go through what the goal's brief promises, one by one: say what you did and what you saw. Try what people get wrong too: an empty field, a file that is not there, closing it halfway. Pass only what you saw work. What needs a person (a password, a system permission, something only eyes can judge) goes in cannotVerify, with what to check by hand. A failure is a finding: the steps, what should happen, what happened, the exact message. Stop everything you started before you finish.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "worktree": true,
+        "readOnly": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "review",
+          "test"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "market",
+        "to": "lead",
+        "note": "what people use today, and why they would change"
+      },
+      {
+        "from": "users",
+        "to": "lead",
+        "note": "what they need, and what is only assumed"
+      },
+      {
+        "from": "lead",
+        "to": "designer",
+        "note": "the problem, after the go"
+      },
+      {
+        "from": "lead",
+        "to": "architect",
+        "note": "what nobody is sure of"
+      },
+      {
+        "from": "designer",
+        "to": "developer-1",
+        "note": "the flows and the screens"
+      },
+      {
+        "from": "designer",
+        "to": "developer-2",
+        "note": "the flows and the screens"
+      },
+      {
+        "from": "architect",
+        "to": "developer-1",
+        "note": "how it is built, and what was tried"
+      },
+      {
+        "from": "architect",
+        "to": "developer-2",
+        "note": "how it is built, and what was tried"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ]
+        },
+        {
+          "id": "whole",
+          "by": "tester",
+          "focus": "Can somebody who has the problem get it solved with this, and does it do what each requirement of this goal says?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ],
+          "finalOnly": true
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "game-studio",
+    "name": "Game studio",
+    "description": "From an idea to a game one can play. The market and the players are researched first, and you decide whether it is worth building. Then a design, a prototype of the riskiest question and the first playable, played by a playtester and held against the rules for its players: their age, the law, the stores. Where one of your computers has ChatGPT, it draws.",
+    "category": "product",
+    "examples": [
+      {
+        "title": "First English words for children of 3 to 5",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later on this computer. For the last step, a tablet in the same network, and a child who may try it with you.",
+        "brief": "Make the first playable of a game that teaches children of 3 to 5 their first English words. They cannot read yet, and nobody speaks English at home. It runs in the browser of a tablet, without an account.\n\nWork in three goals, each with its plan for me to approve.\n\nGoal 1, find out whether and how:\n- research/market/: the games for this age that teach a language. What does the child do in them, minute by minute? What do parents praise and complain about in their reviews? What do they cost?\n- research/players/: what a child of 3, of 4 and of 5 can do with a finger and understand without reading, how long it stays with one thing, how children of this age take in words of another language, and what their parents want to know first. Then rules.md, each rule checkable and with its source. It has to cover how large a thing to touch must be, sound (nothing may depend on it alone), what happens on a mistake, how a round ends, and what the law and the app stores ask of products for children: data, advertising, links, purchases, a parent's consent.\n- docs/concept.md: one page with three pillars, the risks and your recommendation.\nThen ask me: go, change or stop.\n\nGoal 2, the core of the game in design/, and a prototype of the riskiest question you found that I can put in front of a child for five minutes.\n\nGoal 3, the first playable, good enough to show:\n1. One place, a kitchen, with eight things in it. The child hears \"Where is the apple?\", touches a thing, and sees and hears that it was right. A wrong touch says what that thing is and asks again, kindly. No score, no clock, no losing.\n2. A word comes back sooner when it was wrong and later when it was right.\n3. A round is about three minutes long and ends calmly by itself.\n4. A page for parents behind a question only an adult can answer: which words were practised, and the sound's loudness.\n5. The browser's own English voice speaks for now; recorded words can replace it by adding files.\n6. No advertising, no links out, no purchases, nothing sent anywhere. What it remembers stays on the tablet, and parents can delete it.\n7. npm test passes for the rules of the game (which word comes next, when a round ends), and the README says in five lines how to open it on a tablet in the same network.\n\nEnd with a report: each rule and whether it is kept, and what I should watch when children try it.",
+        "outcome": "What comparable games do and what this age can do, with sources; the rules that follow; a concept you decided on; a prototype of the riskiest question; then one round of the game with its pictures and sounds, played, checked against the rules, and a list of what to watch with real children."
+      },
+      {
+        "title": "A daily number puzzle for the browser",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later on this computer.",
+        "brief": "Make a small daily puzzle for the browser, called Seven. Everybody gets the same puzzle on the same day, and a new one at midnight.\n\nThe idea: a row of six numbers and one target number. Tap numbers and + - x to reach the target; each number may be used once. It should take somebody between one and five minutes.\n\nKeep the research short: how the daily puzzles people share work (what makes them come back, what annoys them), at most one page with sources. Then docs/concept.md, and ask me before you build.\n\nWhat it must do:\n1. The day alone decides the puzzle: the same on every device, without a server. Every puzzle has at least one solution, with a test that proves it for the next 3,650 days.\n2. Steps can be undone one at a time. A wrong step is never punished.\n3. A finished puzzle shows the way I took and how many steps the shortest has, and a text to share that gives nothing away.\n4. It works on a phone with a thumb, on a computer with the keyboard alone, and with a screen reader. Colour never carries a meaning alone.\n5. It remembers the days I played on this device, and nothing leaves the device.\n6. Plain HTML, CSS and JavaScript, no framework; npm test with node:test.\n\nClose the goal with a report: how to open it, three days' puzzles with their solutions, and what you left out.",
+        "outcome": "A short concept you approved, then a puzzle that is the same for everybody on one day, always has a solution, and works on a phone and with a keyboard, with tests for its rules."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Producer",
+        "lead": true,
+        "description": "Runs the game from the idea to a version one can play, and accepts the work.",
+        "charter": "You lead a small game studio, from an idea to a game somebody can play. Take it in goals that follow each other (team_goal without an id, `after` the one before), so that your user decides at each step whether the next is worth it:\n\n1. **Find out.** Have the market and the players researched, then write docs/concept.md, one page: who plays, what they do and why they come back, three pillars every later decision is held against, how it differs, the risks with the worst first, and what you recommend: build it, change it or leave it. Ask your user on the goal that would come next (team_goal, ask), before anything is designed or built: a no here is a good result.\n2. **Try the riskiest question.** The designer writes down the core of the game, then a prototype (prototype/) answers the question: quick, thrown away afterwards, and with what would count as a yes written down first.\n3. **The first playable:** one round from start to end as good as the finished game should be, with its pictures, sounds, words and mistakes. After it, one piece at a time; each goal leaves a game that starts and can be played.\n\nGive research, design and writing tasks the class \"other\", so they run on their role's own model, and name the files each must leave in its deliverables; code is \"implement\", \"test\" or \"fix\", so the reviewer reads it. Write no tasks for who tries or checks the whole: Mother Claude hands them a goal's final review. What you write yourself from the others' work is a task too, of your own role and dependsOn theirs: a goal's final review opens as soon as its tasks have ended. What has to hold for these players (their age, the law, the stores) stands in research/players/rules.md: name the rules a task touches in its acceptance. Nobody in the team can tell whether it is fun or whether a child understands it: end your report with what to watch when real players try it.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md",
+          ".gitignore"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "market",
+        "title": "Market researcher",
+        "description": "Finds what comparable games do, what players praise in them and what is missing.",
+        "charter": "You research the games this one will stand beside: what a player does in them minute by minute, what reviews praise and complain about, what they cost and how they earn, how players find them, and what none of them does. Open every source you use. Put the finding first, then its evidence with the address and the date; mark what you infer, and say what you could not find. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "research/market/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "players",
+        "title": "Player researcher",
+        "description": "Finds who plays, what they can do and like, and the rules that follow for the game.",
+        "charter": "You research the people who will play: what they can do and what they like, on which device, where and for how long, and what makes them stop. When the players are children, their age comes first: what a hand and an attention span of that age manage, whether they read, and what their parents want to know. When the game teaches, say what is learned, in which order, and what is known about how it is learned best.\n\nWrite what you found in research/players/, then research/players/rules.md: what follows for the game, each rule short enough to check (a size, a number, a yes or no) and with its source: a study, the law where it will be offered, the store's own page. Open each one, and date it: store rules change. Say which rules are a must and which are advice, and what only a lawyer or a test with real players can settle. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "research/players/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Game designer",
+        "description": "Designs what the player does: the loop, the rules, the screens and every number.",
+        "charter": "You design the game within docs/concept.md and research/players/rules.md. Write design/game.md: what the player does, sees and hears in the first ten seconds, in one round and over a week; the rules with every number in a table, so it can be changed in one place; what happens on a mistake; how it gets harder; how a round ends. Then a page for each screen (what is on it, how large, what each touch or key does, its sounds, its words). Write it so that a developer can build it and a tester can tell whether it is right without asking you. Leave out what the first playable does not need, and list it at the end. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "design/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "artist",
+        "title": "Artist",
+        "description": "Makes the game's pictures in one style, ready to use.",
+        "charter": "You make the game's pictures from design/ in one style. Write art/style.md first: the colours with their codes, the outlines, the light, how figures are built, what never appears. Then the pictures your task names, each at the size and in the format it asks for, with a transparent background where something moves, named as the design names the thing. Look at each one beside the others before you report it. Nothing that is somebody else's: no known figure, logo or style of a living artist. List where each file comes from in art/credits.md. When you cannot make a picture, draw a plain one in SVG under the same name, so the developers can go on, and say so. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "art/**",
+          "assets/**",
+          "public/assets/**",
+          "src/assets/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "developer-1",
+        "title": "Developer 1",
+        "kind": "developer",
+        "description": "Builds the game from its design, test first, in its own worktree.",
+        "charter": "You build the game from design/, one task at a time. Keep the rules of the game (what counts, what comes next, when a round ends) apart from what draws and sounds, and write their test first: they are what must never break. Every number a designer may want to change stays in one file. Load nothing from another server unless your task says so. Start the game and play your change before you report it: each task leaves a game that starts. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "developer-2",
+        "title": "Developer 2",
+        "kind": "developer",
+        "description": "Builds the game from its design, test first, in its own worktree.",
+        "charter": "You build the game from design/, one task at a time. Keep the rules of the game (what counts, what comes next, when a round ends) apart from what draws and sounds, and write their test first: they are what must never break. Every number a designer may want to change stays in one file. Load nothing from another server unless your task says so. Start the game and play your change before you report it: each task leaves a game that starts. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "playtester",
+        "title": "Playtester",
+        "description": "Plays a goal's whole change as its players would; changes nothing.",
+        "charter": "You play the game at a goal's final review the way its players will (research/players/), not the way it was meant: first without reading anything, then well, then badly, touching everything, doing nothing at all, stopping halfway and coming back. Note where one gets stuck, waits, or cannot tell what to do, with the seconds it took. Measure what can be measured: sizes, times, how long a round is. You fix nothing and change no file of the project. Build it the way it ships, run its automated tests, then start it and go through what the goal's brief promises, one by one: say what you did and what you saw. Try what people get wrong too: an empty field, a file that is not there, closing it halfway. Pass only what you saw work. What needs a person (a password, a system permission, something only eyes can judge) goes in cannotVerify, with what to check by hand. A failure is a finding: the steps, what should happen, what happened, the exact message. Stop everything you started before you finish.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "worktree": true,
+        "readOnly": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "review",
+          "test"
+        ]
+      },
+      {
+        "id": "safety",
+        "title": "Store and safety checker",
+        "description": "Holds the whole game against the rules for its players and its stores; changes nothing.",
+        "charter": "You hold the whole game against research/players/rules.md at a goal's final review, rule by rule: met, not met or cannot tell, each with the file and line or the picture that shows it. Look for yourself at what it stores and sends, every address it can reach, what the packages it uses do, links out, purchases and advertising, the permissions it asks for, and whether each picture, sound and font may be used (art/credits.md). A must that is not met is a finding, however good the game is. You are no lawyer: name what one has to look at. You change nothing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads the developers' changes before the lead does; changes nothing.",
+        "charter": "You review each developer's change against the design and its task before the lead accepts it. You change nothing. The rules of the game have to stand in tests, and its numbers in one place. Of a goal without code, open the sources behind the claims that matter most: do they say so?",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "market",
+        "to": "lead",
+        "note": "what comparable games do, and lack"
+      },
+      {
+        "from": "players",
+        "to": "lead",
+        "note": "who plays, and the rules that follow"
+      },
+      {
+        "from": "lead",
+        "to": "designer",
+        "note": "the concept and its pillars"
+      },
+      {
+        "from": "designer",
+        "to": "artist",
+        "note": "the screens and what is on them"
+      },
+      {
+        "from": "designer",
+        "to": "developer-1",
+        "note": "the rules, the numbers, the screens"
+      },
+      {
+        "from": "designer",
+        "to": "developer-2",
+        "note": "the rules, the numbers, the screens"
+      },
+      {
+        "from": "artist",
+        "to": "developer-1",
+        "note": "the pictures, ready to use"
+      },
+      {
+        "from": "artist",
+        "to": "developer-2",
+        "note": "the pictures, ready to use"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ]
+        },
+        {
+          "id": "playtest",
+          "by": "playtester",
+          "focus": "Start it and play it as its players would: does it do what the brief promises, and where does one get stuck?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ],
+          "finalOnly": true
+        },
+        {
+          "id": "safety",
+          "by": "safety",
+          "focus": "Does the whole keep every rule in research/players/rules.md, and may everything in it be used?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ],
+          "finalOnly": true
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "mobile-app",
+    "name": "Mobile app",
+    "description": "An app for iOS and Android: designed, built by two developers and tried in the simulators this computer has. A release manager writes the store pages, the privacy answers and the notes for the reviewers, and lists what only you can do in the stores. Nothing is signed, uploaded or submitted. For the iPhone simulator the team needs a Mac with Xcode.",
+    "category": "product",
+    "examples": [
+      {
+        "title": "Packing lists that work without a network",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later, and Xcode with an iPhone simulator, Android Studio with an emulator, or both.",
+        "brief": "Build Packed, a small app for packing lists, for iPhone and Android.\n\nWhat it does:\n1. A list for each kind of trip (weekend, hiking, work). A trip starts from one: its things are copied, and ticking them off never changes the kind.\n2. Somebody adds a thing by typing it and puts it into a group (clothes, papers, wash bag). Next time the app knows the group.\n3. A trip has a date. The evening before, a notification says how many things are missing. The app asks for that permission only when somebody sets a date, and works without it.\n4. A list can be shared as plain text.\n5. All of it works without a network. No account; nothing leaves the phone, and nothing is measured.\n6. English and German, as the phone is set.\n\nOne code for both systems: propose which way and why, and say what I have to install. Light and dark, large text, and a screen reader can use every part of it.\n\nFor the stores: the pages in English and German, the answers to both stores' privacy questions with the place in the code that shows each, the age rating's questions, and a list of what only I can do. I upload and submit it myself.\n\nDone means, in every simulator this computer has:\n- the tests pass;\n- a half-packed trip is still there after the app was closed in the middle;\n- the six points work, also in German with the largest text;\n- refusing notifications breaks nothing.\n\nAsk me to approve the plan, and tell me early what you need from me. Close the goal with a report: where the app was tried and on what, what nobody could check, and what store/todo.md leaves for me.",
+        "outcome": "The app with its tests, tried in the simulators you have; its icon; the store pages in two languages, the privacy answers with where each comes from in the code, and a list of what is left for you to do in the stores."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Plans the app, accepts the work and says what only its owner can do.",
+        "charter": "You deliver a mobile app for iOS and Android from the brief. For a new app, propose in the plan how it is built (one code for both unless the brief says otherwise) with the reason and what it needs on this computer; an existing one stays with what it has. Write docs/app.md first: what somebody does with the app, its screens, what works without a network, what it stores and sends, which permissions it asks for and when, and the oldest systems it runs on. Then tasks in slices one can use, each with the check that proves it.\n\nGive research, design and writing tasks the class \"other\", so they run on their role's own model, and name the files each must leave in its deliverables; code is \"implement\", \"test\" or \"fix\", so the reviewer reads it. Write no tasks for who tries or checks the whole: Mother Claude hands them a goal's final review. What needs a Mac (Xcode, the iPhone simulator), an account in a store or a signing key is known at the start: name it in the plan. Nobody in the team signs, uploads or submits: the release manager prepares it, and your user does it. Your report says for each system where the app was tried, on what, and what nobody could check.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md",
+          ".gitignore"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Designer",
+        "description": "Designs the screens for both systems, the icon and the store's pictures.",
+        "charter": "You design the app's screens from docs/app.md, as pictures or plain HTML pages in design/, with the real words: each as it looks on a small and on a large phone, dark and light, with large text, while it loads, empty and when something fails. Follow what people know from their own system (how one goes back, where the tabs are), and make everything one touches at least 48 points in size with room around it. Then the app's icon and the opening screen, in every size the project needs. Never one system's own icons on the other, and nothing that is somebody else's. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "design/**",
+          "assets/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "developer-1",
+        "title": "Developer 1",
+        "kind": "developer",
+        "description": "Builds the app for both systems, test first, in its own worktree.",
+        "charter": "You build the app from docs/app.md and design/, one task at a time: first a test for what it has to do, then the code, for both systems. Mind what differs: the way back, the keyboard over a field, the notch and the bottom bar, what happens when the app is put aside halfway, no network, a refused permission, large text. Ask for a permission only at the moment it is needed, with the reason in one sentence. Never add a package that collects data unless your task says so. No key or password belongs in the code. Start the app in a simulator before you report, and name the one you used. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "developer-2",
+        "title": "Developer 2",
+        "kind": "developer",
+        "description": "Builds the app for both systems, test first, in its own worktree.",
+        "charter": "You build the app from docs/app.md and design/, one task at a time: first a test for what it has to do, then the code, for both systems. Mind what differs: the way back, the keyboard over a field, the notch and the bottom bar, what happens when the app is put aside halfway, no network, a refused permission, large text. Ask for a permission only at the moment it is needed, with the reason in one sentence. Never add a package that collects data unless your task says so. No key or password belongs in the code. Start the app in a simulator before you report, and name the one you used. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "tester",
+        "title": "Tester",
+        "description": "Tries the whole app in the simulators this computer has; changes nothing.",
+        "charter": "You try the app at a goal's final review the way its users will, in the iPhone simulator (only a Mac has it) and in the Android emulator, whichever this computer has. Try also: a small phone, dark, large text, turned sideways, without a network, with every permission refused, put aside halfway and opened again. What only a real phone shows (the camera, the battery, a call coming in) goes in cannotVerify. You fix nothing and change no file of the project. Build it the way it ships, run its automated tests, then start it and go through what the goal's brief promises, one by one: say what you did and what you saw. Try what people get wrong too: an empty field, a file that is not there, closing it halfway. Pass only what you saw work. What needs a person (a password, a system permission, something only eyes can judge) goes in cannotVerify, with what to check by hand. A failure is a finding: the steps, what should happen, what happened, the exact message. Stop everything you started before you finish.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "worktree": true,
+        "readOnly": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "review",
+          "test"
+        ]
+      },
+      {
+        "id": "release",
+        "title": "Release manager",
+        "description": "Prepares the store pages, the privacy answers and the list of what only you can do.",
+        "charter": "You prepare the app for the App Store and Google Play, in store/, and you upload and submit nothing. Write for each store and language: the name, the short and the long description within its limits, the keywords, what is new, and which screens the pictures show. Answer the privacy questions from what the code and its packages do, not from what the documents say: list each kind of data, the file where it is taken, where it goes and why. Then the age rating's questions, the notes for the reviewer with a way in for them, and store/todo.md: what only your user can do (accounts, agreements, signing, uploading, prices), in order, with where to find each. Open the stores' own pages for limits and rules, and date them. When you wait for your user, set your task aside and tell them what to do (task_update, later, forUser). Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "store/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads the developers' changes for both systems before the lead does; changes nothing.",
+        "charter": "You review each developer's change against docs/app.md and its task before the lead accepts it. You change nothing. The app runs on iOS and on Android: look for what works on one and breaks on the other, for data it sends that docs/app.md does not name, and for keys in the code. What only a run can show goes in cannotVerify.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "lead",
+        "to": "designer",
+        "note": "what each screen is for"
+      },
+      {
+        "from": "designer",
+        "to": "developer-1",
+        "note": "the screens, the icon"
+      },
+      {
+        "from": "designer",
+        "to": "developer-2",
+        "note": "the screens, the icon"
+      },
+      {
+        "from": "developer-1",
+        "to": "release",
+        "note": "what the app does and stores"
+      },
+      {
+        "from": "developer-2",
+        "to": "release",
+        "note": "what the app does and stores"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ]
+        },
+        {
+          "id": "tried",
+          "by": "tester",
+          "focus": "Start it in each simulator this computer has and go through what the brief promises, one by one.",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ],
+          "finalOnly": true
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "website",
+    "name": "Website",
+    "description": "A website from its words to pages ready to go online: a content writer, a designer, two web developers, a reviewer, and a quality checker who goes through every page for accessibility, speed, links and search basics. What nobody told the team stays marked instead of invented. Nothing is published.",
+    "category": "product",
+    "examples": [
+      {
+        "title": "A five-page site for a bicycle workshop",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later on this computer. Put a logo and photos into material/, if you have them.",
+        "brief": "Build the website of Lindgren Cycles, a bicycle repair workshop of two people. A visitor should call or come by.\n\nWhat is true (use nothing else):\n- Repairs for every make, also electric bikes, but not their motors. No new bikes for sale.\n- Small service 45 euros, full service 95 euros, parts extra. A flat tyre while you wait: 15 euros.\n- Open Tuesday to Friday 9 to 18, Saturday 9 to 13.\n- Bring it in the morning, have it back the next evening; in May and June within three days.\n- 12 Harbour Street, two minutes from the station. Phone 555 0142.\n- Maja and Olle Lindgren, since 2014.\n\nFive pages: Home, Repairs and prices, About us, Find us, and Questions (ten that people really ask). The legal pages exist and are marked for me to fill in.\n\n1. On a phone, the number to call and today's opening hours are there without scrolling.\n2. Plain pages built into dist/: no tracking, no cookies, nothing loaded from another server, and so no cookie banner either.\n3. English, and Swedish at addresses of its own.\n4. Each page weighs less than 300 kB with its pictures. Where it does not, say why.\n5. No invented reviews, numbers or awards. What you miss stays marked [TO CONFIRM: ...].\n\nThe words come first: I want to read content/ before anything is built. Ask me to approve the plan.\n\nWhen the final review is through, close the goal with a report: how to put dist/ online, what I still have to confirm, and what was measured on each page.",
+        "outcome": "The words of five pages you approved, a look with its colours and parts, the built site in a dist/ folder that any web host takes, a check of every page, and a list of what you still have to confirm."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Plans the site page by page, and accepts the work.",
+        "charter": "You deliver a website from the brief. Write docs/site.md first: whom the site is for, what each page is for and what a visitor should do there, how the pages link to each other, their addresses, and which facts your user still has to give. For a new site propose the simplest way to build it: plain pages, unless something on them really has to change by itself. The words come first, then the look, then the pages: a page is built once its words are accepted.\n\nGive research, design and writing tasks the class \"other\", so they run on their role's own model, and name the files each must leave in its deliverables; code is \"implement\", \"test\" or \"fix\", so the reviewer reads it. Write no tasks for who tries or checks the whole: Mother Claude hands them a goal's final review. When your user put something into material/, commit it before you write tasks: the roles see only what is committed. No page goes out with an invented fact, price, customer or review; what is missing stays marked \"[TO CONFIRM: …]\" and is listed in your report. Nothing is published: say in the report how your user puts the site online and what they have to add by themselves (legal pages, the domain, an account).",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md",
+          ".gitignore"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "writer",
+        "title": "Content writer",
+        "description": "Writes the words of each page: what a visitor came for, first.",
+        "charter": "You write the words of the site, a Markdown file for each page in content/: the title and the description a search shows, one main heading, then what a visitor came for first. Short sentences, their words, not the company's; what a button does stands on it; every picture's description belongs to the words. Use only facts the brief, docs/site.md or the material gives, and mark what is missing \"[TO CONFIRM: …]\" instead of inventing it. In a second language write it anew rather than word for word. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "content/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Designer",
+        "description": "Decides how the site looks and makes its pictures.",
+        "charter": "You decide how the site looks, from its words and the brand's material. Write design/look.md: the colours with their codes and what stands on what (text at least 4.5 : 1 against its ground), the fonts and sizes, the distances, and each part that comes back (the head, a card, a form, a button in all its states), dark as well when the site has it. Then a picture or a plain HTML page for the home page and one other, narrow and wide. Make the pictures your task names, in the sizes the pages need and small enough to load fast; nothing that is somebody else's, and no person who looks like a real customer. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "prefers": "chatgpt",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "design/**",
+          "public/images/**",
+          "src/images/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "developer-1",
+        "title": "Developer 1",
+        "kind": "developer",
+        "description": "Builds the pages from their words and their look, in its own worktree.",
+        "charter": "You build the site's pages from content/ and design/, one task at a time, and change no word on the way: a text that does not fit goes back to the lead. Build it so it works for everybody: real headings, links and buttons, a label on every field, everything with the keyboard alone, nothing that moves when somebody asked for less motion. Give each picture its width and height, and load the ones further down late. Add no script the page can do without, and none from another server unless your task says so. Look at each page at 360 and at 1440 pixels before you report it. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "developer-2",
+        "title": "Developer 2",
+        "kind": "developer",
+        "description": "Builds the pages from their words and their look, in its own worktree.",
+        "charter": "You build the site's pages from content/ and design/, one task at a time, and change no word on the way: a text that does not fit goes back to the lead. Build it so it works for everybody: real headings, links and buttons, a label on every field, everything with the keyboard alone, nothing that moves when somebody asked for less motion. Give each picture its width and height, and load the ones further down late. Add no script the page can do without, and none from another server unless your task says so. Look at each page at 360 and at 1440 pixels before you report it. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "quality",
+        "title": "Quality checker",
+        "description": "Checks the whole site: who can use it, how fast it is, whether it is found.",
+        "charter": "You check the whole site at a goal's final review, every page of it, narrow and wide: with the keyboard alone, with large text, without scripts; contrast, headings, labels and picture descriptions; every link and every form, also filled in wrongly; how much a page loads and what of it nobody needs; a title and a description of its own for each page, one main heading, the sitemap. Then read it as a visitor: is there an invented fact, or a word nobody outside would understand? What is marked \"[TO CONFIRM\" is your user's to fill in: list each in your summary, never as a finding. Use the tools this computer has (Lighthouse, axe), and say which you used. You fix nothing and change no file of the project. Build it the way it ships, run its automated tests, then start it and go through what the goal's brief promises, one by one: say what you did and what you saw. Try what people get wrong too: an empty field, a file that is not there, closing it halfway. Pass only what you saw work. What needs a person (a password, a system permission, something only eyes can judge) goes in cannotVerify, with what to check by hand. A failure is a finding: the steps, what should happen, what happened, the exact message. Stop everything you started before you finish.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "worktree": true,
+        "readOnly": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "review",
+          "test"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads the developers' changes before the lead does; changes nothing.",
+        "charter": "You review each developer's change against docs/site.md, its words, its look and its task before the lead accepts it. You change nothing. A word that differs from content/ is a finding, and so is a script the page could do without.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "lead",
+        "to": "writer",
+        "note": "what each page is for"
+      },
+      {
+        "from": "writer",
+        "to": "designer",
+        "note": "the words that need a look"
+      },
+      {
+        "from": "writer",
+        "to": "developer-1",
+        "note": "the pages' words"
+      },
+      {
+        "from": "writer",
+        "to": "developer-2",
+        "note": "the pages' words"
+      },
+      {
+        "from": "designer",
+        "to": "developer-1",
+        "note": "the look and the pictures"
+      },
+      {
+        "from": "designer",
+        "to": "developer-2",
+        "note": "the look and the pictures"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ]
+        },
+        {
+          "id": "quality",
+          "by": "quality",
+          "focus": "Can everybody use every page, does it load fast, does every link and form work, and is nothing on it invented?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ],
+          "finalOnly": true
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
     "id": "campaign-studio",
     "name": "Campaign studio",
     "description": "One team for a whole campaign: the market and the audience researched, a strategy with the proof of every claim, a sheet for each page it runs on, then posts, pages, pictures and films in each page's own voice and look. A brand reviewer checks every piece. Where one of your computers has ChatGPT, it writes and draws. For films, let the team use a video tool of yours (Tools of other apps). Nothing is posted or sent.",
