@@ -156,7 +156,7 @@ fn spent(task: &Task, reviews: &[&Task], now: i64) -> Vec<(Phase, i64)> {
     let mut out = Vec::new();
     let mut span = |phase: Phase, from: i64, to: i64| {
         // A review counts as one from when its reviewer took it up.
-        let begun = read.iter().find(|at| (from..to).contains(at));
+        let begun = read.iter().find(|at| (from..to).contains(*at));
         match (phase, begun) {
             (Phase::ReviewWait, Some(at)) => {
                 out.push((Phase::ReviewWait, at - from));
