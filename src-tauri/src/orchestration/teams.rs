@@ -531,6 +531,11 @@ pub struct Team {
     /// role is told what to leave for later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
+    /// *Never ask* (docs/PERMISSIONS.md): what Claude Code still asks its
+    /// roles that run in Bypass permissions is answered yes at once
+    /// (`pending::unasked`). Turned on with the dangerous right alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1810,6 +1815,9 @@ pub struct TeamView {
     /// Its user wants a first version soon ([`Team::quick`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
+    /// Its roles in Bypass permissions are never asked ([`Team::unasked`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
     /// Its workers spread over the user's computers ([`Team::spread`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub spread: bool,
@@ -2181,6 +2189,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         outside_tools: super::outside::count(team),
         spread: team.spread,
         quick: team.quick,
+        unasked: team.unasked,
         label: team.label.clone(),
         template_id: team.template_id.clone(),
         template_name: team.template.name.clone(),
@@ -2242,6 +2251,7 @@ mod tests {
             allowed_tools: Vec::new(),
             spread: false,
             quick: false,
+            unasked: false,
             extra: BTreeMap::new(),
         }
     }

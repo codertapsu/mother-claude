@@ -4781,6 +4781,92 @@ async fn tools_of_other_apps_go_as_far_as_the_computer_a_role_runs_on_lets_them(
     until("it stopped there", &|| !free(CREATE, json!({})));
 }
 
+/// *Never ask* reaches a role on another computer only while that computer lets
+/// this one's sessions run things nobody approves, as it is at each call, and
+/// while the role's session runs; taken back on the team's page, the next call
+/// there asks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_elsewhere_is_never_asked_only_where_that_computer_lets_it() {
+    use mother_claude_lib::claude::model::AskedBy;
+    use mother_claude_lib::pending::{self, PendingItem, PendingKind, PendingSource};
+    let w = world_with_grants(grants(false), grants_with(true, true)).await;
+    let mut t = template("WIN-BOX");
+    for r in t["roles"].as_array_mut().unwrap() {
+        if r["id"] == "windows" {
+            r["permissionMode"] = json!("bypassPermissions");
+        }
+    }
+    w.save_template(t).await;
+    let body = json!({ "project": w.r.a.to_string_lossy(), "template": "cross-platform",
+                       "unasked": true });
+    let (s, v) = w.a.call("POST", "/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    w.task_for_windows(&team, "Clean up").await;
+    launcher::tick(&w.a.st).await;
+    let session = spawned(&w.b, 1).await["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let goes = |mode: &str, command: &str| {
+        let item = PendingItem {
+            session_id: session.clone(),
+            kind: PendingKind::Permission,
+            source: PendingSource::Owned,
+            tool_name: Some("Bash".into()),
+            input: Some(json!({ "command": command })),
+            asked_in: Some(mode.into()),
+            asked_by: Some(AskedBy::Check),
+            ..Default::default()
+        };
+        pending::would_be_allowed(&w.b.st, &item, None)
+    };
+    let risky = || goes("bypassPermissions", "claude mcp list");
+    let until = |what: &'static str, is: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + patience(20);
+        while !is() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until("it came with the start", &risky);
+    assert!(!goes("default", "claude mcp list"), "one with prompts asks");
+    let keys = "security find-generic-password -s dev.motherclaude.desktop";
+    assert!(!goes("bypassPermissions", keys));
+
+    // ── taken back there, and given again ──
+    let path = format!("/machines/{}", w.a.id());
+    for dangerous in [false, true] {
+        let grants = json!({ "grants": grants_with(true, dangerous) });
+        let (s, v) = w.b.call("PATCH", &path, Some(grants)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(risky(), dangerous, "at the next call");
+    }
+
+    // ── said while that computer lets nothing go: it holds once it does ──
+    let grants = |on: bool| json!({ "grants": grants_with(true, on) });
+    let (s, _) = w.b.call("PATCH", &path, Some(grants(false))).await;
+    assert_eq!(s, StatusCode::OK);
+    roles::lead::tell_due(&w.a.st, &team, "windows").await;
+    assert!(!risky());
+    let (s, _) = w.b.call("PATCH", &path, Some(grants(true))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(risky(), "as it was said");
+
+    // ── on the team's page here ──
+    for unasked in [false, true] {
+        let body = Some(json!({ "unasked": unasked }));
+        let path = format!("/teams/{team}/unasked");
+        let (s, v) = w.a.call("PUT", &path, body).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        until("the other computer hears of it", &|| risky() == unasked);
+    }
+
+    // ── its session ended: somebody who goes on with it is asked ──
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+    until("it stopped there", &|| !risky());
+}
+
 /// A team removed while the computer that runs one of its roles cannot be
 /// asked: the lead's computer keeps the removal and asks again, and that
 /// computer takes the role away once it can be — its folder, untouched, is

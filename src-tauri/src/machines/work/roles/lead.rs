@@ -691,6 +691,7 @@ pub async fn start(
         sources: place.sources.clone(),
         uses: outside::used_by(&team.template, role),
         tools: outside::allowed_for(team, role),
+        unasked: team.unasked,
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
@@ -785,8 +786,9 @@ pub async fn start(
         let tools = def
             .map(|r| outside::allowed_for(&now, r))
             .unwrap_or_default();
-        let same =
-            tools == spec.tools && sources::for_computer(state, &now, &peer.id) == spec.sources;
+        let same = tools == spec.tools
+            && now.unasked == spec.unasked
+            && sources::for_computer(state, &now, &peer.id) == spec.sources;
         if !same {
             state.teams.update(&team.id, |t| {
                 if let Some(s) = t.roles.get_mut(&role.id) {
@@ -1007,8 +1009,9 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
     say(state, team, &r.machine, &r.binding, text).await.is_ok()
 }
 
-/// The sessions `team` may ask, or the tools of other apps its roles use,
-/// changed: the computer role `role` runs on holds it to them from now on, and
+/// The sessions `team` may ask, the tools of other apps its roles use, or
+/// whether they are never asked (`orchestration::unasked`) changed: the
+/// computer role `role` runs on holds it to them from now on, and
 /// its session reads `text` (nothing when it is empty). False when that
 /// computer could not be asked: it is told with the next look at the role
 /// ([`refresh`]). (An older one knows no such list: each question, and each
@@ -1023,7 +1026,7 @@ pub async fn tell_sources(state: &AppState, team: &Team, role: &str, text: &str)
     let uses = def.map(|r| outside::used_by(&team.template, r));
     let tools = def.map(|r| outside::allowed_for(team, r));
     let body = json!({ "text": text, "sources": sources, "uses": uses.unwrap_or_default(),
-                       "tools": tools.unwrap_or_default() });
+                       "tools": tools.unwrap_or_default(), "unasked": team.unasked });
     let acting = acting(state, team);
     match call(state, &r.machine, "POST", &path, Some(&body), &acting, CALL).await {
         Ok(_) => true,
@@ -1045,7 +1048,7 @@ pub async fn tell_due(state: &AppState, team_id: &str, role: &str) {
     }
     let lets = |t: &Team| {
         let tools = |r: &RoleDef| (outside::used_by(&t.template, r), outside::allowed_for(t, r));
-        (t.sources.clone(), t.role(role).map(tools))
+        (t.sources.clone(), t.role(role).map(tools), t.unasked)
     };
     let said = lets(&team);
     state.teams.update(team_id, |t| {

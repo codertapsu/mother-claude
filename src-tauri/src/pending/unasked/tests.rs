@@ -375,7 +375,7 @@ async fn a_card_in_bypass_permissions_can_be_the_last_of_its_session() {
     let item = st.pending.get(g.id()).unwrap();
     assert!(item.dangerous);
     let offer = item.grant.clone().unwrap();
-    assert!(offer.unasked && offer.blocked.is_some());
+    assert!(offer.unasked && offer.blocked.is_some() && offer.team.is_none());
 
     // It is a standing grant wherever it holds: the dangerous right.
     for scope in [RuleScope::Session, RuleScope::Project] {

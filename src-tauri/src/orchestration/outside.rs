@@ -281,7 +281,12 @@ pub(super) async fn tell(state: &AppState, before: &Team, team: &Team) {
         let away = !team.stopped && team.slot(&role.id).remote.is_some();
         away && was.is_none_or(|was| was != has(team, role))
     });
-    let told: Vec<String> = told.map(|r| r.id.clone()).collect();
+    tell_roles(state, team, told.map(|r| r.id.clone()).collect()).await;
+}
+
+/// Has the computers that run the roles `told` of `team` hold them to what the
+/// team lets them do now.
+pub(super) async fn tell_roles(state: &AppState, team: &Team, told: Vec<String>) {
     // Due until it is said: a Mother Claude that closes meanwhile says it when
     // it is back.
     let due = |state: &AppState, role: &str, due: bool| {

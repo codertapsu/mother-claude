@@ -995,6 +995,10 @@ pub struct MessageBody {
     pub uses: Vec<String>,
     #[serde(default)]
     pub tools: Vec<String>,
+    /// … and whether it is never asked in Bypass permissions
+    /// ([`super::unasked_now`]; an older lead: it is).
+    #[serde(default)]
+    pub unasked: bool,
     /// The model and effort its session takes its next task with
     /// (`launcher::tune`).
     #[serde(default)]
@@ -1027,12 +1031,19 @@ pub async fn message(
             if let Some(spec) = r.spec.as_mut() {
                 spec.uses = tool_names(b.uses);
                 spec.tools = tool_names(b.tools);
+                // (Kept as it was said: this computer's grant counts at each
+                // call, not as it is now.)
+                spec.unasked = b.unasked;
                 spec.sources = sources;
                 spec.sources
                     .truncate(crate::orchestration::sources::SOURCES_MAX);
             }
         });
         state.machines.work.roles.save(&h);
+        if b.unasked {
+            // What waits here since is answered.
+            crate::pending::settle_unasked(state).await;
+        }
         if b.text.trim().is_empty() {
             return Ok(json!({ "kept": true }));
         }
@@ -1528,6 +1539,7 @@ mod tests {
             sources: Vec::new(),
             uses: vec!["mcp__studio__film_status".into()],
             tools: Vec::new(),
+            unasked: false,
         }
     }
 

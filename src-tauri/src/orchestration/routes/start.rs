@@ -44,6 +44,9 @@ pub struct StartBody {
     pub spread: Option<bool>,
     /// A first version soon (docs/TEAMS.md "A first version soon").
     pub quick: bool,
+    /// Its roles in Bypass permissions are never asked ([`super::unasked`]):
+    /// the dangerous right.
+    pub unasked: bool,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
@@ -796,6 +799,9 @@ pub async fn start_team(
         .filter(|b| !b.is_empty());
     let starter = who(&state, &ctx);
     let allowed_tools = super::super::outside::settle(&ctx, &template, &body.allow_tools)?;
+    if body.unasked {
+        require_dangerous(&ctx, super::super::unasked::LETS)?;
+    }
     let sources = super::super::sources::settle(&state, &ctx, &body.sources).await?;
     // The template's routines its starter chose, for the roles the team
     // has (a role whose optional folder was left out has none).
@@ -876,6 +882,7 @@ pub async fn start_team(
         allowed_tools,
         spread: body.spread.unwrap_or(state.scheduler.limits().spread_teams),
         quick: body.quick,
+        unasked: body.unasked,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -898,6 +905,7 @@ pub async fn start_team(
             "allowedTools": team.allowed_tools,
             "spread": team.spread,
             "quick": team.quick,
+            "unasked": team.unasked,
             "ledBy": super::super::links::audited(team.led_by.as_ref()),
         }),
     );

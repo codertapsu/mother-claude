@@ -179,6 +179,10 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/spread", axum::routing::put(spread_team))
         .route("/teams/{id}/quick", axum::routing::put(quick_team))
+        .route(
+            "/teams/{id}/unasked",
+            axum::routing::put(super::unasked::put),
+        )
         .route("/teams/{id}/roles/{role}/start", post(start_role))
         .route("/teams/{id}/roles/{role}/stop", post(stop_role))
         .route(

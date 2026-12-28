@@ -17033,6 +17033,190 @@ async fn a_question_nobody_answers_holds_no_role_without_prompts() {
     ended(5).await;
 }
 
+/// *Never ask*, for a team (docs/PERMISSIONS.md "Never ask"): what Claude Code
+/// still asks a role without permission prompts goes at once — in the log and
+/// on its session's page —, but not what somebody wanted to be asked about, nor
+/// what is outside of the role's files; a role with prompts is asked as ever. It
+/// takes the dangerous right to say so, and none to take it back.
+#[tokio::test]
+async fn a_team_whose_user_never_wants_to_be_asked_goes_on_by_itself() {
+    let f = boot().await;
+    repository(&f.project);
+    let role = |id: &str, mode: &str| {
+        json!({ "id": id, "title": id, "autostart": true, "model": "sonnet",
+                "permissionMode": mode, "paths": ["src/**"] })
+    };
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "never",
+                "name": "Never",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    role("free", "bypassPermissions"),
+                    role("asking", "default"),
+                ],
+                "integration": { "review": false, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let start = |who: String, unasked: bool| {
+        let body = json!({ "project": f.project(), "template": "never", "unasked": unasked });
+        let f = &f;
+        async move { f.call("POST", "/teams", &who, Some(body)).await }
+    };
+    let (status, v) = start(f.phone(), true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let (status, team) = start(f.desktop(), true).await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    assert_eq!(team["unasked"], true, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    tick_until(&f.st, "both roles run", || {
+        ["free", "asking"].iter().all(|r| {
+            let s = f.role_session(&team_id, r);
+            s.is_some_and(|s| f.st.control.state(&s).is_some())
+        })
+    })
+    .await;
+    let free = f.role_session(&team_id, "free").unwrap();
+    let asking = f.role_session(&team_id, "asking").unwrap();
+    let send = |session: &str, text: String| {
+        let (st, session) = (f.st.clone(), session.to_string());
+        async move {
+            mother_claude_lib::claude::owned::send(&st, &session, &text, &[])
+                .await
+                .unwrap();
+        }
+    };
+    let risky = || "bash rm -rf \"$S\"".to_string();
+    // The card of `session`, once it is up.
+    let card = |session: &str| {
+        let (st, session) = (f.st.clone(), session.to_string());
+        async move {
+            for _ in 0..500 {
+                if let Some(c) = st.pending.list(&session).first() {
+                    return c.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no card on {session}");
+        }
+    };
+    // The `n`th call whose line in the log has `key`, once it ended.
+    let ended = |key: &'static str, n: usize| {
+        let f = &f;
+        async move {
+            for _ in 0..500 {
+                let of = |l: &Value| l.get(key).is_some();
+                if let Some(l) = f.log().into_iter().filter(of).nth(n - 1) {
+                    return l;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("call {n} ({key}) never ended");
+        }
+    };
+    let answer = |session: &str, id: &str, decision: &'static str| {
+        let (path, body) = (
+            format!("/sessions/{session}/respond"),
+            json!({ "requestId": id, "decision": decision }),
+        );
+        let f = &f;
+        async move { f.call("POST", &path, &f.desktop(), Some(body)).await.0 }
+    };
+
+    // It goes, with nobody asked.
+    send(&free, risky()).await;
+    assert_eq!(ended("bash", 1).await["behavior"], "allow");
+    let log = f.st.devices.audit.recent(100);
+    let line = log.iter().find(|e| e.action == "permission.unasked");
+    let detail = line.and_then(|e| e.detail.clone()).expect("in the log");
+    assert_eq!(
+        (&detail["session"], &detail["through"]),
+        (&json!(free), &json!(format!("team:{team_id}")))
+    );
+    assert!(!detail.to_string().contains("rm -rf"), "{detail}");
+
+    // Somebody wanted to be asked about it: the card says so.
+    send(&free, risky().replace("bash ", "bash ruled ")).await;
+    let c = card(&free).await;
+    assert_eq!(c.still_asks.as_deref(), Some("rule"));
+    assert_eq!(answer(&free, &c.id, "deny").await, StatusCode::OK);
+    assert_eq!(ended("bash", 2).await["behavior"], "deny");
+    // Outside of its files it hears no, as ever.
+    let outside = f.project.join("README.md");
+    send(&free, format!("edit-ask {}", outside.display())).await;
+    let edit = ended("path", 1).await;
+    assert_eq!(edit["decision"]["behavior"], "deny", "{edit}");
+    // The role that runs with prompts asks.
+    send(&asking, risky()).await;
+    let c = card(&asking).await;
+    assert_eq!(c.still_asks, None);
+    assert_eq!(answer(&asking, &c.id, "deny").await, StatusCode::OK);
+    ended("bash", 3).await;
+
+    // Any paired device that may change a team takes it back; saying it again
+    // is somebody's with the right, and answers what waits.
+    let path = format!("/teams/{team_id}/unasked");
+    let put = |who: String, unasked: bool| {
+        let (f, path) = (&f, &path);
+        async move {
+            let body = json!({ "unasked": unasked });
+            f.call("PUT", path, &who, Some(body)).await
+        }
+    };
+    let (status, v) = put(f.phone(), false).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v.get("unasked").is_none_or(|u| u == false), "{v}");
+    send(&free, risky()).await;
+    let c = card(&free).await;
+    assert_eq!(c.still_asks, None);
+    let offer = c.grant.clone().expect("it can be the last one");
+    assert!(offer.unasked);
+    assert_eq!(offer.team.map(|t| t.id), Some(team_id.clone()));
+    let (status, v) = put(f.phone(), true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(f.st.pending.list(&free).len(), 1, "it waits");
+    let (status, v) = put(f.desktop(), true).await;
+    assert_eq!(
+        (status, &v["unasked"]),
+        (StatusCode::OK, &json!(true)),
+        "{v}"
+    );
+    assert_eq!(ended("bash", 4).await["behavior"], "allow");
+    // Everything asks while the permissions are paused, a team's roles too.
+    let pause = |paused: bool| {
+        let f = &f;
+        async move {
+            let body = json!({ "paused": paused });
+            f.call("PATCH", "/permissions", &f.desktop(), Some(body))
+                .await
+                .0
+        }
+    };
+    assert_eq!(pause(true).await, StatusCode::OK);
+    send(&free, risky()).await;
+    let c = card(&free).await;
+    assert_eq!(c.still_asks.as_deref(), Some("paused"));
+    let would = || mother_claude_lib::pending::would_be_allowed(&f.st, &c, None);
+    assert!(!would());
+    assert_eq!(pause(false).await, StatusCode::OK);
+    assert!(would());
+    assert_eq!(ended("bash", 5).await["behavior"], "allow");
+    // On the team's page: who said so, both ways.
+    let url = format!("/teams/{team_id}/activity?kind=team");
+    let (_, v) = f.call("GET", &url, &f.desktop(), None).await;
+    let events = v["events"].as_array().unwrap().iter();
+    let said = events.filter(|e| e["action"] == "unasked");
+    let said: Vec<&Value> = said.map(|e| &e["facts"]["unasked"]).collect();
+    assert_eq!(said, [&json!(true), &json!(false)], "{v}");
+}
+
 /// A running team's template, as `GET /teams/{id}/template` gives it.
 async fn team_template(f: &Fixture, team: &str) -> Value {
     let (s, t) = f

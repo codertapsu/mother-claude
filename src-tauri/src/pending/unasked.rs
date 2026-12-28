@@ -7,10 +7,11 @@
 //! folder nobody meant (`rm -rf "$DIR"/*`), one it cannot read for sure. Mother
 //! Claude marks some of those dangerous too, for what else they touch, and no
 //! other permission ever answers a dangerous request. A user who
-//! wants to be spared them says so: for a session or a project's on such a card, or
-//! for the whole computer in Settings (a rule of the kind
-//! [`RuleKind::Unasked`]). Each needs the dangerous right, and none is on by
-//! itself.
+//! wants to be spared them says so in one of three places: for a team
+//! ([`Team::unasked`](crate::orchestration::teams::Team::unasked)), for a
+//! session or a project's on such a card, or for the whole computer in
+//! Settings (a rule of the kind [`RuleKind::Unasked`]). Each needs the
+//! dangerous right, and none is on by itself.
 //!
 //! So this is the one place that may answer a dangerous request without a
 //! person, and all of its conditions stand here, together:
@@ -52,7 +53,7 @@ const MODE: &str = "bypassPermissions";
 pub(super) struct Agreed {
     /// In words, for the session's page.
     pub by: String,
-    /// For the audit log: which permission.
+    /// For the audit log: a team, a role of another computer's, a permission.
     through: String,
 }
 
@@ -105,7 +106,7 @@ pub(super) fn still_asks(
     }
     let project = cwd.map(rules::project_of);
     let ask = ask(item, cwd, project.as_deref());
-    if !state.rules.has(&ask) {
+    if of_team(state, &item.session_id).is_none() && !state.rules.has(&ask) {
         return None;
     }
     let paused = state.rules.paused().then_some("paused");
@@ -119,11 +120,13 @@ pub(super) fn agreed(state: &AppState, item: &PendingItem, cwd: Option<&str>) ->
     if state.rules.paused() || !may_be(item, &DangerEnv::current(cwd)) {
         return None;
     }
-    let project = cwd.map(rules::project_of);
-    let rule = state.rules.covering(&ask(item, cwd, project.as_deref()))?;
-    Some(Agreed {
-        by: rules::describe(&rule),
-        through: format!("rule:{}", rule.id),
+    of_team(state, &item.session_id).or_else(|| {
+        let project = cwd.map(rules::project_of);
+        let rule = state.rules.covering(&ask(item, cwd, project.as_deref()))?;
+        Some(Agreed {
+            by: rules::describe(&rule),
+            through: format!("rule:{}", rule.id),
+        })
     })
 }
 
@@ -134,7 +137,7 @@ pub(super) fn would_agree(state: &AppState, item: &PendingItem, cwd: Option<&str
     }
     let project = cwd.map(rules::project_of);
     let ask = ask(item, cwd, project.as_deref());
-    state.rules.would_cover(&ask)
+    of_team(state, &item.session_id).is_some() || state.rules.would_cover(&ask)
 }
 
 /// What a permission for it is asked: whose session, in which project.
@@ -150,6 +153,25 @@ fn ask<'a>(
         project,
         ..Default::default()
     }
+}
+
+/// The team `session` plays a role in, here or for another computer, when its
+/// user never wants to be asked for it.
+fn of_team(state: &AppState, session: &str) -> Option<Agreed> {
+    if let Some((team, _)) = state.teams.role_here(session) {
+        return team.unasked.then(|| Agreed {
+            by: format!("your choice for the team on {}", team.label),
+            through: format!("team:{}", team.id),
+        });
+    }
+    let role = state.machines.work.roles.of_session(session)?.record();
+    crate::machines::work::roles::unasked_now(state, &role).then(|| Agreed {
+        by: format!(
+            "the choice made on {} for the team on {}",
+            role.lead_name, role.team_label
+        ),
+        through: format!("role:{}", role.binding),
+    })
 }
 
 /// What the session's page says of `item`, answered so.
@@ -184,8 +206,8 @@ pub(super) fn record(state: &AppState, item: &PendingItem, agreed: &Agreed) {
 }
 
 /// Answers every request that waits and that nobody is asked about any more:
-/// a permission just said so. Not one of a session that left Bypass permissions
-/// since: its user wants to be asked.
+/// a team, a permission or the whole computer was just told so. Not one of a
+/// session that left Bypass permissions since: its user wants to be asked.
 pub(crate) async fn settle(state: &AppState) {
     let mut sessions: Vec<String> = Vec::new();
     for item in state.pending.all() {

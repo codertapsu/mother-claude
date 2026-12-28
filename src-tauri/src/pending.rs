@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use crate::claude::model::OfferTeam;
 pub use crate::claude::model::{
     PendingItem, PendingKind, PendingOutcome, PendingResolved, PendingSource, PermissionSuggestion,
     Question, QuestionOption, ResolvedBy, ResolverKind,
@@ -1233,8 +1234,13 @@ pub async fn raise(
             // another one (a session seen through Machines).
             offer.machine_name = Some(crate::machines::this_name(state));
             // Claude Code's own check in Bypass permissions: nobody has to be
-            // asked about those.
+            // asked about those (for its team, when it plays a role in one).
             offer.unasked = unasked::may_be(&item, &DangerEnv::current(cwd.as_deref()));
+            let team = state.teams.role_here(&session_id);
+            offer.team = team.filter(|_| offer.unasked).map(|(t, _)| OfferTeam {
+                id: t.id,
+                label: t.label,
+            });
             offer
         });
     }

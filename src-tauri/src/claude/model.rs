@@ -1105,6 +1105,17 @@ pub struct GrantOffer {
     /// (`remember.never`), also when nothing else about it can be remembered.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unasked: bool,
+    /// … and so can the team here its session plays a role in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<OfferTeam>,
+}
+
+/// The team whose role a card's session plays (`GrantOffer::team`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OfferTeam {
+    pub id: String,
+    pub label: String,
 }
 
 /// The other session of a permission between two sessions

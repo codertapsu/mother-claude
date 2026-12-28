@@ -713,6 +713,7 @@ mod tests {
             allowed_tools: Vec::new(),
             spread: false,
             quick: false,
+            unasked: false,
             extra: Default::default(),
         }
     }

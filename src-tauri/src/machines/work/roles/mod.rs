@@ -683,6 +683,11 @@ pub struct RoleSpec {
     /// lead's go at each call ([`tools_now`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// What Claude Code asks it in Bypass permissions is answered yes, as far
+    /// as this computer lets the lead's go at each call ([`unasked_now`]). An
+    /// older computer passes this over, and asks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
 }
 
 /// A role this computer runs for another one, as it keeps it (`role.json`;
@@ -1203,6 +1208,17 @@ pub fn tools_now(state: &AppState, r: &HostedRecord) -> Option<(Vec<String>, Vec
         false => Vec::new(),
     };
     Some((spec.uses.clone(), tools))
+}
+
+/// Whether the role's session here is never asked what Claude Code still asks
+/// in Bypass permissions (`pending::unasked`): its team's user said so with the
+/// right to on the lead's computer, and this one lets that computer's sessions
+/// run things nobody approves, now. Never once its team, or somebody here
+/// through it, stopped it.
+pub fn unasked_now(state: &AppState, r: &HostedRecord) -> bool {
+    let runs = matches!(r.state, HostState::Starting | HostState::Running);
+    let said = r.spec.as_ref().is_some_and(|s| s.unasked);
+    runs && said && grants_now(state, r, Grant::Dangerous)
 }
 
 /// The guard's rule for a role session this computer runs for another one:
