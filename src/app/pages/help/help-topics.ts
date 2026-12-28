@@ -3781,7 +3781,7 @@ const TOPICS: HelpTopicSource[] = [
           'A template holds your usual settings. Each team you start from it can have others, and the template stays as it is.',
         steps: [
           'In **Start a team**, press **Change more for this team…**. The template opens as a diagram, as this team would have it.',
-          'Select a role to change its instructions, files, budget, kinds of tasks and the rest, or add and delete roles. Select **Review**, **Merge** or nothing for the reviews, the checks and the settings of the team.',
+          'Select a role to change its instructions, files, budget, kinds of tasks and the rest, add and delete roles, or take some from another template (**Add from a template…**). Select **Review**, **Merge** or nothing for the reviews, the checks and the settings of the team.',
           'Press **Use for this team**. The sheet says **Changed for this team**; **Undo the changes** goes back to the template.',
           'Press **Start the team**.',
         ],
@@ -4375,6 +4375,7 @@ const TOPICS: HelpTopicSource[] = [
           '**View** opens a built-in template on **How it works**: a goal’s way through its team, step by step — who acts, which roles have the work, what sends it back. It plays by itself; **Pause**, the arrows and a step’s dot let you go through it at your pace. Under **Examples** are briefs to start from, each with what to have ready and what comes out: **Copy** takes the brief, **Start a team with it** opens **Start a team** with it.',
           '**New template** writes your own; built-in ones are fixed, so press **View** and then **Duplicate to edit** to change one.',
           'Your own templates have **Edit**, **Duplicate** and delete. **Edit** opens the template as a diagram (**Visual**): drag a role to move it, and drag from the dot on its right edge to another role to send its finished work there next, to **Review** to add a stage that role reviews, or to **Merge** to choose who merges. **Add role** and **Auto-arrange** are above it.',
+          'To make one team of two templates, press **Add from a template…** beside **Add role**, choose the other template and tick its roles. They come with their instructions, files and models, the handoffs between them, and the folders, tools of other apps and routines they need; the sheet names what comes and what has no room. Your lead, reviews, checks and approvals stay. The other lead, if you tick it, joins as a worker.',
           'Select a role, an arrow, **Review** or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
           "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own. **What it is for** chooses the heading it is listed under.",
           "For an application of several teams, **Teams that work for it** (**Add a team**) names each one: its part of the work, the template it is started from, and what it owns or where its own repository belongs. Each is started from the team's page.",

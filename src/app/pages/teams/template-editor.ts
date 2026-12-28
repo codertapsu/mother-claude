@@ -45,6 +45,7 @@ import {
   removeRole as withoutRole,
   updateRole,
 } from './template-graph';
+import { combine } from './template-combine';
 
 /** A problem as the editor shows it: on its node or edge, and in the list. */
 export interface EditorIssue extends TemplateIssue {
@@ -248,6 +249,18 @@ export class TemplateEditor {
     this.apply(withRole(t, role, at));
     this.select({ kind: 'role', id });
     return id;
+  }
+
+  /** The roles `picks` names of another template, with what belongs to them
+   * (`combine`); the canvas shows the whole again. */
+  addFrom(from: TeamTemplate, picks: ReadonlySet<string>): boolean {
+    if (!this.editable()) return false;
+    const c = combine(this.template(), from, picks, { running: !!this.running() });
+    if (!c.roles.length || c.over) return false;
+    this.apply(c.template);
+    this.select(null);
+    this.loads.update((n) => n + 1);
+    return true;
   }
 
   /** A copy of role `id` beside it, selected. */

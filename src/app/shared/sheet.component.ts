@@ -107,13 +107,14 @@ import { IconComponent } from './icon.component';
         max-height: none;
         height: var(--vvh, 100dvh);
       }
-      .dlg.full .panel {
+      /* (Of this sheet alone: one opened inside it keeps its own size.) */
+      .dlg.full > .panel {
         height: 100%;
         max-height: none;
         border-radius: 0;
         padding-top: max(0.6rem, env(safe-area-inset-top));
       }
-      .dlg.full .body {
+      .dlg.full > .panel > .body {
         flex: 1;
       }
       @media (min-width: 768px) {
@@ -133,7 +134,7 @@ import { IconComponent } from './icon.component';
           height: min(52rem, 88dvh);
           margin: auto;
         }
-        .dlg.full .panel {
+        .dlg.full > .panel {
           border-radius: var(--radius);
           padding-top: 0.6rem;
         }

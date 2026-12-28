@@ -49,6 +49,31 @@ const entry = (over: Partial<TemplateEntry> = {}): TemplateEntry => ({
   ...over,
 });
 
+/** Another template: its lead orders a script, a cutter makes the film with
+ * a tool of another app, and a routine files it work. */
+const films = (over: Partial<TemplateEntry> = {}): TemplateEntry => ({
+  id: 'films',
+  name: 'Films',
+  builtin: true,
+  category: 'marketing',
+  report: ok,
+  roles: [
+    { id: 'producer', title: 'Producer', lead: true, autostart: true },
+    { id: 'writer', title: 'Writer', permissionMode: 'bypassPermissions', folder: 'studio' },
+    { id: 'cutter', title: 'Cutter', description: 'Cuts the film.' },
+  ],
+  folders: [{ id: 'studio', title: 'The studio' }],
+  flow: [
+    { from: 'producer', to: 'writer', note: 'the order' },
+    { from: 'writer', to: 'cutter', note: 'the script' },
+  ],
+  outsideTools: [{ tool: 'mcp__studio__cut', description: 'Cuts.', roles: ['cutter'] }],
+  routines: [
+    { repeat: { kind: 'daily', time: '08:00' }, task: { title: 'Daily cut', role: 'cutter' } },
+  ],
+  ...over,
+});
+
 describe('TemplateSheetComponent', () => {
   let backend: FakeBackend;
   let fixture: ComponentFixture<TemplateSheetComponent>;
@@ -191,6 +216,109 @@ describe('TemplateSheetComponent', () => {
       model: 'sonnet',
       permissionMode: 'default',
     });
+  });
+
+  /** *Add from a template…*, open, over the templates `list`. */
+  const addFrom = async (...list: TemplateEntry[]) => {
+    backend.routes.set('/team-templates', () => ({ status: 200, body: { templates: list } }));
+    (el().querySelector('button[name="add-from"]') as HTMLButtonElement).click();
+    await settle();
+    await settle();
+    const sheet = el().querySelector('mc-template-combine-sheet') as HTMLElement;
+    return {
+      sheet,
+      from: sheet.querySelector('select[name="combine-template"]') as HTMLSelectElement,
+      box: (id: string) => sheet.querySelector(`input[name="combine-${id}"]`) as HTMLInputElement,
+      add: () => sheet.querySelector('button[name="combine-add"]') as HTMLButtonElement,
+      dialog: sheet.querySelector('dialog') as HTMLDialogElement,
+    };
+  };
+
+  it('adds roles of another template, and says first what comes along', async () => {
+    await render(entry());
+    const s = await addFrom(entry(), films());
+    // Not its own: a role of its own is duplicated.
+    expect([...s.from.options].map((o) => o.value)).toEqual(['', 'films']);
+    expect(s.add().disabled).toBe(true);
+    await choose(s.from, 'films');
+    expect(['producer', 'writer', 'cutter'].map((id) => s.box(id).checked)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(text(s.add())).toBe('Add 2 roles');
+    expect(text(s.sheet)).toContain('never asks');
+    for (const said of [
+      'Their id is taken here, so they get another: writer → writer-2.',
+      '2 handoffs come along',
+      'studio (1)',
+      'Folders they work in: The studio.',
+      'Routines for them: Daily cut.',
+    ]) {
+      expect(text(s.sheet)).toContain(said);
+    }
+    expect(text(s.sheet)).not.toContain('is a worker here');
+    s.box('producer').click();
+    await settle();
+    expect(text(s.sheet)).toContain('Producer leads there and is a worker here.');
+    expect(ed().template().roles.length).toBe(3);
+    s.add().click();
+    await settle();
+    expect(s.dialog.open).toBe(false);
+    expect(keys()).toEqual([
+      'planner',
+      'writer',
+      'qa',
+      'producer',
+      'writer-2',
+      'cutter',
+      MERGE_NODE,
+    ]);
+    const now = JSON.parse(ed().text()) as TeamTemplate;
+    expect(now.roles.filter((r) => r.lead).map((r) => r.id)).toEqual(['planner']);
+    expect(now['custom']).toEqual({ keep: true });
+    expect(now.routines?.length).toBe(1);
+  });
+
+  it('scrolls a long list of roles inside the window, over the editor', async () => {
+    const roles = Array.from({ length: 13 }, (_, i) => ({
+      id: `r${i}`,
+      title: `R${i}`,
+      description: 'It does one part of the work, and says so in a sentence.',
+    }));
+    await render(entry());
+    const s = await addFrom(films({ roles: [...films().roles, ...roles], routines: [] }));
+    await choose(s.from, 'films');
+    const panel = s.dialog.querySelector('.panel') as HTMLElement;
+    const body = s.dialog.querySelector('.body') as HTMLElement;
+    expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(innerHeight * 0.88 + 1);
+    expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    // What adds them stays in view.
+    const low = body.getBoundingClientRect().bottom;
+    expect(s.add().getBoundingClientRect().bottom).toBeLessThanOrEqual(low + 1);
+  });
+
+  it('says when they are too many, and adds none then', async () => {
+    const roles = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, title: `R${i}` }));
+    await render(entry({ roles: [...entry().roles, ...roles] }));
+    const s = await addFrom(films());
+    await choose(s.from, 'films');
+    // They do not all fit: which ones is the person's to say.
+    expect(s.sheet.querySelectorAll('input:checked').length).toBe(0);
+    s.box('writer').click();
+    s.box('cutter').click();
+    await settle();
+    expect(text(s.sheet)).toContain('One role too many: a template has at most 16.');
+    expect(s.add().disabled).toBe(true);
+    s.box('writer').click();
+    await settle();
+    expect(text(s.add())).toBe('Add 1 role');
+    s.add().click();
+    await settle();
+    // Full now: nothing more to add.
+    expect((el().querySelector('button[name="add-from"]') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 
   it('connects roles with the panel checkboxes, with a note, and disconnects them', async () => {
@@ -1175,6 +1303,33 @@ describe('TemplateSheetComponent', () => {
       expect(closed).toBe(1);
     });
 
+    it('takes roles of another template, but not its folders or routines', async () => {
+      serve(() => null);
+      await open();
+      const s = await addFrom(films());
+      await choose(s.from, 'films');
+      expect(text(s.sheet)).toContain('A running team keeps its folders');
+      expect(text(s.sheet)).toContain('add these on its page if you want them: Daily cut.');
+      s.add().click();
+      await settle();
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(sent()).toEqual([
+        'POST /teams/tm_1/roles',
+        'POST /teams/tm_1/roles',
+        'PATCH /teams/tm_1/settings',
+      ]);
+      const added = backend.bodyOf('POST /teams/tm_1/roles') as { role: { folder?: string } };
+      expect(added.role.folder).toBeUndefined();
+      const settings = backend.bodyOf('PATCH /teams/tm_1/settings') as {
+        flow: unknown[];
+        outsideTools: unknown[];
+      };
+      expect(Object.keys(settings).sort()).toEqual(['flow', 'outsideTools']);
+      expect(settings.flow.length).toBe(3);
+    });
+
     it('picks a model from the ones offered, and says when a role names another', async () => {
       serve(() => null);
       running.roles[1] = { ...running.roles[1], model: 'claude-opus-4-9' };
@@ -1539,6 +1694,22 @@ describe('TemplateSheetComponent', () => {
       const walk = text(el().querySelector('mc-team-journey'));
       expect(walk).toContain('haiku');
       expect(walk).not.toContain('sonnet');
+    });
+
+    it('takes roles of another template for this team, its folders too', async () => {
+      await open();
+      const s = await addFrom(entry(), films());
+      // (Its own template as well: this team has a copy of it.)
+      expect([...s.from.options].map((o) => o.value)).toEqual(['', 'films', 'video']);
+      await choose(s.from, 'films');
+      s.add().click();
+      await settle();
+      button('Use for this team').click();
+      await settle();
+      const t = drafts[0].template;
+      expect(t.roles.map((r) => r.id)).toEqual(['planner', 'writer', 'qa', 'writer-2', 'cutter']);
+      expect(t.folders?.map((f) => f.id)).toEqual(['studio']);
+      expect(drafts[0].chosen).toEqual({});
     });
 
     it('goes on in the editor while the server finds a mistake', async () => {

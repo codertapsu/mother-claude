@@ -33,6 +33,7 @@ import {
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { PERMISSION_MODES, effortLabel, modeLabel } from '../../shared/util';
+import { TemplateCombineSheetComponent } from './template-combine-sheet.component';
 import { EditorIssue, TemplateEditor } from './template-editor';
 import {
   GRID,
@@ -166,7 +167,7 @@ function modeHint(mode: string): string {
 @Component({
   selector: 'mc-template-canvas',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, TemplateNodeComponent, TPipe],
+  imports: [IconComponent, TemplateCombineSheetComponent, TemplateNodeComponent, TPipe],
   template: `
     @if (showHint()) {
       <p class="hint" [id]="hintId">
@@ -325,6 +326,19 @@ function modeHint(mode: string): string {
             <button
               class="btn small"
               type="button"
+              name="add-from"
+              [disabled]="ed.full()"
+              [attr.aria-label]="'Add from a template…' | t"
+              [title]="'Take roles of another template into this one' | t"
+              (click)="adding.set(true)"
+            >
+              <mc-icon name="layers" [size]="14" /><span class="word">{{
+                'Add from a template…' | t
+              }}</span>
+            </button>
+            <button
+              class="btn small"
+              type="button"
               [attr.aria-label]="'Auto-arrange' | t"
               [title]="'Place the roles in layers, from the lead to Merge' | t"
               (click)="autoArrange()"
@@ -386,6 +400,7 @@ function modeHint(mode: string): string {
         >
       </div>
     </div>
+    <mc-template-combine-sheet [open]="adding()" (closed)="adding.set(false)" />
   `,
   styles: [
     `
@@ -745,6 +760,8 @@ export class TemplateCanvasComponent {
   protected readonly hintId = `mc-template-hint-${this.uid}`;
   protected readonly keysId = `mc-template-keys-${this.uid}`;
   protected readonly maxRoles = MAX_ROLES;
+  /** *Add from a template…* is open. */
+  protected readonly adding = signal(false);
   protected readonly zoom = signal(1);
   protected readonly pan = signal<NodePosition>({ x: 0, y: 0 });
   /** The view moves smoothly (Fit, the zoom buttons). */

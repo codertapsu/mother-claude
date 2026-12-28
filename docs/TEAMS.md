@@ -399,6 +399,40 @@ something moves; a template without one (every built-in) is arranged by
 the flow, lead first, then Review, and Merge last. A built-in opens
 read-only, with *Duplicate to edit*.
 
+### Adding roles from another template
+
+*Add from a template…*, beside *Add role* in that editor, takes roles of any
+template of yours or built in into the one being changed — a template, one
+team before it starts (*Changing more for one team*) or a running one
+(*Changing a running team*) — so that a job two teams did together can be one
+team's. It ticks every role but the other lead when they fit, and says what
+comes along before anything is added. It is an edit like any other on the
+page (`pages/teams/template-combine.ts`): nothing is saved until the editor
+is, and the server checks the result as it always does.
+
+* **What comes along**: each role whole (its charter, paths, model, effort,
+  permission mode, who runs it, and fields this version does not know); the
+  handoffs between them; the tools of other apps they use, named for them
+  alone (*Tools of other apps*: whoever starts the team still says which run
+  unasked); the folders they work in or read; the routines that file their
+  tasks.
+* **What stays**: this template's lead, review stages, gate, checks, finish
+  and approvals. The other lead's handoffs go to and from this lead. Ticked
+  itself, the other lead joins as a worker, and the sheet says that its
+  instructions may still speak of leading. A role that reviewed at a stage there
+  and at none here is named too: no finished work goes to it until a stage does.
+* **Ids**: a role's id that is taken, that a kind goes by, or that a review stage
+  means the lead or you by (`lead`, `user`), becomes the next
+  number (`developer-1` → `developer-3`), else `<id>-2`, and its title says
+  the number or the template it comes from. Roles of a kind that is here
+  already share its queue, which the sheet says. A folder of the same id and
+  title is the same folder.
+* **The limits** are a template's: sixteen roles (more cannot be added),
+  forty tools, eight folders and five routines; what has no room is named and
+  left out, and a role whose folder has none works in the home folder. A
+  running team keeps its folders and its routines, so roles added there work
+  in the home folder; its routines are added on its page.
+
 **A template to and from a file.** *Export* on Teams › Templates saves
 any template, a built-in too, as `<id>.team-template.json`: its JSON as
 the editor shows it, in a small envelope that says what it is

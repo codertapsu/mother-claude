@@ -594,7 +594,15 @@ export function validateTemplate(t: Partial<TeamTemplate>): TemplateIssue[] {
         path: `review.stages[${i}].by`,
         message: 'Say who reviews here: a role, a kind, "lead" or "user".',
       });
-    } else if (by !== 'lead' && by !== 'user' && !ids.has(by) && !kinds.includes(by)) {
+    } else if (by === 'lead' || by === 'user') {
+      // (The word names one of the two: no other role or kind goes by it.)
+      if (roles.some((r, n) => (r.id === by && !r.lead) || kinds[n] === by)) {
+        out.push({
+          path: `review.stages[${i}].by`,
+          message: `A role or a kind is called "${by}", which here means ${by === 'lead' ? 'the lead' : 'you'}: rename it.`,
+        });
+      }
+    } else if (!ids.has(by) && !kinds.includes(by)) {
       out.push({
         path: `review.stages[${i}].by`,
         message: `No role or kind is called "${by}" (or write "lead" or "user").`,
