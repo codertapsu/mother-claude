@@ -1041,7 +1041,8 @@ pub async fn message(
     }
     if let Some(ask) = b.tune.filter(|_| b.from.is_none()) {
         let r = h.record();
-        let live = state.machines.work.tasks.sessions_live() && r.assistant.is_none();
+        // (A conversation of ChatGPT's is one its own switch let begin.)
+        let live = state.machines.work.tasks.sessions_live() || r.assistant.is_some();
         let took = match r.session.as_deref().filter(|_| live) {
             Some(s) => crate::orchestration::launcher::tune::take(state, s, &ask).await,
             None => None,

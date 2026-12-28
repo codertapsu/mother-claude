@@ -120,6 +120,7 @@ async fn take(
         }
     });
     if out.is_ok() {
+        launcher::catch_up(state, &team, role_id);
         super::routes::audit(
             state,
             ctx,

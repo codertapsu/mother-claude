@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::board::{BoardStore, TaskStatus};
 use super::guard::Rule;
-use super::router::ModelChoice;
+use super::router::{ModelChoice, RoleChoice};
 use super::runner;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
@@ -137,7 +137,9 @@ pub enum RequestError {
     },
 }
 
-/// Per-role changes a team is started with.
+/// Per-role changes a team is started with, and what its user chose for a role
+/// since: a model or an effort named here is theirs, whatever the routing
+/// policy says ([`Team::chosen_for`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoleOverride {
@@ -195,6 +197,17 @@ impl RoleOverride {
         }
         r
     }
+}
+
+/// [`Team::chosen_for`], for `role` with its changes (`o`) made.
+pub(super) fn chosen(role: &RoleDef, o: &RoleOverride) -> Option<RoleChoice> {
+    let of =
+        |chosen: &Option<String>, now: &Option<String>| chosen.as_ref().and(now.as_ref()).cloned();
+    let c = RoleChoice {
+        model: of(&o.model, &role.model),
+        effort: of(&o.effort, &role.effort),
+    };
+    (c != RoleChoice::default()).then_some(c)
 }
 
 /// Who started a team: its later launches run with their rights.
@@ -709,6 +722,13 @@ impl Team {
             .map(str::trim)
             .filter(|a| !a.is_empty())
             .unwrap_or(&self.account)
+    }
+
+    /// What the user chose for `role` in this team, at its start or since: its
+    /// model, its effort or both, as the role has them now. What only its
+    /// template says is a default, and no choice of theirs.
+    pub fn chosen_for(&self, role: &RoleDef) -> Option<RoleChoice> {
+        chosen(role, self.overrides.get(&role.id)?)
     }
 
     /// A role session's name (`-n`, what `SendMessage` and `ListAgents`
@@ -1621,6 +1641,9 @@ pub struct RoleView {
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_reason: Option<String>,
+    /// What the user chose for it in this team ([`Team::chosen_for`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<RoleChoice>,
     pub permission_mode: String,
     pub worktree: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1980,6 +2003,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             .session_id
             .as_deref()
             .and_then(|sid| runner::model(state, sid));
+        let chosen = team.chosen_for(role);
         // A role on another computer: where, and what was last heard of it.
         let heard = slot
             .remote
@@ -2042,15 +2066,19 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             session_id: slot.session_id.clone(),
             session_name: team.session_name(&role.id),
             foreign: slot.foreign,
+            // (One that never ran: what is chosen for it. Its template's
+            // default is none until a task finds no rule for its kind.)
             model: live_model
                 .or_else(|| slot.model.as_ref().map(|m| m.model.clone()))
-                .or_else(|| role.model.clone()),
-            effort: slot
-                .model
-                .as_ref()
-                .and_then(|m| m.effort.clone())
-                .or_else(|| role.effort.clone()),
+                .or_else(|| chosen.as_ref()?.model.clone())
+                .or_else(|| role.model.clone().filter(|_| role.is_chatgpt())),
+            effort: match &slot.model {
+                Some(m) => m.effort.clone(),
+                None => (chosen.as_ref().and_then(|c| c.effort.clone()))
+                    .or_else(|| role.effort.clone().filter(|_| role.is_chatgpt())),
+            },
             model_reason: slot.model_reason.clone(),
+            chosen,
             permission_mode: role.mode().to_string(),
             // On the lead's code elsewhere it always has a worktree of its
             // own; in place only when the role asks for one (Claude Code
@@ -2731,5 +2759,17 @@ mod tests {
         assert!(r.autostart);
         assert_eq!(r.effort, frontend.effort);
         assert_eq!(r.paths, frontend.paths);
+        // Its model is the user's choice for it, the template's effort none.
+        let c = chosen(&r, &o).unwrap();
+        assert_eq!((c.model.as_deref(), c.effort), (Some("opus"), None));
+        assert_eq!(chosen(frontend, &RoleOverride::default()), None);
+        // As the role has it now: changed since by an earlier version, which
+        // left the start's own beside it.
+        let mut since = r.clone();
+        since.model = Some("sonnet".into());
+        let c = chosen(&since, &o).unwrap();
+        assert_eq!(c.model.as_deref(), Some("sonnet"));
+        since.model = None;
+        assert_eq!(chosen(&since, &o), None);
     }
 }

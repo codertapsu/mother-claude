@@ -17195,6 +17195,114 @@ async fn a_running_role_takes_the_model_chosen_for_its_next_task() {
     assert_eq!(asked(&dev)[11..], ["sonnet", "low", "task"]);
 }
 
+/// What its user chooses for a role as a team starts is what that role runs
+/// with, whatever their model rules say of its tasks — also what they choose
+/// while it runs, until they give it back to those rules.
+#[tokio::test]
+async fn what_is_chosen_for_a_role_is_what_it_runs_with() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let crew = json!({
+        "id": "crew", "name": "Crew",
+        "roles": [
+            {"id": "lead", "title": "Lead", "lead": true, "autostart": true, "model": "opus"},
+            {"id": "dev", "title": "Developer", "model": "sonnet", "effort": "low",
+             "permissionMode": "acceptEdits", "classes": ["implement", "fix"]}
+        ],
+        "integration": { "review": false }
+    });
+    let (s, t) = f.call("POST", "/team-templates", &desk, Some(crew)).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let of = |v: &Value, role: &str, key: &str| {
+        let roles = v["roles"].as_array().unwrap().iter();
+        roles.clone().find(|r| r["id"] == role).unwrap()[key].clone()
+    };
+
+    let mut sheet = json!({ "project": f.project(), "template": "crew" });
+    sheet["overrides"] = json!({
+        "lead": { "effort": "max" },
+        "dev": { "model": "claude-opus-5-6", "effort": "max", "permissionMode": "plan" }
+    });
+
+    // ── the team runs with them, the permission mode too ──
+    let (s, team) = f.call("POST", "/teams", &desk, Some(sheet)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    assert_eq!(of(&team, "lead", "chosen"), json!({ "effort": "max" }));
+    // (Before a role ran, its card says what is chosen for it, and no default
+    // as if it ran with that.)
+    assert_eq!(of(&team, "lead", "model"), Value::Null);
+    assert_eq!(of(&team, "lead", "effort"), "max");
+    assert_eq!(of(&team, "dev", "model"), "claude-opus-5-6");
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+    let argv = f.argv_of(&lead);
+    assert_eq!(flag(&argv, "--model").as_deref(), Some("opus"));
+    assert_eq!(flag(&argv, "--effort").as_deref(), Some("max"));
+    let task = json!({ "title": "The login page", "goal": "Do it.", "role": "dev",
+                       "class": "implement" });
+    json_of(&f.tool(Some(&lead), "task_create", task).await);
+    tick_until(&f.st, "the developer has its task", || {
+        let dev = f.role_session(&team_id, "dev");
+        dev.is_some_and(|d| f.messages(&d).iter().any(|m| m.contains("The login page")))
+    })
+    .await;
+    let dev = f.role_session(&team_id, "dev").unwrap();
+    let argv = f.argv_of(&dev);
+    assert_eq!(flag(&argv, "--model").as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(flag(&argv, "--effort").as_deref(), Some("max"));
+    assert_eq!(flag(&argv, "--permission-mode").as_deref(), Some("plan"));
+    let on_board = || {
+        let t = f.st.teams.boards.read(&f.project(), |b| b.get(1).cloned());
+        let t = t.unwrap();
+        (t.model.unwrap(), t.model_reason.unwrap())
+    };
+    assert_eq!(on_board().1, "chosen by you for this role");
+
+    // ── given back to the model rules, for the task at hand too ──
+    let role = format!("/teams/{team_id}/roles/dev");
+    let models = |session: &str| -> Vec<String> {
+        let line = |l: &Value| match l["request"]["subtype"].as_str() {
+            Some("set_model") => Some(l["request"]["model"].as_str()?.to_string()),
+            _ => None,
+        };
+        f.received(session).iter().filter_map(line).collect()
+    };
+    let back = json!({ "chosen": { "model": false } });
+    let (s, v) = f.call("PATCH", &role, &desk, Some(back)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(of(&v, "dev", "chosen"), json!({ "effort": "max" }));
+    wait_for("the running session takes the rules' model", || {
+        models(&dev) == ["sonnet"]
+    })
+    .await;
+    wait_for("the board says why", || on_board().0.model == "sonnet").await;
+    assert_eq!(
+        on_board().1,
+        "the effort chosen by you for this role; the model: the policy for implementation tasks"
+    );
+    // … and chosen again while it runs.
+    let mine = json!({ "role": { "model": "claude-opus-5-5" } });
+    let (s, v) = f.call("PATCH", &role, &desk, Some(mine)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let both = json!({ "model": "claude-opus-5-5", "effort": "max" });
+    assert_eq!(of(&v, "dev", "chosen"), both);
+    wait_for("it takes that", || {
+        models(&dev) == ["sonnet", "claude-opus-5-5"]
+    })
+    .await;
+    // The versions its edits replaced say what was chosen then.
+    let path = format!("/teams/{team_id}/revisions/1");
+    let (s, v) = f.call("GET", &path, &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["chosen"],
+        json!({ "lead": { "effort": "max" },
+                "dev": { "model": "claude-opus-5-6", "effort": "max" } })
+    );
+}
+
 /// The lead's suggestions at a goal's close: only with the close, each
 /// checked against the team's template (the role it names, the rounds, a
 /// stage, a check Mother Claude would run), never a mode, a computer or a

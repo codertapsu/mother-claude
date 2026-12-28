@@ -106,6 +106,10 @@ async fn hand(
     task: &Task,
     begin: Option<board::Begin>,
 ) {
+    // As its team is now: getting here may have taken a while.
+    let now = state.teams.get(&team.id);
+    let as_is = now.as_ref().and_then(|t| Some((t, t.role(&role.id)?)));
+    let (team, role) = as_is.unwrap_or((team, role));
     let decision = choose(state, team, role, Some(task));
     let decision = super::tune::tune(state, team, role, session, Some(task), decision).await;
     let now = now_ms();

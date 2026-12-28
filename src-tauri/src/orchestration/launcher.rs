@@ -44,7 +44,7 @@ use super::board::{
     Reviewer, Task, TaskReport, TaskStatus, Verdict, VerdictKind,
 };
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
-use super::router::{self, ModelChoice, TaskClass, TaskFacts};
+use super::router::{self, ModelChoice, RoleChoice, TaskClass, TaskFacts};
 use super::runner;
 use super::teams::{liveness, RoleSlot, Team, Waiting};
 use super::templates::RoleDef;
@@ -158,9 +158,9 @@ pub fn choose(
     role: &RoleDef,
     task: Option<&Task>,
 ) -> router::Decision {
-    let cap = team.quick.then_some(super::teams::QUICK_EFFORT);
+    let yours = team.chosen_for(role);
     if role.is_chatgpt() {
-        return chatgpt_choice(role, cap);
+        return chatgpt_choice(role, yours.as_ref(), effort_cap(team.quick));
     }
     let class = task
         .and_then(|t| t.class.as_deref())
@@ -168,22 +168,45 @@ pub fn choose(
         .or(role.lead.then_some(TaskClass::Plan));
     let facts = TaskFacts {
         project: team.project_of(&role.id),
-        role: Some(role.id.clone()),
         class,
-        role_default: role
-            .model
-            .as_deref()
-            .map(|m| ModelChoice::new(m, role.effort.as_deref())),
         user_override: task.and_then(|t| t.model_override.clone()),
         escalation: task.map(|t| escalation_of(state, team, t)).unwrap_or(0),
         priority: task
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
         account: Some(team.account_of(&role.id).to_string()),
-        effort_cap: cap.map(str::to_string),
+        ..facts_of(role, yours, team.quick)
     };
-    let mut d = router::choose(state, &facts);
-    // Whatever the policy says, only a valid model and effort reach argv.
+    let d = router::choose(state, &facts);
+    usable(state, role, &facts, d)
+}
+
+/// The most effort a team that aims for a first version soon works at.
+fn effort_cap(quick: bool) -> Option<&'static str> {
+    quick.then_some(super::teams::QUICK_EFFORT)
+}
+
+/// What the router is told of `role` itself: its default, and what the user
+/// chose for it (`yours`).
+fn facts_of(role: &RoleDef, yours: Option<RoleChoice>, quick: bool) -> TaskFacts {
+    let default = role.model.as_deref();
+    TaskFacts {
+        role: Some(role.id.clone()),
+        role_default: default.map(|m| ModelChoice::new(m, role.effort.as_deref())),
+        role_choice: yours,
+        effort_cap: effort_cap(quick).map(str::to_string),
+        ..Default::default()
+    }
+}
+
+/// `d` as Claude Code takes it: whatever the policy says, only a valid model
+/// and effort reach argv.
+fn usable(
+    state: &AppState,
+    role: &RoleDef,
+    facts: &TaskFacts,
+    mut d: router::Decision,
+) -> router::Decision {
     match owned::validate_model(&d.choice.model) {
         Ok(m) => d.choice.model = m,
         Err(_) => {
@@ -198,22 +221,53 @@ pub fn choose(
     {
         d.choice.effort = None;
     }
+    // The policy's effort goes with the policy's models: beside one the user
+    // chose it is the nearest that model takes, once Claude Code named those.
+    let open = |c: &RoleChoice| c.model.is_some() && c.effort.is_none();
+    if facts.user_override.is_none() && facts.role_choice.as_ref().is_some_and(open) {
+        let account = facts.account.as_deref().unwrap_or_default();
+        let known = state.model_list.known(account);
+        if let Some(m) = known.as_ref().and_then(|c| c.named(&d.choice.model)) {
+            d.choice.effort = nearest(&m.efforts, d.choice.effort.as_deref());
+        }
+    }
     d
+}
+
+/// The effort of `takes` nearest to `wanted`: the highest up to it, else the
+/// lowest there is; none for a model without effort levels.
+fn nearest(takes: &[String], wanted: Option<&str>) -> Option<String> {
+    use super::policy::effort_rank;
+    let wanted = wanted?;
+    let mut takes: Vec<&String> = takes.iter().collect();
+    takes.sort_by_key(|e| effort_rank(Some(e)));
+    let up_to = |e: &&&String| effort_rank(Some(e)) <= effort_rank(Some(wanted));
+    let best = takes.iter().rev().find(up_to).or(takes.first());
+    best.map(|e| e.to_string())
 }
 
 /// The model name a role of ChatGPT's runs with while nobody named one: the
 /// one ChatGPT takes itself.
 pub const CHATGPTS_OWN: &str = "chatgpt";
 
-/// What a role ChatGPT runs takes: its own model and effort — `cap` at most
-/// — or ChatGPT's. The policy is about Claude's models.
-fn chatgpt_choice(role: &RoleDef, cap: Option<&str>) -> router::Decision {
+/// What a role ChatGPT runs takes: its own model and effort — `cap` at most,
+/// unless the user chose it (`yours`) — or ChatGPT's. The policy is about
+/// Claude's models.
+fn chatgpt_choice(
+    role: &RoleDef,
+    yours: Option<&RoleChoice>,
+    cap: Option<&str>,
+) -> router::Decision {
     use super::policy::effort_rank;
-    let (model, reason) = match &role.model {
-        Some(m) => (m.as_str(), "the role's model"),
-        None => (CHATGPTS_OWN, "the model ChatGPT takes itself"),
+    let (model, reason) = match (&role.model, yours) {
+        (Some(m), Some(RoleChoice { model: Some(_), .. })) => {
+            (m.as_str(), "chosen by you for this role")
+        }
+        (Some(m), _) => (m.as_str(), "the role's model"),
+        (None, _) => (CHATGPTS_OWN, "the model ChatGPT takes itself"),
     };
     let effort = role.effort.as_deref();
+    let cap = cap.filter(|_| yours.is_none_or(|y| y.effort.is_none()));
     let capped = cap.filter(|c| effort.is_some() && effort_rank(effort) > effort_rank(Some(c)));
     router::Decision {
         choice: ModelChoice::new(model, capped.or(effort)),
@@ -229,35 +283,54 @@ fn chatgpt_choice(role: &RoleDef, cap: Option<&str>) -> router::Decision {
 /// for the work at hand too. Each on its own, so a slow one holds up none.
 pub(crate) fn tune_running(state: &AppState, team: &Team) {
     for role in &team.template.roles {
-        let (state, team, role) = (state.clone(), team.id.clone(), role.id.clone());
-        tokio::spawn(async move {
-            // As the team is now: it may have been changed back since.
-            let Some(team) = state.teams.get(&team) else {
-                return;
-            };
-            let Some(role) = team.role(&role).cloned() else {
-                return;
-            };
-            let slot = team.slot(&role.id);
-            let Some(session) = slot.session_id.clone() else {
-                return;
-            };
-            if !liveness(&state, &slot).await.0 {
-                return;
-            }
-            let held = |b: &super::board::Board| b.held_by(&session).cloned();
-            let task = state.teams.boards.read(&team.project, held);
-            let d = choose(&state, &team, &role, task.as_ref());
-            let d = tune::tune(&state, &team, &role, &session, task.as_ref(), d).await;
-            if let Some(t) = task {
-                let _ = state.teams.boards.mutate(&team.project, |b| {
-                    b.set_model(t.id, d.choice, &d.reason, now_ms());
-                    Ok::<_, super::board::BoardError>(())
-                });
-            }
-            super::delegation::publish_team(&state, &team.id).await;
-        });
+        tune_role(state, &team.id, &role.id);
     }
+}
+
+/// A start of `role`, begun when its team was as in `seen`, ended: what was
+/// chosen for it meanwhile found no session to change ([`tune_role`]), so the
+/// one that runs now takes it.
+pub(super) fn catch_up(state: &AppState, seen: &Team, role: &str) {
+    let of = |t: &Team| {
+        let r = t.role(role)?;
+        Some((r.model.clone(), r.effort.clone(), t.chosen_for(r), t.quick))
+    };
+    let now = state.teams.get(&seen.id);
+    if now.is_some_and(|now| of(&now) != of(seen)) {
+        tune_role(state, &seen.id, role);
+    }
+}
+
+/// [`tune_running`] of one role: its user chose another model or effort for it.
+pub(super) fn tune_role(state: &AppState, team: &str, role: &str) {
+    let (state, team, role) = (state.clone(), team.to_string(), role.to_string());
+    tokio::spawn(async move {
+        // As the team is now: it may have been changed back since.
+        let Some(team) = state.teams.get(&team) else {
+            return;
+        };
+        let Some(role) = team.role(&role).cloned() else {
+            return;
+        };
+        let slot = team.slot(&role.id);
+        let Some(session) = slot.session_id.clone() else {
+            return;
+        };
+        if !liveness(&state, &slot).await.0 {
+            return;
+        }
+        let held = |b: &super::board::Board| b.held_by(&session).cloned();
+        let task = state.teams.boards.read(&team.project, held);
+        let d = choose(&state, &team, &role, task.as_ref());
+        let d = tune::tune(&state, &team, &role, &session, task.as_ref(), d).await;
+        if let Some(t) = task {
+            let _ = state.teams.boards.mutate(&team.project, |b| {
+                b.set_model(t.id, d.choice, &d.reason, now_ms());
+                Ok::<_, super::board::BoardError>(())
+            });
+        }
+        super::delegation::publish_team(&state, &team.id).await;
+    });
 }
 
 /// The escalation a task's next round runs at: its own or the steps its
@@ -755,6 +828,9 @@ async fn try_start(
                 }
             }
         });
+        if out.is_ok() {
+            catch_up(&st, &team, &role_id);
+        }
         if let Err(e) = &out {
             ws::publish_notice(
                 &st,
@@ -916,6 +992,9 @@ async fn start_remote(state: &AppState, away: Away) -> Result<String, StartError
                 }
             }
         });
+        if out.is_ok() && !ended {
+            catch_up(&st, &team, &role_id);
+        }
         if let Err(e @ (StartError::Failed(_) | StartError::Refused(_))) = &out {
             if !repeated {
                 ws::publish_notice(
@@ -1939,6 +2018,22 @@ mod tests {
         task.id = 2;
         task.escalations = 0;
         assert_eq!(choose(&st, &t, &frontend, Some(&task)).choice, base.choice);
+    }
+
+    /// Beside a model the user chose, the policy's effort is the nearest one
+    /// that model takes.
+    #[test]
+    fn an_effort_is_the_nearest_its_model_takes() {
+        let of = |takes: &[&str], wanted: Option<&str>| {
+            let takes: Vec<String> = takes.iter().map(|e| e.to_string()).collect();
+            nearest(&takes, wanted)
+        };
+        let three = ["high", "low", "medium"];
+        assert_eq!(of(&three, Some("medium")).as_deref(), Some("medium"));
+        assert_eq!(of(&three, Some("max")).as_deref(), Some("high"));
+        assert_eq!(of(&["high", "max"], Some("low")).as_deref(), Some("high"));
+        assert_eq!(of(&[], Some("high")), None, "a model without effort levels");
+        assert_eq!(of(&three, None), None);
     }
 
     #[test]

@@ -28,6 +28,7 @@ use axum::Json;
 use serde_json::{json, Map, Value};
 
 use super::board::{tasks_named, Task, TaskStatus};
+use super::router::RoleChoice;
 use super::routes::{audit, check_role_place, confirm_gate, team_of, who};
 use super::teams::{self, Decided, RoleOverride, RoleRequest, Starter, Team, TeamView};
 use super::templates::{self, RoleDef, Template};
@@ -178,6 +179,48 @@ fn account_from(body: &Value) -> ApiResult<Option<Option<String>>> {
             "account is an account's id, or empty for the team's.",
         )),
     }
+}
+
+/// What an edit says of a role in this team alone, beside its template.
+#[derive(Debug, Default)]
+struct Own {
+    /// Its account (`Some(None)`: the team's); absent: as it is.
+    account: Option<Option<String>>,
+    /// What its user chose for it from now on ([`Team::chosen_for`]);
+    /// absent: as it is.
+    chosen: Option<RoleChoice>,
+}
+
+/// What the user chose for `role` once a person gave it as it is now
+/// (`fields`: what they changed), and what a body's `chosen` says of it:
+/// `{model?, effort?}`, false for one that follows their routing policy
+/// again. A model or effort they changed is their choice unless that says
+/// otherwise.
+fn chosen_from(
+    body: &Value,
+    was: Option<RoleChoice>,
+    role: &RoleDef,
+    fields: &[String],
+) -> ApiResult<RoleChoice> {
+    let said = |key: &str| match body.get("chosen").and_then(|c| c.get(key)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(ApiError::unprocessable(
+            "invalid_role",
+            "chosen is {model?, effort?}: true for one you chose, false for one your model rules \
+             choose.",
+        )),
+    };
+    let was = was.unwrap_or_default();
+    let of = |key: &str, was: &Option<String>, now: &Option<String>| {
+        let changed = fields.iter().any(|f| f == key);
+        let theirs = said(key)?.unwrap_or(changed || was.is_some());
+        Ok::<_, ApiError>(now.clone().filter(|_| theirs))
+    };
+    Ok(RoleChoice {
+        model: of("model", &was.model, &role.model)?,
+        effort: of("effort", &was.effort, &role.effort)?,
+    })
 }
 
 /// RFC 7386: `patch` merged into `target` (a `null` removes what it names;
@@ -547,10 +590,10 @@ fn device_words(edit: &Edit, team: &Team) -> String {
 
 /// Check an edit and make it. `by`: who makes it; `template`: the team's
 /// as it is to be; `what`: the fields or settings it changes (none: the
-/// team as it is); `account`: the edited role's own account (`Some(None)`:
-/// the team's); `accept`: the SHA-256 of a gate command the person
-/// confirmed; `machines`: the computer they chose for a check that names
-/// one, by the check's id.
+/// team as it is); `own`: what it says of the edited role in this team
+/// alone; `accept`: the SHA-256 of a gate command the person confirmed;
+/// `machines`: the computer they chose for a check that names one, by the
+/// check's id.
 #[allow(clippy::too_many_arguments)]
 async fn apply(
     state: &AppState,
@@ -559,22 +602,28 @@ async fn apply(
     template: Template,
     edit: Edit,
     what: Vec<String>,
-    account: Option<Option<String>>,
+    own: Own,
     accept: Option<&str>,
     machines: &BTreeMap<String, String>,
 ) -> ApiResult<Team> {
     if what.is_empty() {
         return Ok(before);
     }
+    let Own { account, chosen } = own;
     let mut after = before.clone();
     after.template = template;
     if let Some(id) = edit.role() {
         if matches!(edit, Edit::Remove(_)) {
             after.overrides.remove(id);
-        } else if let Some(acc) = &account {
-            let own = acc.clone().filter(|a| *a != after.account);
+        } else {
+            let team = after.account.clone();
             let o = after.overrides.entry(id.to_string()).or_default();
-            o.account = own;
+            if let Some(acc) = &account {
+                o.account = acc.clone().filter(|a| *a != team);
+            }
+            if let Some(c) = chosen {
+                (o.model, o.effort) = (c.model, c.effort);
+            }
             if *o == RoleOverride::default() {
                 after.overrides.remove(id);
             }
@@ -829,6 +878,13 @@ async fn apply(
         }
         _ => {}
     }
+    // Another model or effort is for the work at hand too.
+    if let Some(r) = id.as_deref().filter(|_| !removal && !retire) {
+        let role = |t: &Team| t.role(r).map(|d| (t.chosen_for(d), d.model.clone()));
+        if role(&before) != role(&made) {
+            super::launcher::tune_role(state, &made.id, r);
+        }
+    }
     super::delegation::publish_team(state, &made.id).await;
     state.teams.nudge();
     Ok(made)
@@ -897,7 +953,7 @@ async fn add_asked(
         template,
         Edit::Add(rid),
         what,
-        None,
+        Own::default(),
         None,
         &BTreeMap::new(),
     )
@@ -924,9 +980,11 @@ async fn settle(state: &AppState, team: &Team, role: &mut RoleDef) {
     role.settle(there);
 }
 
-/// `POST /api/teams/{id}/roles {role, account?}` → `201` the team: a role
-/// added to it (it starts when it has work, or with the team when it
-/// autostarts).
+/// `POST /api/teams/{id}/roles {role, account?, chosen?}` → `201` the team: a
+/// role added to it (it starts when it has work, or with the team when it
+/// autostarts). The model and effort it is given are its user's choice for it
+/// ([`Team::chosen_for`]), but for one `chosen` ({model?, effort?}) says false
+/// of.
 pub async fn add_role(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -942,7 +1000,11 @@ pub async fn add_role(
             format!("The team has a role called {:?} already.", role.id),
         ));
     }
-    let account = account_from(&body)?;
+    let given = ["model", "effort"].map(str::to_string);
+    let own = Own {
+        account: account_from(&body)?,
+        chosen: Some(chosen_from(&body, None, &role, &given)?),
+    };
     let mut template = before.template.clone();
     let rid = role.id.clone();
     template.roles.push(role);
@@ -954,7 +1016,7 @@ pub async fn add_role(
         template,
         Edit::Add(rid),
         what,
-        account,
+        own,
         None,
         &BTreeMap::new(),
     )
@@ -963,10 +1025,12 @@ pub async fn add_role(
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 
-/// `PATCH /api/teams/{id}/roles/{role} {role?, account?}` → the team: the
-/// role's fields as `role` names them (a merge patch: `null` takes one
-/// back), its account as `account` says (empty or `null`: the team's). Its
-/// id and whether it is the lead stay.
+/// `PATCH /api/teams/{id}/roles/{role} {role?, account?, chosen?}` → the
+/// team: the role's fields as `role` names them (a merge patch: `null` takes
+/// one back), its account as `account` says (empty or `null`: the team's). A
+/// model or effort changed here is the user's choice for it, which its running
+/// session takes at once; `chosen` ({model?, effort?}) false gives one back to
+/// their routing policy. Its id and whether it is the lead stay.
 pub async fn change_role(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -1014,6 +1078,23 @@ pub async fn change_role(
     if own_after != own_before {
         what.push("account".into());
     }
+    // What they chose for it: also when only that changes, to one the policy
+    // chooses again, or to one that was the template's until now.
+    let was = before.chosen_for(&current);
+    let chosen = chosen_from(&body, was.clone(), &changed, &what)?;
+    let was = was.unwrap_or_default();
+    for (key, differs) in [
+        ("model", chosen.model != was.model),
+        ("effort", chosen.effort != was.effort),
+    ] {
+        if differs && !what.iter().any(|w| w == key) {
+            what.push(key.into());
+        }
+    }
+    let own = Own {
+        account,
+        chosen: Some(chosen),
+    };
     let mut template = before.template.clone();
     if let Some(r) = template.roles.iter_mut().find(|r| r.id == role_id) {
         *r = changed;
@@ -1025,7 +1106,7 @@ pub async fn change_role(
         template,
         Edit::Change(role_id),
         what,
-        account,
+        own,
         None,
         &BTreeMap::new(),
     )
@@ -1057,7 +1138,7 @@ pub async fn remove_role(
         template,
         Edit::Remove(role_id),
         what,
-        None,
+        Own::default(),
         None,
         &BTreeMap::new(),
     )
@@ -1167,7 +1248,7 @@ pub async fn change_settings(
         template,
         Edit::Settings,
         what,
-        None,
+        Own::default(),
         accept.as_deref(),
         &machines,
     )
@@ -1212,7 +1293,7 @@ pub(super) async fn edit_as(
         template,
         edit,
         what,
-        None,
+        Own::default(),
         accept,
         &BTreeMap::new(),
     )
@@ -1365,6 +1446,49 @@ mod tests {
             runs_on(&after, &after.template.roles[1]).as_deref(),
             Some("os:windows")
         );
+    }
+
+    #[test]
+    fn a_model_or_effort_a_person_changes_is_their_choice() {
+        let c = |model: Option<&str>, effort: Option<&str>| RoleChoice {
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        };
+        let role = RoleDef {
+            id: "dev".into(),
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        };
+        let fields = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let from = |body: Value, was: Option<RoleChoice>, f: &[&str]| {
+            chosen_from(&body, was, &role, &fields(f))
+        };
+        // The one they changed; the other stays the template's default.
+        let model = c(Some("claude-opus-5-6"), None);
+        assert_eq!(from(json!({}), None, &["model"]).unwrap(), model);
+        assert_eq!(from(json!({}), None, &["title"]).unwrap(), c(None, None));
+        // What they chose before stays theirs through any other change…
+        let both = c(Some("claude-opus-5-6"), Some("high"));
+        assert_eq!(
+            from(json!({}), Some(both.clone()), &["title"]).unwrap(),
+            both
+        );
+        // …until they say that their model rules choose again, or choose the one
+        // the template had.
+        let back = json!({ "chosen": { "model": false } });
+        assert_eq!(from(back, Some(both), &[]).unwrap(), c(None, Some("high")));
+        let same = json!({ "chosen": { "effort": true } });
+        assert_eq!(from(same, None, &[]).unwrap(), c(None, Some("high")));
+        // One taken back is no choice.
+        let bare = RoleDef {
+            model: None,
+            ..role.clone()
+        };
+        let none = chosen_from(&json!({}), Some(model), &bare, &fields(&["model"]));
+        assert_eq!(none.unwrap(), c(None, None));
+        let odd = from(json!({ "chosen": { "model": "opus" } }), None, &[]);
+        assert_eq!(odd.unwrap_err().code, "invalid_role");
     }
 
     #[test]

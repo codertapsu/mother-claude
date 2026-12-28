@@ -27,7 +27,21 @@ pub(super) async fn tune(
     mut decision: router::Decision,
 ) -> router::Decision {
     let slot = team.slot(&role.id);
-    if role.is_chatgpt() || slot.foreign {
+    if slot.foreign {
+        // Nobody here changes a session that was started elsewhere: what it
+        // runs with, as far as its page knows.
+        let seen = state.snapshot.read().await;
+        let its = seen.sessions.iter().find(|s| s.id == session);
+        if let Some((s, model)) = its.and_then(|s| Some((s, s.model.as_ref()?))) {
+            decision.choice = ModelChoice::new(&model.id, s.effort.as_deref());
+            decision.reason = "what its session runs with: it was started elsewhere".into();
+        }
+        return decision;
+    }
+    // (No kind of task chooses for a role of ChatGPT's: another choice is an
+    // edit of its team, or its pace. What a person set in the conversation
+    // since stays until then.)
+    if role.is_chatgpt() && slot.model.as_ref() == Some(&decision.choice) {
         return decision;
     }
     let ask = Ask {
@@ -119,6 +133,9 @@ impl Took {
 /// refuses leaves it as it was, and so does a model a plan limit pauses: the
 /// session would be stopped with it.
 pub(crate) async fn take(state: &AppState, session: &str, ask: &Ask) -> Option<Took> {
+    if state.chatgpt.threads.has(session) {
+        return converse(state, session, &ask.choice).await;
+    }
     let live = state.control.state(session)?;
     let hand = match ask.named {
         true => Default::default(),
@@ -161,6 +178,24 @@ pub(crate) async fn take(state: &AppState, session: &str, ask: &Ask) -> Option<T
         (None, None) => "",
     };
     Some(Took { choice: now, yours })
+}
+
+/// [`take`] of a conversation ChatGPT runs: with its next turn.
+async fn converse(state: &AppState, session: &str, choice: &ModelChoice) -> Option<Took> {
+    use crate::chatgpt::threads;
+    use crate::claude::model::Access;
+    let model = Some(choice.model.as_str()).filter(|m| *m != CHATGPTS_OWN);
+    let effort = choice.effort.as_deref();
+    match threads::set_up(state, session, model, effort, Access::Read).await {
+        Ok(()) => Some(Took {
+            choice: choice.clone(),
+            yours: "",
+        }),
+        Err(e) => {
+            tracing::info!(session, error = %e.message, "a role's conversation keeps its model");
+            None
+        }
+    }
 }
 
 /// Whether the session runs `model`: Mother Claude asked for it by that name

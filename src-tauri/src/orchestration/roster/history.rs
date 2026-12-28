@@ -27,6 +27,10 @@ pub struct TeamRevision {
     /// Each role's own account then (absent: the team's).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
+    /// What the user had chosen for a role then ([`Team::chosen_for`]); a
+    /// revision from before v0.30.0 does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<BTreeMap<String, RoleChoice>>,
     /// The edit that replaced it: `add`, `change`, `remove` or `settings`.
     pub edit: String,
     /// The role it added, changed or removed, and its title.
@@ -57,6 +61,14 @@ pub fn accounts_of(team: &Team) -> BTreeMap<String, String> {
     team.overrides
         .iter()
         .filter_map(|(r, o)| o.account.clone().map(|a| (r.clone(), a)))
+        .collect()
+}
+
+/// What the user chose for each role of a team.
+fn chosen_of(team: &Team) -> BTreeMap<String, RoleChoice> {
+    let roles = team.template.roles.iter();
+    roles
+        .filter_map(|r| Some((r.id.clone(), team.chosen_for(r)?)))
         .collect()
 }
 
@@ -104,6 +116,7 @@ pub(super) fn keep(
     let r = TeamRevision {
         template: before.template.clone(),
         accounts: accounts_of(before),
+        chosen: Some(chosen_of(before)),
         edit: edit.kind().into(),
         role,
         role_title,
@@ -152,9 +165,9 @@ pub async fn list_revisions(
     Ok(Json(json!({ "revisions": rows })))
 }
 
-/// `GET /api/teams/{id}/revisions/{n}` → the row with the `template` and
-/// the roles' own `accounts` as they were: what the team's editor goes
-/// back to, through the edits any change makes.
+/// `GET /api/teams/{id}/revisions/{n}` → the row with the `template`, the
+/// roles' own `accounts` and what was `chosen` for them as they were: what the
+/// team's editor goes back to, through the edits any change makes.
 pub async fn get_revision(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
@@ -172,5 +185,8 @@ pub async fn get_revision(
     let mut out = row(&r);
     out["template"] = json!(r.value.template);
     out["accounts"] = json!(r.value.accounts);
+    if let Some(chosen) = &r.value.chosen {
+        out["chosen"] = json!(chosen);
+    }
     Ok(Json(out))
 }

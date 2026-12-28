@@ -168,6 +168,13 @@ impl Catalog {
     pub fn model(&self, id: &str) -> Option<&Model> {
         self.models.iter().find(|m| m.id == id)
     }
+
+    /// The model `name` is: by its id, or by the name that always means the
+    /// newest of its kind ("opus").
+    pub fn named(&self, name: &str) -> Option<&Model> {
+        let newest = self.newest.iter().find(|(n, _)| n == name);
+        self.model(newest.map_or(name, |(_, id)| id.as_str()))
+    }
 }
 
 /// A name a session may be started with: what [`super::owned::validate_model`]

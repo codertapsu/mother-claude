@@ -65,6 +65,17 @@ impl ModelChoice {
     }
 }
 
+/// What the user chose for a role in its team: its model, its effort, or
+/// both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoleChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
 /// What the router knows about a task when it chooses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,9 +90,13 @@ pub struct TaskFacts {
     /// The role's model and effort, from its template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_default: Option<ModelChoice>,
-    /// Set by the user on the task or the role: always wins.
+    /// Set by the user on the task: always wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_override: Option<ModelChoice>,
+    /// Chosen by the user for the role in this team: wins over all but
+    /// [`TaskFacts::user_override`]. What they left open is chosen as ever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_choice: Option<RoleChoice>,
     /// How many times this task was escalated (a failed gate, a reviewer's
     /// "needs deeper reasoning").
     #[serde(default)]
@@ -162,7 +177,9 @@ pub fn decide_route(
         return d;
     };
     let above = policy::effort_rank(d.choice.effort.as_deref()) > policy::effort_rank(Some(cap));
-    if above && facts.user_override.is_none() {
+    let theirs = facts.user_override.is_some()
+        || (facts.role_choice.as_ref()).is_some_and(|c| c.effort.is_some());
+    if above && !theirs {
         d.choice.effort = Some(cap.to_string());
         d.reason = format!("{}; {cap} at most, for a first version soon", d.reason);
     }
@@ -178,22 +195,18 @@ fn route(policy: &Policy, limits: &Limits, s: &RouteSignals, facts: &TaskFacts) 
             reason: "set by you".into(),
         };
     }
+    // …and what you chose for the role.
+    match &facts.role_choice {
+        Some(RoleChoice {
+            model: None,
+            effort: None,
+        })
+        | None => {}
+        Some(yours) => return for_role(policy, limits, s, facts, yours),
+    }
 
     // 4–5. The base: the class's policy, the role's default, the default.
-    let class_choice = facts
-        .class
-        .and_then(|c| policy.for_class(c).map(|ch| (c, ch)));
-    let (base, base_reason) = match (class_choice, &facts.role_default) {
-        (Some((c, ch)), _) => (
-            ch.clone(),
-            format!("the policy for {} tasks", policy::class_label(c)),
-        ),
-        (None, Some(rd)) => (rd.clone(), "the role's default".to_string()),
-        (None, None) => (
-            ModelChoice::new("sonnet", Some("medium")),
-            "the default for a task without a role".to_string(),
-        ),
-    };
+    let (base, base_reason) = base_of(policy, facts);
 
     // 2. Escalation: the task's own or its class's, whichever is higher.
     let steps = facts.escalation.max(s.class_level);
@@ -275,6 +288,72 @@ fn route(policy: &Policy, limits: &Limits, s: &RouteSignals, facts: &TaskFacts) 
         }
     }
     Decision { choice, reason }
+}
+
+/// What a task runs with by the rules alone — its class's in the policy, else
+/// its role's default, else the default — and which of them says so.
+fn base_of(policy: &Policy, facts: &TaskFacts) -> (ModelChoice, String) {
+    let class_choice = facts
+        .class
+        .and_then(|c| policy.for_class(c).map(|ch| (c, ch)));
+    match (class_choice, &facts.role_default) {
+        (Some((c, ch)), _) => (
+            ch.clone(),
+            format!("the policy for {} tasks", policy::class_label(c)),
+        ),
+        (None, Some(rd)) => (rd.clone(), "the role's default".to_string()),
+        (None, None) => (
+            ModelChoice::new("sonnet", Some("medium")),
+            "the default for a task without a role".to_string(),
+        ),
+    }
+}
+
+/// [`route`] with what the user chose for the role (`yours`): that holds,
+/// whatever a task's kind, its failed gates or a budget say, and what they left
+/// open is chosen as without it.
+fn for_role(
+    policy: &Policy,
+    limits: &Limits,
+    s: &RouteSignals,
+    facts: &TaskFacts,
+    yours: &RoleChoice,
+) -> Decision {
+    let rest = TaskFacts {
+        role_choice: None,
+        ..facts.clone()
+    };
+    match (&yours.model, &yours.effort) {
+        (Some(model), Some(effort)) => Decision {
+            choice: ModelChoice::new(model, Some(effort)),
+            reason: "chosen by you for this role".into(),
+        },
+        (Some(model), None) => {
+            // (No gate on a model that stays: only how hard it works is open.)
+            let open = RouteSignals {
+                class_level: s.class_level,
+                ..Default::default()
+            };
+            let d = route(policy, limits, &open, &rest);
+            Decision {
+                choice: ModelChoice::new(model, d.choice.effort.as_deref()),
+                reason: format!(
+                    "the model chosen by you for this role; the effort: {}",
+                    d.reason
+                ),
+            }
+        }
+        (None, effort) => {
+            let d = route(policy, limits, s, &rest);
+            Decision {
+                choice: ModelChoice::new(&d.choice.model, effort.as_deref()),
+                reason: format!(
+                    "the effort chosen by you for this role; the model: {}",
+                    d.reason
+                ),
+            }
+        }
+    }
 }
 
 /// The Opus weekly window of an account: `seven_day_opus` when the plan has
@@ -406,6 +485,70 @@ mod tests {
         let d = route(&s, &f);
         assert_eq!(d.choice, mc("fable", "max"));
         assert_eq!(d.reason, "set by you");
+    }
+
+    /// What you chose for a role holds whatever a task's kind, its failed
+    /// gates, a budget or a first version soon say; what you left open is
+    /// chosen as ever.
+    #[test]
+    fn what_you_chose_for_a_role_holds_and_the_rest_is_chosen_as_ever() {
+        let yours = |model: Option<&str>, effort: Option<&str>| {
+            Some(RoleChoice {
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+            })
+        };
+        let tight = RouteSignals {
+            opus_weekly: Some((99.0, "Opus weekly")),
+            ..Default::default()
+        };
+        let mut f = facts(Some(TaskClass::Implement));
+        f.role_default = Some(mc("sonnet", "low"));
+        f.role_choice = yours(Some("claude-opus-5-6"), Some("max"));
+        f.escalation = 2;
+        f.effort_cap = Some("high".into());
+        let d = route(&tight, &f);
+        assert_eq!(d.choice, mc("claude-opus-5-6", "max"));
+        assert_eq!(d.reason, "chosen by you for this role");
+        // One on the task itself stands above it.
+        f.user_override = Some(mc("haiku", "low"));
+        assert_eq!(route(&tight, &f).choice, mc("haiku", "low"));
+        f.user_override = None;
+
+        // The model alone: no gate takes it, and how hard it works follows the
+        // policy, a failed gate and a first version soon.
+        f.role_choice = yours(Some("claude-opus-5-6"), None);
+        f.escalation = 0;
+        let d = route(&tight, &f);
+        assert_eq!(d.choice, mc("claude-opus-5-6", "medium"));
+        assert_eq!(
+            d.reason,
+            "the model chosen by you for this role; the effort: the policy for implementation tasks"
+        );
+        f.escalation = 3;
+        assert_eq!(route(&tight, &f).choice, mc("claude-opus-5-6", "high"));
+        f.effort_cap = None;
+        assert_eq!(route(&tight, &f).choice, mc("claude-opus-5-6", "xhigh"));
+
+        // The effort alone: the model is the policy's, or what its gate leaves.
+        let mut f = facts(Some(TaskClass::Plan));
+        f.role_choice = yours(None, Some("max"));
+        f.effort_cap = Some("high".into());
+        let d = route(&RouteSignals::default(), &f);
+        assert_eq!(d.choice, mc("opus", "max"));
+        assert_eq!(
+            d.reason,
+            "the effort chosen by you for this role; the model: the policy for planning tasks"
+        );
+        assert_eq!(route(&tight, &f).choice, mc("sonnet", "max"));
+
+        // Nothing chosen changes nothing.
+        f.role_choice = Some(RoleChoice::default());
+        let d = route(&RouteSignals::default(), &f);
+        assert_eq!(
+            (d.choice, d.reason.as_str()),
+            (mc("opus", "high"), "the policy for planning tasks")
+        );
     }
 
     #[test]

@@ -428,6 +428,94 @@ async fn chatgpt_runs_a_role_from_its_start_to_its_stop() {
     assert!(t.last_told().contains("A post"), "{}", t.last_told());
 }
 
+/// Another model or effort for a role of ChatGPT's goes in with the next turn
+/// of the conversation that runs, here and on the computer that has ChatGPT.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_of_chatgpts_takes_another_model_with_its_next_turn() {
+    for t in [team(json!({})).await, team_apart().await] {
+        let id = t.works().await;
+        let path = format!("/teams/{}/roles/writer", t.id);
+        let chosen = json!({ "role": { "model": "gpt-6-luna", "effort": "low" } });
+        let (s, v) = t.m.call("PATCH", &path, Some(chosen)).await;
+        assert!(s.is_success(), "{v}");
+        let runs = || t.slot().model.map(|m| (m.model, m.effort));
+        let luna = Some(("gpt-6-luna".to_string(), Some("low".to_string())));
+        for _ in 0..100 {
+            if runs() == luna {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(runs(), luna);
+        let why = t.slot().model_reason;
+        assert_eq!(why.as_deref(), Some("chosen by you for this role"));
+        t.say(&id, "Go on. [say Fine.]").await;
+        t.quiet(&id).await;
+        let turns = t.codex.log("in");
+        let last = turns.iter().rfind(|m| m["method"] == "turn/start").unwrap();
+        assert_eq!(last["params"]["model"], "gpt-6-luna", "{last}");
+        assert_eq!(last["params"]["effort"], "low", "{last}");
+        assert_eq!(t.session(), id, "the same conversation");
+    }
+}
+
+/// What is chosen for a role while it starts finds no session to change yet,
+/// and while a task's code is on its way there the loop holds the team as it
+/// was: its session runs with it all the same, and so says the board.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_made_while_a_role_starts_is_its_sessions_too() {
+    let team = team_apart().await;
+    let t = &team;
+    let path = &format!("/teams/{}/roles/writer", t.id);
+    let under_way = &|| t.m.st.teams.runtime(&t.id, "writer").starting;
+    // A pass of the loop, and an edit while it has the writer under way.
+    let meanwhile = |model: &'static str| async move {
+        let st = t.m.st.clone();
+        let pass = tokio::spawn(async move { launcher::tick(&st).await });
+        for _ in 0..5000 {
+            if under_way() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(under_way(), "it starts, or is handed something");
+        let chosen = json!({ "role": { "model": model } });
+        let (s, v) = t.m.call("PATCH", path, Some(chosen)).await;
+        assert!(s.is_success(), "{v}");
+        assert!(under_way(), "the edit came in time");
+        pass.await.unwrap();
+    };
+    let runs_with = |model: &'static str, task: u64| async move {
+        let of = |v: &Value| (v["model"]["model"].clone(), v["modelReason"].clone());
+        let mine = (json!(model), json!("chosen by you for this role"));
+        t.until(task, "it runs with what was chosen meanwhile", |v| {
+            v["claimedBy"].is_string() && of(v) == mine
+        })
+        .await;
+        assert_eq!(t.slot().model.unwrap().model, model);
+    };
+    let first = t.task("A post", "Write it. [say On it.]").await;
+    meanwhile("gpt-6-luna").await;
+    runs_with("gpt-6-luna", first).await;
+    let id = t.session();
+    t.quiet(&id).await;
+
+    // Its next task, for whose code its copy there is set anew.
+    let done = r#"[mc task_done {"id": 1, "summary": "Nothing to do.", "outcome": "done"}]"#;
+    t.unasked(&id, done).await;
+    let ends = json!({ "status": "done" });
+    let task = format!("/teams/{}/tasks/{first}", t.id);
+    let (s, v) = t.m.call("PATCH", &task, Some(ends)).await;
+    assert!(s.is_success(), "{v}");
+    std::fs::write(t.project.join("brief.md"), "Shorter.\n").unwrap();
+    git(&t.project, &["add", "-A"]);
+    git(&t.project, &["commit", "-q", "-m", "a shorter brief"]);
+    let second = t.task("Another post", "Then this. [say Fine.]").await;
+    meanwhile("gpt-6.3-astra").await;
+    runs_with("gpt-6.3-astra", second).await;
+    assert_eq!(t.session(), id, "the same conversation");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_role_of_chatgpts_waits_for_chatgpt_and_never_becomes_claudes() {
     let t = team(json!({})).await;
