@@ -1,7 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
 import { tr } from '../../core/i18n/i18n';
-import { TPipe } from '../../core/i18n/t.pipe';
 import { StreamBubble } from '../../core/live-stream';
 import { CodeCopyDirective } from '../../shared/code-copy.directive';
 import { IconComponent } from '../../shared/icon.component';
@@ -17,7 +16,7 @@ import { toolIcon, toolLabel } from './tool-icons';
 @Component({
   selector: 'mc-stream-bubble',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CodeCopyDirective, IconComponent, TPipe],
+  imports: [CodeCopyDirective, IconComponent],
   host: { '[attr.aria-busy]': '!bubble().done', '[attr.aria-label]': 'label()' },
   template: `
     @for (b of blocks(); track b.index) {
