@@ -29,7 +29,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 
 | | What it is | Where it lives |
 |---|---|---|
-| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus twenty-three built-ins |
+| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus thirty-one built-ins |
 | Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account (a role may have its own: *An account per role*) and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
@@ -124,16 +124,16 @@ lead's charter lists the steps by role id ("How work usually moves on:
 scout → frontend (what the code already does)"), and the lead writes a
 goal's tasks at once, each with the tasks it builds on in `dependsOn`; a
 worker's charter says where its finished work usually goes and what its
-work builds on. Every built-in
-but Spec-driven delivery, End-to-end delivery and Bug fixing, whose
-workers of one kind share one queue, has one (Content production:
+work builds on. Every built-in has one but those whose workers do the same
+kind of work side by side, such as Bug fixing (Content production:
 planner → scriptwriter → designer → producer → QA → publisher). `layout` is where the visual editor placed each node
 (role ids, `@merge` for the merge node, `@review` for the review node):
 kept as written, never read by a team.
 
 Parsing is tolerant — unknown fields are kept, missing ones default — and
 validation reports every problem at once (errors block saving and starting,
-warnings do not): ids, one lead, model names, effort and mode values,
+warnings do not): ids, at most sixteen roles, one lead, model names,
+effort and mode values,
 relative path globs, budgets, `mergeBy` naming a role, a flow's steps
 (two different roles, each step once), `machine` (a name or
 id of at most 64 characters, or one of the three `os:`; an error on the
@@ -145,7 +145,8 @@ one checkout at once, neither with a worktree of its own), review stages
 `focus` at most 500 characters; a warning for the class `review`, which is
 never reviewed itself, and for a class that is none; `maxRounds` from 1 to
 9, a warning when there is nothing to count: no stage, and no gate Mother
-Claude runs; with stages, a warning on each worker that writes in a
+Claude runs; with stages that take tasks, a warning on each worker that
+writes in a
 checkout it shares — no worktree of its own, not on another computer —
 whose task's diff may hold other roles' commits: *A task's diff*), the
 gate (`gateRunner: "auto"` needs a `gate`; `gateMinutes` from 1 to 240; a
@@ -157,8 +158,8 @@ a warning). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
-Built-ins (fixed; duplicate one to change it), twenty-three, under the
-four headings Teams › Templates and *Start a team* list them by
+Built-ins (fixed; duplicate one to change it), thirty-one, under the
+six headings Teams › Templates and *Start a team* list them by
 (`category`, below):
 
 * **Software**: **Software delivery** (lead, frontend and backend in
@@ -182,7 +183,9 @@ four headings Teams › Templates and *Start a team* list them by
   folder of another computer, the optional folder `there`, working in
   place: *A role on another computer*), **Mac and Windows delivery**, and
   the two for an application of several teams (*Teams that work for a
-  team*), **Several teams, one application** and **Module team**.
+  team*), **Several teams, one application** and **Module team**; and
+  three for a project that is there already, **Maintenance crew**,
+  **Migration & modernisation** and **Security review & hardening**.
   * **Mac and Windows delivery** is started on the Mac, with a paired
     Windows computer that has the project and gave its *Run*: two
     developers of the kind `developer` here in worktrees of their own, a
@@ -201,12 +204,55 @@ four headings Teams › Templates and *Start a team* list them by
     developers in worktrees and a reviewer. It names no branch: its work
     comes together on the one that is checked out, which a copy has from
     its project.
-* **Writing & content**: **Content production** (planner, scriptwriter,
-  designer, producer, QA, publisher), **Documentation** (editor,
-  read-only librarian, writer in a worktree), **Marketing campaign**
-  (campaign lead, researcher, copywriter, social media writer, designer,
-  read-only brand reviewer: the two writers are ChatGPT's where a computer
-  has it, the designer is ChatGPT's — *Who runs a role*), **Long-form
+  * **Maintenance crew**: a maintainer who takes stock, an updater and a
+    fixer in worktrees, a reviewer. It comes with three weekly routines
+    (updates, published advisories, flaky tests), offered as a team starts.
+  * **Migration & modernisation**: a cartographer maps the old code, a test
+    writer records what it does today in tests, two roles of the kind
+    `migrator` move it slice by slice, and at the stage `parity` a reviewer
+    compares each slice with what it did before.
+  * **Security review & hardening**: two roles of the kind `auditor` read the
+    user's own project area by area and write a file for each finding
+    (`security/findings/**`), the user chooses what is repaired, a fixer
+    shows each hole with a test first, and at the stage `verified` a
+    reviewer tries to get round the repair. Its charters hold it to the code
+    on this computer: nothing is tried on a running system, and a secret is
+    named by its place only.
+* **Products, apps & games**, which find out before they build: their leads
+  take the work in goals that follow each other (*Goals in order*), so each
+  step has a plan the user approves, and ask for a go or no-go once the
+  research is there (*Questions on a goal*). What researches, designs or
+  writes has a worktree of its own too, so that what builds on it waits for
+  its merge; its tasks are of the class `other` (the lead's to judge, on its
+  role's own model), the reviewer reads code, and who tries the whole is
+  asked only about a goal with code in it (*Review stages*).
+  * **Product discovery & delivery**: market and user researcher, product
+    designer, architect (spikes for what nobody is sure of), two developers,
+    reviewer, tester.
+  * **Game studio**: market and player researcher, game designer, artist, two
+    developers, playtester, a checker who holds the game against
+    `research/players/rules.md` (the players' age, the law, the stores), and
+    a reviewer. Its first example is a game for children of 3 to 5.
+  * **Mobile app**: designer, two developers, a tester who uses the
+    simulators its computer has, a release manager who prepares the store
+    pages and what only the user can do there (`store/**`), reviewer.
+  * **Website**: content writer, designer, two developers, a quality checker
+    (accessibility, speed, links, search basics), reviewer.
+* **Marketing & media**: **Campaign studio**, one team for a whole campaign —
+  a director, a market and an audience researcher, copywriter, social media
+  writer, designer, film researcher, producer, reader, filmmaker and brand
+  reviewer: a strategy with the proof of every claim and a sheet for each
+  page (`campaign/channels.md`: whom it speaks to, its voice, its look, who
+  runs it), then its pieces, which the brand reviewer reads one by one and,
+  at the goal's final review, together; two weekly routines —, **Marketing
+  campaign** (campaign lead, researcher, copywriter, social media writer,
+  designer, read-only brand reviewer) and **Content production** (planner,
+  scriptwriter, designer, producer, QA, publisher). The writers of the first
+  two, the designers of Campaign studio, Mobile app and Website, and Game
+  studio's artist are ChatGPT's where a computer has it; Marketing campaign's
+  designer is ChatGPT's (*Who runs a role*).
+* **Writing & content**: **Documentation** (editor,
+  read-only librarian, writer in a worktree), **Long-form
   writing** (editor, researcher, writer, read-only copy editor),
   **Translation & localization** (lead who keeps the glossary, translator,
   read-only language reviewer) and **Course & training material**
@@ -227,13 +273,13 @@ four headings Teams › Templates and *Start a team* list them by
   read-only fairness reviewer) and **Event planning** (lead, logistics,
   communications, read-only event reviewer).
 
-Marketing campaign, Long-form writing, Translation & localization,
-Course & training material, Data analysis & report, Support knowledge
-base, Proposal & RFP response, Policy & contract review, Hiring kit and
-Event planning work in any folder, a git repository or not (*New
+Campaign studio, Marketing campaign, Long-form writing, Translation &
+localization, Course & training material, Data analysis & report, Support
+knowledge base, Proposal & RFP response, Policy & contract review, Hiring
+kit and Event planning work in any folder, a git repository or not (*New
 project…* makes one, which the lead's plan is committed in): every role
 in the home folder, none in a worktree, each to its own paths; no
-review stages and no gate — the lead reviews each finished task
+review stages for a task and no gate — the lead reviews each finished task
 (`integration.review`), and the role that checks the work is in the flow.
 Their path globs are guesses at a common layout: set your project's as you
 start a team (*Changing more for one team*), or in a copy of the template.
@@ -242,20 +288,24 @@ and to give the last verdict in its final review (`"approvals": {"plan":
 "user", "finish": "user"}`, *Goals*, *Finishing a goal*); a team's start
 may leave either to the team instead. Software delivery, Spec-driven
 delivery, Bug fixing, Several projects, Mac and Windows delivery, Several
-teams and Module team review in two stages (*Review stages*): first their
+teams, Module team and Maintenance crew review in two stages (*Review
+stages*): first their
 reviewer — read-only, asking first (`default`), on Opus at high effort,
 never a weaker model or less effort than the roles it reviews — for the
 tasks of class `implement`, `test`, `fix` and `other` (a task the
 classifier could not tell), then the lead for every task; End-to-end
-delivery in one, its reviewer's, for every task. A goal's final review
+delivery in one, its reviewer's, for every task; Migration, Security review
+and the four under *Products, apps & games* in two, the first for
+`implement`, `test` and `fix` alone. A goal's final review
 goes through the same stages, with the testers' between the two in Mac and
-Windows delivery and Several teams. A template of yours whose id a
+Windows delivery, Several teams and the four. A template of yours whose id a
 built-in has taken since you saved it goes on under the first free
 `<id>-2`, `<id>-3`…, its file renamed with it.
 
 **What a template is for, and examples.** `category` names one of
-`software`, `content`, `research`, `business` (another id is listed under
-*Other*, with a warning; at most 32 characters), and `examples` gives up
+`software`, `product`, `marketing`, `content`, `research`, `business`
+(another id is listed under *Other*, with a warning; at most 32
+characters), and `examples` gives up
 to four briefs to start its team with, each `{"title", "setup", "brief",
 "outcome"}`: a title (up to 80 characters), what to have ready first and
 what comes out (up to 1,000 each, optional), and the brief itself (up to
@@ -1299,7 +1349,7 @@ the team's block of `SpawnOptions` and argv:
 | Argument | Why |
 |---|---|
 | `-n <project>/<role>` | its name: `team_send` takes it as well as the role's id, and Claude Code's own `SendMessage` and `ListAgents` use it (a `/` in a name works, verified) |
-| `--agents <app data dir>/teams/<team>/agents.json` | the team's roles as agent definitions (0600), usable as subagents |
+| `--agents <app data dir>/teams/<team>/agents.json` | the team's roles as agent definitions (0600), usable as subagents (a role on another computer gets the first twelve, in 256 KiB at most: what every version there takes) |
 | `--append-system-prompt <charter>` | the role's charter and how the team works. Not `--agent`: it **replaces** Claude Code's whole system prompt (verified) |
 | `--settings {"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}` | and nothing else: the session takes other sessions' messages unattended, and a worktree made for it starts at the commit its folder is at (*Worktrees*) |
 | `--add-dir <folder>/<dir>`, `--add-dir <another folder>` | the role's `addDirs` (in its own folder), and the team's other folders it may use (`addFolders`, *Several folders*) |
@@ -1337,8 +1387,9 @@ or its kind) also gets the reviewer's recipe: the report is a claim, so
 read what was asked, the diff and the code; the spec first (missing,
 extra), then findings with file, line and severity, and what could not be
 checked; the verdict with `task_review`, never `task_done`. What Mother
-Claude writes stays under 6,600 characters (`charter::GENERATED_MAX`,
-tested for every built-in role and a team of twelve with four review
+Claude writes stays under 7,400 characters (`charter::GENERATED_MAX`,
+tested for every built-in role and a team of sixteen, the most a template
+may have, with four review
 stages, a gate and a finish step), so a role's own instructions of up to
 20,000 still fit a Windows command line and a computer that runs the role.
 
@@ -2348,18 +2399,25 @@ before it is accepted (`review.stages`, at most four, in order):
 `by` is who reviews there: a role, a kind (any role of it), `lead` or
 `user`; `focus` (at most 500 characters) is what the reviewer looks at;
 `classes` the task classes the stage reviews (none: every class; `other`
-takes a task without a class too, as the router has it); `paths` (at most
+takes a task without a class too, as the router has it; of a stage with
+`finalOnly`, the work a goal must have for it); `paths` (at most
 20 globs, from the role's folder, matched as a packet's `files` are) the
 files it is for: the stage takes a task only when the task changed one of
 them — or when Mother Claude could not read what it changed, the safe side
 (`ReviewRule::stages_with`). A security reviewer for `server/auth/**`,
 nobody extra for a typo. A stage that does not take a task is skipped as a
-class it does not take is; a goal's final review goes through every stage.
+class it does not take is; a goal's final review goes through every stage, but
+for one that is its alone and for other work (next).
 **`finalOnly: true`** makes a stage the final review's alone: a tester that
 tries the whole change on its system once, instead of every task. No task
-goes through it, and its `classes` and `paths` are ignored. A Mother Claude
-from before v0.22.0 has it take the tasks as well: more is reviewed there,
-never less.
+goes through it, and its `paths` are ignored. Its `classes` say which goals
+it is for: one of whose done tasks one was of such a class, or of none that
+anybody named (it may be such work) — a tester has nothing to try in a goal
+that only found something out (`Stage::takes_goal`, `Board::final_stages`).
+The stage a review stands at stays its stage, whatever its tasks are called
+since. Without classes it is for every goal. A Mother Claude
+from before v0.22.0 has it take the tasks as well, and one from before
+v0.30.0 has it read every goal: more is reviewed there, never less.
 A task no stage takes is reviewed as on a team without stages
 (`integration.review`), and the lead's own tasks go through none. The
 board enforces them (`orchestration::board`), never a prompt:
@@ -2781,13 +2839,15 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   reads the change again. The loop checks every pass, so a review lost to
   a restart or a cancel comes back.
 * **Its stages** are the template's review stages, each on the whole
-  change whatever classes it takes for a task — the lead's when the team
+  change whatever classes it takes for a task (one with `finalOnly` that names
+  classes: only where the goal has finished work of them) — the lead's when the team
   reviews without stages — then yours last when the team asks you
   (`approvals.finish: "user"`, as every built-in does; a stage of yours
   among the template's gives way to it). At a stage a role or a kind reviews, Mother Claude opens a
   **review task** (class `review`, `reviewOfGoal`, the priority of the
   goal's most urgent task) that no role which did the goal's work takes (a
-  stage that would be one of them is the lead's), started like any task —
+  stage that would be one of them is the lead's; a check the lead had written, a
+  task of class `review`, is no such work), started like any task —
   one step up the policy's ladder from a task's review (Opus at `xhigh` by
   default): it reads more. Its packet gives the goal, its plan, its tasks
   with their reports, and the verdicts so far.
@@ -3777,7 +3837,7 @@ most).
   on the desktop.
 * **Limits.** At most three wait at once (`409 requests_full`), one per
   role id (`409 request_open`), and the roles asked for count toward a
-  team's twelve (`409 roles_full`). A role the team has is `409
+  team's sixteen (`409 roles_full`). A role the team has is `409
   role_exists`. It is checked as any role added to a running team — the
   template's rules (`422 invalid_role`), the folder it would work in
   (`422 folder_missing`, `not_a_git_repository` for a worktree role, `403
