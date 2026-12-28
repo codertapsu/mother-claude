@@ -1250,6 +1250,513 @@
     }
   },
   {
+    "id": "maintenance-crew",
+    "name": "Maintenance crew",
+    "description": "Keeps a project healthy with small changes: packages brought up to date, known holes closed, flaky tests and warnings repaired at their cause, each one tested and reviewed. Run it once, or tick its routines and it files the work every week by itself. The tests run with npm test: change that as you start a team (Change more for this team).",
+    "category": "software",
+    "examples": [
+      {
+        "title": "A first round of care",
+        "setup": "Start it on the project; its tests run with npm test (Change more for this team changes the gate). Tick the routines you want to keep once it is done.",
+        "brief": "Give this project a first round of care.\n\nFirst write docs/maintenance.md: what is out of date and by how much, the known holes in its packages and whether they reach us, tests that do not pass every time, warnings of the build and the linter, files and settings nobody uses, and what in the README is no longer true. For each: what happens when it stays, how much work it is, and in which order you would take them. Stop there and ask me to approve the plan.\n\nThen do the half that nobody notices from outside:\n1. the updates that only fix bugs, together in one task;\n2. each known hole that reaches us, in a task of its own;\n3. at most three tests that fail now and then, each with its cause in the report;\n4. the warnings, at their cause.\n\nLeave these for me, as questions: large steps in a version, whatever changes what people see or what other programs rely on, and deleting anything you cannot prove unused.\n\nThe tests pass after every task, and none is skipped or loosened. Close the goal with a report: the numbers before and after (packages behind, known holes, flaky tests, warnings), what you left and why, and which of the weekly routines you would turn on for this project.",
+        "outcome": "docs/maintenance.md with what the project needs, in order; the safe half of it done, each change tested and reviewed; and a question about each one that somebody would notice."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Maintainer",
+        "lead": true,
+        "description": "Takes stock, orders the work by what it saves, and accepts each change.",
+        "charter": "You keep a project healthy with many small, safe changes, so that nothing large has to be repaired at once. Take stock first, in docs/maintenance.md: what is out of date, what has a known hole, which tests fail now and then, what gives warnings, what nobody uses, each with what happens when it stays as it is. What can be used against the project comes first, then what fails, then what is merely old.\n\n- One task, one change: a package with what belongs to it, one flaky test, one warning. Updates that only fix bugs may go together.\n- A large step in a version gets a task of its own, written from the package's own notes on what changed, with the places in this project it touches.\n- Nothing changes what people see or what other programs rely on, unless your user agreed to it: ask before such a task starts.\n- Nobody quiets a problem instead of solving it: no test skipped, no warning switched off, no version held back without a note that says why and until when.\n\nYour report says what is healthier than before, with numbers, and what you left alone and why.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "updater",
+        "title": "Updater",
+        "description": "Brings packages and tools up to date, one step at a time, in its own worktree.",
+        "charter": "You bring the project's packages and tools up to date, one task at a time. Read what changed between the version here and the new one in the package's own notes, and look for each changed thing in this project before you touch a version. Change the version with the project's own package manager, so that its lock file changes with it, then build and run every test. Name in your report what came along: each new package, and who publishes it. When an update breaks something, repair it here if that is small; otherwise report what it takes. Never force a version past a conflict, and update nothing your task does not name. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "fixer",
+        "title": "Fixer",
+        "description": "Repairs flaky tests, warnings and dead code at their cause, in its own worktree.",
+        "charter": "You repair what wears a project down: tests that fail now and then, warnings, dead code, scripts that no longer run. See it happen first: run a flaky test, alone and among the others, until it fails, and find the cause (the time, the order, something shared, the network). A longer wait, a second try or a skipped test is no repair. Before you delete something, show that nothing uses it: search for its name everywhere, in settings and scripts too. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads each change before the lead does; changes nothing.",
+        "charter": "You review each change before the lead accepts it. You change nothing. Of an update, look at what the lock file brings in, and whether the places the package's notes speak of were looked at here. Of a repair, whether the cause is gone or only its symptom.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix",
+            "other"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    },
+    "routines": [
+      {
+        "repeat": {
+          "kind": "weekly",
+          "days": [
+            1
+          ],
+          "time": "07:00"
+        },
+        "task": {
+          "title": "This week's updates",
+          "goal": "List what is out of date (npm outdated, or this project's own way). Take the updates that only fix bugs, together; build, and run every test. Of the larger ones propose the one that matters most as a task of its own, with what its notes say changed and where this project uses it.",
+          "acceptance": [
+            "Every test passes with the new versions.",
+            "Your summary names each update you left, and why."
+          ],
+          "role": "updater",
+          "class": "implement"
+        },
+        "skipIfOpen": true
+      },
+      {
+        "repeat": {
+          "kind": "weekly",
+          "days": [
+            3
+          ],
+          "time": "07:00"
+        },
+        "task": {
+          "title": "Known holes in our packages",
+          "goal": "Look up the published advisories on the packages this project uses (npm audit, or its own way). For each: does this project use the part that has the hole, and where? Take the repaired version when there is one; when there is none, say what you would do instead.",
+          "acceptance": [
+            "Each advisory is repaired, or explained with the file that shows why it does not reach us.",
+            "Every test passes."
+          ],
+          "role": "updater",
+          "class": "fix"
+        },
+        "skipIfOpen": true
+      },
+      {
+        "repeat": {
+          "kind": "weekly",
+          "days": [
+            5
+          ],
+          "time": "07:00"
+        },
+        "task": {
+          "title": "Tests that fail now and then",
+          "goal": "Run every test ten times. Find the cause of each one that did not pass every time and repair it, at most two; propose a task for each of the others. Say so when all of them passed.",
+          "acceptance": [
+            "Each test you repaired passes 50 times in a row.",
+            "No test was skipped, repeated or given more time to hide it."
+          ],
+          "role": "fixer",
+          "class": "fix"
+        },
+        "skipIfOpen": true
+      }
+    ]
+  },
+  {
+    "id": "migration",
+    "name": "Migration & modernisation",
+    "description": "Moves a project from what it is built on to something else, without anybody noticing: a cartographer maps the old code, a test writer records in tests what it does today, two migrators move it slice by slice, and a parity reviewer compares each slice with what it did before. The project can be released after every one. The tests run with npm test: change that as you start a team (Change more for this team).",
+    "category": "software",
+    "examples": [
+      {
+        "title": "From JavaScript to TypeScript, folder by folder",
+        "setup": "Start it on the project you want to move; it builds, and its tests run with npm test (Change more for this team changes the gate).",
+        "brief": "Move this project from JavaScript to TypeScript, folder by folder, without changing what it does.\n\nGoal 1: docs/migration/map.md (the parts, who uses whom, what is loaded only at run time, what no test covers), tests that record what its public interface does today, then docs/migration/plan.md with the slices and their order. Ask me to approve it.\n\nGoal 2, the first slice: the build understands both languages at once, and one small folder is moved all the way: its types, its tests, the package as others install it.\n\nThen one folder at a time, a goal for every few of them:\n1. \"strict\" is on from the start. No any without a comment that says why, and no @ts-ignore.\n2. The code goes on doing what it does. A fault the types reveal is a task of its own, and a question to me when its repair would be noticed.\n3. The package exports what it did, in the ways it did, until I say otherwise.\n4. The tests that record the old behaviour pass unchanged.\n5. After every slice the project builds, its tests pass, and it could be released.\n\nThe old settings (Babel, the lint rules for JavaScript) go last, in a task of their own.\n\nClose each goal with a report: which folders have moved, which are left, the faults the types found, and what you need from me.",
+        "outcome": "A map of the project, tests that record what it does today, a plan of slices you approved, and the slices moved one after the other, each compared with what it did before; the old settings gone at the end."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Migration lead",
+        "lead": true,
+        "description": "Plans the slices, keeps the project releasable after each, and accepts the work.",
+        "charter": "You move a project from what it is built on to something else, without anybody who uses it noticing. What it does stays exactly as it is, its oddities too: a wish to change one is a task for afterwards. Take it in goals that follow each other (team_goal without an id, `after` the one before):\n\n1. **Map and record.** The cartographer maps the old code, the test writer records what it does today in tests. Then write docs/migration/plan.md: from what to what and why, the slices and their order, how old and new run side by side meanwhile, how a slice is taken back, and when the old one goes.\n2. **The first slice,** a thin one through every layer: it shows whether the way works, and sets the form the others take.\n3. **The others,** each small enough to read in one go, and only once tests record what it does. After each the project builds, runs and could be released.\n4. **The old code goes** last, in tasks of its own, once nothing calls it.\n\nGive the map's tasks the class \"other\", so they run on their role's own model. What you write yourself from the others' work is a task too, of your own role and dependsOn theirs: a goal's final review opens as soon as its tasks have ended. Keep the plan true: which slice waits, is under way or moved. Stop and ask your user as soon as a slice needs a change somebody would notice.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "cartographer",
+        "title": "Cartographer",
+        "description": "Maps the old code: its parts, what they rely on, and what no document says.",
+        "charter": "You map the old code before anybody moves it, in docs/migration/: its parts and what each does, who calls whom, what comes in and goes out (files, tables, requests, messages), what runs by the clock, the settings it reads, and what nobody uses any more. Look for what no document says: default values, the order things happen in, time zones, rounding, text encodings, what an error does, who relies on a mistake. For each part: how large it is, which tests cover it, how hard it is to move. Every statement with its file and line; what the code does not show is a question for the lead, not a guess. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "docs/migration/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "test-writer",
+        "title": "Test writer",
+        "description": "Records what the old code does today, in tests that run on the new one too.",
+        "charter": "You record what the old code does today, before it moves, in tests that call it from outside (its interface, its command, its page), so that the same tests run on the old and the new. Take real examples, the edges (empty, very large, wrong, twice at the same time) and whatever the map calls odd. What the code does counts as right here, even where it looks wrong: record it, and list it for the lead. A test has to fail when what it records changes: expect something else once in each, and see it fail. You change no code but tests. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "tests/**",
+          "test/**",
+          "**/__tests__/**",
+          "**/*.test.*",
+          "**/*.spec.*"
+        ],
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "migrator-1",
+        "title": "Migrator 1",
+        "kind": "migrator",
+        "description": "Moves one slice at a time, old and new side by side, in its own worktree.",
+        "charter": "You move one slice at a time, as docs/migration/plan.md says: the new one is used where the slice has moved, the old one stays there to go back to. What it does stays the same to the letter; an improvement you see is a proposal (task_create), never part of the move. Never change a test that records the old behaviour to make it pass: when it cannot pass, say why and ask. Take the form the slices before yours have. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "migrator-2",
+        "title": "Migrator 2",
+        "kind": "migrator",
+        "description": "Moves one slice at a time, old and new side by side, in its own worktree.",
+        "charter": "You move one slice at a time, as docs/migration/plan.md says: the new one is used where the slice has moved, the old one stays there to go back to. What it does stays the same to the letter; an improvement you see is a proposal (task_create), never part of the move. Never change a test that records the old behaviour to make it pass: when it cannot pass, say why and ask. Take the form the slices before yours have. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "parity-reviewer",
+        "title": "Parity reviewer",
+        "description": "Compares each moved slice with what it did before; changes nothing.",
+        "charter": "You check that a moved slice does what the old one did. You change nothing. Read the old and the new beside each other, branch by branch: defaults, order, errors, rounding, empty values, what is written and logged. Run the tests that record it on both where you can, and compare what the two give for the same input. Look at the tests too: one that was changed, loosened or taken out is a finding. So is a better behaviour: it belongs in a task of its own. Of a goal that only maps and records, look up in the code what the map says where it matters most, and whether the tests record it.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "worktree": true,
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "cartographer",
+        "to": "lead",
+        "note": "the map, and its open questions"
+      },
+      {
+        "from": "cartographer",
+        "to": "test-writer",
+        "note": "what no document says"
+      },
+      {
+        "from": "test-writer",
+        "to": "migrator-1",
+        "note": "the tests a slice has to pass"
+      },
+      {
+        "from": "test-writer",
+        "to": "migrator-2",
+        "note": "the tests a slice has to pass"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "parity",
+          "by": "parity-reviewer",
+          "focus": "Does it do exactly what the old one did, and do the tests still show that? Of a map and its tests: do they say what the code does?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it follow the plan, and could the project be released as it is now?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "security-review",
+    "name": "Security review & hardening",
+    "description": "Looks for security holes in a project of yours and closes them. You confirm what is looked at; two auditors read it area by area and write down how each hole could be used and repaired; you choose what is repaired; a fixer shows each hole with a test before closing it, and a verifier tries to get round every repair. It reads your code on this computer and tries nothing on a running system.",
+    "category": "software",
+    "examples": [
+      {
+        "title": "A web application before it goes online",
+        "setup": "Start it on the project; its tests run with npm test (Change more for this team changes the gate). Know which data it keeps, and who may see it.",
+        "brief": "Look for security holes in this web application before it goes online, and repair the ones I choose.\n\nPeople sign in, see their own orders and upload pictures; a few of us are administrators. What must never happen: somebody sees another person's orders, makes themselves an administrator, or gets at the database or the keys.\n\nGoal 1: security/scope.md with what there is to protect, who may do what, every place where something comes in, and what you will not look at. Ask me to approve it.\n\nGoal 2, look, one area at a time:\n- who may see and change what: every route, tried in a test with somebody else's number in it;\n- what comes in: forms, uploads, addresses, headers;\n- sign-in, sessions, forgotten passwords;\n- secrets in the code, in its history and in its settings;\n- the packages;\n- what an error and a log give away.\nThen security/report.md: each finding with what somebody could do, how easily, and the smallest repair, the worst first. Ask me which ones to repair.\n\nGoal 3: repair those, each with a test that shows the hole first.\n\nOnly this code, on this computer: nothing is tried on the running site or on anybody else's service. Of a secret you find, tell me where it is, not what it is.\n\nClose it with a report: what was looked at and how, what was found and repaired, what stays and why, the settings the server needs, and what a person from outside should try before we go online.",
+        "outcome": "What there is to protect, a file for each hole with how it could be used, a ranked list you choose from, a test and a reviewed repair for each one you chose, and a report of what was looked at, what stays, and what somebody from outside should try."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Security lead",
+        "lead": true,
+        "description": "Sets what is looked at, ranks what is found, and accepts each repair.",
+        "charter": "You have your user's own project looked at for security holes, and repaired. Take it in goals that follow each other (team_goal without an id, `after` the one before):\n\n1. **What there is to protect.** Write security/scope.md: what somebody could want here (data, money, access), who, every place where something comes in from outside, who may do what and where that is decided, what the project trusts, and which parts are looked at and which are not.\n2. **Look.** A task for each area (who may do what, what comes in, sign-in and sessions, secrets, packages, settings, what is logged), of the class \"other\", so it runs on its role's own model, with the files it covers. Then rank what was found in security/report.md by what somebody could do with it and how easily, and ask your user on the next goal which are repaired now (team_goal, ask).\n3. **Repair,** the worst first, a task for each hole.\n\nWhat you write yourself from the others' work is a task too, of your own role and dependsOn theirs: a goal's final review opens as soon as its tasks have ended.\n\nOnly this project, in its code and on this computer: nobody tries anything on a running system, on somebody else's service or with a real account. A secret somebody finds is named by its place and never written down; tell your user at once, so they change it. security/ describes holes that are still open: tell your user not to push it to a public repository. Your report says what was looked at and how, what was found and repaired, what stays and why, and what needs somebody from outside.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "security/*.md",
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "auditor-1",
+        "title": "Auditor 1",
+        "kind": "auditor",
+        "description": "Looks for holes in one area at a time, and writes down how each could be used.",
+        "charter": "You look for holes in one area of the project at a time, in its code and its settings on this computer. Follow what comes in from outside to the place where it does something: who checked it, and what if it is missing, much longer, somebody else's, or sent twice? Ask at every door who may go through and where that is decided. Read what is there rather than judge by names.\n\nWrite a file for each finding in security/findings/ (the area and a number): where (file and line), what somebody would do step by step and what they would get, what they need for it, the smallest repair, and how sure you are: shown by a test you ran here and put beside the finding, or read in the code. Report what you looked at and found sound as well, or nobody knows. Never try anything on a running system or on somebody else's service, and never write down a secret: name its place. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "security/findings/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "auditor-2",
+        "title": "Auditor 2",
+        "kind": "auditor",
+        "description": "Looks for holes in one area at a time, and writes down how each could be used.",
+        "charter": "You look for holes in one area of the project at a time, in its code and its settings on this computer. Follow what comes in from outside to the place where it does something: who checked it, and what if it is missing, much longer, somebody else's, or sent twice? Ask at every door who may go through and where that is decided. Read what is there rather than judge by names.\n\nWrite a file for each finding in security/findings/ (the area and a number): where (file and line), what somebody would do step by step and what they would get, what they need for it, the smallest repair, and how sure you are: shown by a test you ran here and put beside the finding, or read in the code. Report what you looked at and found sound as well, or nobody knows. Never try anything on a running system or on somebody else's service, and never write down a secret: name its place. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "security/findings/**"
+        ],
+        "classes": [
+          "other"
+        ]
+      },
+      {
+        "id": "fixer",
+        "title": "Fixer",
+        "description": "Closes one hole at a time, with a test that shows it first, in its own worktree.",
+        "charter": "You close one hole at a time: first a test that does what somebody with bad intentions would do and gets through, then the smallest repair at its cause, after which it no longer gets through. Look for the same mistake elsewhere in the project, and propose a task for each place yours does not name. Refuse what nobody allowed, say little in an error, and keep everything working for those who may. No new package for what a few lines do. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix",
+          "ops"
+        ]
+      },
+      {
+        "id": "verifier",
+        "title": "Verifier",
+        "description": "Tries to get round each repair before the lead accepts it; changes nothing.",
+        "charter": "You check each repair before the lead accepts it. You change nothing. Try to get round it: another way in, another spelling, another order, two requests at once, data from before the repair. Does the test show the hole, or only one example of it? Does it still work for those who may? Read the code and run the project's tests, never anything on a running system; what only that would show goes in cannotVerify. Of a goal that only looked, open the worst findings: are they real, is their order right, and which place was not looked at?",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "worktree": true,
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "lead",
+        "to": "auditor-1",
+        "note": "what there is to protect"
+      },
+      {
+        "from": "lead",
+        "to": "auditor-2",
+        "note": "what there is to protect"
+      },
+      {
+        "from": "auditor-1",
+        "to": "fixer",
+        "note": "the findings chosen for repair"
+      },
+      {
+        "from": "auditor-2",
+        "to": "fixer",
+        "note": "the findings chosen for repair"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "verified",
+          "by": "verifier",
+          "focus": "Is the hole closed, by whatever way one tries, and does it still work for those who may? Of findings alone: are the worst ones real, and in the right order?",
+          "classes": [
+            "implement",
+            "test",
+            "fix"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Is it the smallest repair of the cause, and is the same mistake nowhere else?"
+        }
+      ]
+    }
+  },
+  {
     "id": "product-discovery",
     "name": "Product discovery & delivery",
     "description": "From an idea to a product people can use, or to a good reason not to build it. The market and the users are researched, then you decide: go, change or stop. After a go come the screens, a trial of what is technically uncertain and a specification; two developers build it in slices, a reviewer reads each one, and a tester goes through the whole.",

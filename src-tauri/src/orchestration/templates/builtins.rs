@@ -11,6 +11,7 @@ use crate::orchestration::routines::{RoutineDef, RoutineTask};
 
 mod campaign;
 mod product;
+mod upkeep;
 
 /// What every coding worker's charter ends with.
 const WORKER_HABITS: &str = "Work in small, reviewable steps. Run the tests that cover what you \
@@ -2518,6 +2519,9 @@ pub fn builtins() -> Vec<Template> {
         mac_windows_delivery(),
         several_teams(),
         module_team(),
+        upkeep::maintenance_crew(),
+        upkeep::migration(),
+        upkeep::security_review(),
         // Products, apps and games
         product::product_discovery(),
         product::game_studio(),

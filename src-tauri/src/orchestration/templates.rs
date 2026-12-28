@@ -1133,7 +1133,7 @@ mod tests {
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();
-        assert_eq!(all.len(), 28);
+        assert_eq!(all.len(), 31);
         for t in &all {
             let r = validate(t);
             assert!(r.ok(), "{}: {:?}", t.id, r.errors);
@@ -1204,6 +1204,9 @@ mod tests {
                 "mac-windows-delivery",
                 "several-teams",
                 "module-team",
+                "maintenance-crew",
+                "migration",
+                "security-review",
                 "product-discovery",
                 "game-studio",
                 "mobile-app",
@@ -2094,6 +2097,53 @@ mod tests {
             }
         }
         assert_eq!(named.len(), 19, "{named:?}");
+    }
+
+    /// The built-ins that take a job the whole way: what they find out
+    /// first is no code, and who tries the whole waits for some.
+    #[test]
+    fn a_builtin_for_a_whole_job_finds_out_before_it_makes() {
+        let all = builtins();
+        let of = |id: &str| all.iter().find(|t| t.id == id).unwrap();
+        for (id, tries) in [
+            ("product-discovery", &["whole"][..]),
+            ("game-studio", &["playtest", "safety"]),
+            ("mobile-app", &["tried"]),
+            ("website", &["quality"]),
+        ] {
+            let t = of(id);
+            let alone: Vec<&Stage> = t.stages().iter().filter(|s| s.final_only).collect();
+            let ids: Vec<&str> = alone.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, tries, "{id}");
+            for s in alone {
+                assert!(s.takes_goal([Some(OTHER_CLASS), Some("implement")].into_iter()));
+                assert!(!s.takes_goal([Some(OTHER_CLASS)].into_iter()), "{id}");
+            }
+            // The reviewer reads code; research and design are the lead's.
+            let reviewer = &t.stages()[0];
+            assert!(reviewer.covers(Some("fix")) && !reviewer.covers(None));
+            // Its documents wait for their merge as code does, so what
+            // builds on them starts with them.
+            let writes = |r: &&RoleDef| !r.lead && !r.read_only;
+            assert!(t.roles.iter().filter(writes).all(|r| r.worktree), "{id}");
+        }
+        // One team for a campaign and its films, in one folder.
+        let campaign = of("campaign-studio");
+        assert_eq!(campaign.roles.len(), 11);
+        assert!(campaign.roles.iter().all(|r| !r.worktree));
+        assert!(campaign.task_stages().is_empty() && campaign.final_review());
+        // What a team may file by itself, each week.
+        let files: Vec<(&str, usize)> = all
+            .iter()
+            .filter(|t| !t.routines.is_empty())
+            .map(|t| (t.id.as_str(), t.routines.len()))
+            .collect();
+        assert_eq!(files, [("maintenance-crew", 3), ("campaign-studio", 2)]);
+        // Two of a kind share the reading, and the moving.
+        for (id, kind) in [("migration", "migrator"), ("security-review", "auditor")] {
+            let two = of(id).roles.iter().filter(|r| r.kind_name() == Some(kind));
+            assert_eq!(two.filter(|r| r.worktree).count(), 2, "{id}");
+        }
     }
 
     #[test]
