@@ -289,6 +289,32 @@ impl Job {
         }
     }
 
+    /// Takes process `pid` into the job, and with it all it starts from then
+    /// on. Whether it was in it by itself.
+    fn take(&self, pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, IsProcessInJob};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+        let access = PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // SAFETY: plain Win32 calls; `inside` lives across the call that writes
+        // it, and the handle is closed.
+        unsafe {
+            let process = OpenProcess(access, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut inside = 0;
+            let known = IsProcessInJob(process, self.0, &mut inside) != 0 && inside != 0;
+            if !known {
+                AssignProcessToJobObject(self.0, process);
+            }
+            CloseHandle(process);
+            known
+        }
+    }
+
     fn terminate(&self) {
         // SAFETY: our own job handle, open until drop.
         unsafe {
@@ -307,11 +333,29 @@ impl Drop for Job {
     }
 }
 
+/// How often a run looks for what its shell started outside of the job.
+#[cfg(windows)]
+const GATHER: Duration = Duration::from_millis(500);
+
+/// Takes what the shell `pid` started into its job: PowerShell from the Microsoft
+/// Store starts its programs outside of every job it is in itself, and they would
+/// go on once the run is stopped. Whether its programs are in the job by
+/// themselves: nothing has to be gathered then.
+#[cfg(windows)]
+fn gather(job: &Job, pid: u32) -> bool {
+    let started = crate::claude::takeover::started_by(pid);
+    let known = started.iter().filter(|p| job.take(**p)).count();
+    known > 0 && known == started.len()
+}
+
 /// A started shell and everything it starts.
 pub struct Tree {
     pub child: tokio::process::Child,
     #[cfg(windows)]
-    job: Option<Job>,
+    job: Option<Arc<Job>>,
+    /// The shell's number, which no other process gets while its handle is held.
+    #[cfg(windows)]
+    shell: Option<(u32, std::os::windows::io::OwnedHandle)>,
     #[cfg(unix)]
     group: Option<i32>,
 }
@@ -328,11 +372,19 @@ impl Tree {
         let child = cmd.spawn()?;
         #[cfg(windows)]
         {
-            let job = Job::holding(&child);
+            use std::os::windows::io::BorrowedHandle;
+            let job = Job::holding(&child).map(Arc::new);
             if job.is_none() {
                 tracing::warn!("a run's process could not be put in a job object: a cancel ends the shell only");
             }
-            Ok(Tree { child, job })
+            let held = child.raw_handle().and_then(|h| {
+                // SAFETY: the child's own handle, open while it is borrowed here.
+                unsafe { BorrowedHandle::borrow_raw(h) }
+                    .try_clone_to_owned()
+                    .ok()
+            });
+            let shell = child.id().zip(held);
+            Ok(Tree { child, job, shell })
         }
         #[cfg(unix)]
         {
@@ -341,6 +393,37 @@ impl Tree {
         }
         #[cfg(not(any(unix, windows)))]
         Ok(Tree { child })
+    }
+
+    /// Gathers what the shell starts into the job, now and then while it runs
+    /// (`gather`); ends by itself where there is nothing to gather.
+    #[cfg(windows)]
+    fn gathers(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let (job, pid) = (self.job.clone()?, self.shell.as_ref()?.0);
+        Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(GATHER).await;
+                let job = job.clone();
+                let done = tokio::task::spawn_blocking(move || gather(&job, pid)).await;
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        }))
+    }
+
+    /// Ends the job, with what the shell started since it was last gathered.
+    #[cfg(windows)]
+    async fn end_job(&self) {
+        let Some(job) = self.job.clone() else { return };
+        let pid = self.shell.as_ref().map(|s| s.0);
+        let all = tokio::task::spawn_blocking(move || {
+            if let Some(pid) = pid {
+                gather(&job, pid);
+            }
+            job.terminate();
+        });
+        let _ = all.await;
     }
 
     /// Ends the whole tree: asked first (SIGTERM), killed after a grace
@@ -359,9 +442,7 @@ impl Tree {
             }
         }
         #[cfg(windows)]
-        if let Some(j) = &self.job {
-            j.terminate();
-        }
+        self.end_job().await;
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
@@ -387,9 +468,7 @@ impl Tree {
             }
         }
         #[cfg(windows)]
-        if let Some(j) = &self.job {
-            j.terminate();
-        }
+        self.end_job().await;
     }
 }
 
@@ -453,6 +532,8 @@ pub async fn execute(
         .stderr(Stdio::piped());
     scrub(&mut cmd);
     let mut tree = Tree::spawn(cmd)?;
+    #[cfg(windows)]
+    let gathers = tree.gathers();
     let out = pump(tree.child.stdout.take(), sink.clone());
     let err = pump(tree.child.stderr.take(), sink);
     enum Why {
@@ -469,6 +550,10 @@ pub async fn execute(
             _ = tokio::time::sleep_until(deadline) => Why::Timeout,
         }
     };
+    #[cfg(windows)]
+    if let Some(g) = gathers {
+        g.abort();
+    }
     let ending = match why {
         Why::Exit(Ok(status)) => {
             tree.sweep().await;
@@ -734,6 +819,46 @@ no-such-tool --version"#;
         let (code, text, _) = echo().await.unwrap();
         assert_eq!(code, Some(0));
         assert!(text.contains(ECHO_SAYS), "{text:?}");
+    }
+
+    /// What a command left running ends with it, by a cancel or when its shell is
+    /// done: a program of Windows' own, which PowerShell from the Microsoft Store
+    /// starts outside of the run's job, as well as another shell.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn what_a_shell_started_outside_of_its_job_ends_with_the_run() {
+        let late = |file: &str| format!("ping -n 8 127.0.0.1 >nul & echo late>{file}");
+        let behind = format!(
+            "Start-Process -WindowStyle Hidden cmd -ArgumentList '/c','{}'",
+            late("b.txt")
+        );
+        let commands = [
+            (format!("cmd /c '{}'", late("a.txt")), Ending::Cancelled),
+            // (Its shell ends by itself, and leaves it behind.)
+            (
+                format!("{behind}; Start-Sleep 1; exit 3"),
+                Ending::Exited(Some(3)),
+            ),
+        ];
+        let runs = commands.map(|(command, ending)| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, _) = sink();
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            let stop = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(3500)).await;
+                tx.send_replace(true);
+                std::future::pending::<()>().await;
+            });
+            let ended = execute(Shell::here(), &command, dir.path(), s, rx, deadline).await;
+            stop.abort();
+            assert_eq!(ended.unwrap(), ending, "{command}");
+            // Past its 7 s: had it survived, it wrote the file.
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let left = std::fs::read_dir(dir.path()).unwrap().count();
+            assert_eq!(left, 0, "{command}");
+        });
+        futures_util::future::join_all(runs).await;
     }
 
     /// A cancel and a timeout end the shell and what it started: a grand-

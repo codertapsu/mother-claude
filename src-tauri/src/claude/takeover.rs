@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use super::live::{self, LaunchThinking};
 use super::model::{ImageInput, SessionStatus};
 use super::owned::{self, Caller, ContinueRequest};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -198,33 +200,52 @@ pub fn first_message(prompt: &str, stopped: Option<&str>) -> String {
 /// Stop process `pid` and every process it started (its children's
 /// children too). How many were told to stop.
 pub fn kill_tree(pid: u32) -> usize {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let Ok(mut sys) = System::new() else {
+    let Some(sys) = processes() else {
         tracing::warn!(pid, "processes cannot be read: nothing stopped");
         return 0;
     };
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let root = Pid::from_u32(pid);
     if sys.process(root).is_none() {
         return 0;
     }
+    // The root first, so it starts nothing new; then what it started.
+    let tree = std::iter::once(root).chain(started_by_in(&sys, root));
+    tree.filter(|p| sys.process(*p).is_some_and(|proc_| proc_.kill()))
+        .count()
+}
+
+/// The processes `pid` started, and the ones those did. `pid` may have ended,
+/// while its number can be no other process's.
+pub fn started_by(pid: u32) -> Vec<u32> {
+    let all = processes().map(|sys| started_by_in(&sys, Pid::from_u32(pid)));
+    let all = all.unwrap_or_default();
+    all.into_iter().map(Pid::as_u32).collect()
+}
+
+fn processes() -> Option<System> {
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    Some(sys)
+}
+
+fn started_by_in(sys: &System, root: Pid) -> Vec<Pid> {
+    let began = |p: Pid| sys.process(p).map_or(0, |p| p.start_time());
     let mut tree = vec![root];
     let mut i = 0;
     while i < tree.len() {
         let parent = tree[i];
-        let children: Vec<Pid> = sys
-            .processes()
-            .iter()
-            .filter(|(child, p)| p.parent() == Some(parent) && !tree.contains(child))
-            .map(|(child, _)| *child)
-            .collect();
+        // One that is older than its parent was started by an earlier process
+        // of that number: Windows soon gives a number away again.
+        let of = |p: &sysinfo::Process| {
+            p.parent() == Some(parent) && (p.start_time() == 0 || p.start_time() >= began(parent))
+        };
+        let children = sys.processes().iter();
+        let children = children.filter(|(child, p)| of(p) && !tree.contains(child));
+        let children: Vec<Pid> = children.map(|(child, _)| *child).collect();
         tree.extend(children);
         i += 1;
     }
-    // The root first, so it starts nothing new; then what it started.
-    tree.iter()
-        .filter(|p| sys.process(**p).is_some_and(|proc_| proc_.kill()))
-        .count()
+    tree.split_off(1)
 }
 
 fn not_running() -> ApiError {
@@ -279,7 +300,6 @@ mod tests {
         // Its child shows up.
         let start = Instant::now();
         let kids = || {
-            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
             let mut sys = System::new().unwrap();
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
