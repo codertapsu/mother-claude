@@ -2000,8 +2000,18 @@ async fn ready_processes_that_fail_die_or_are_off_are_not_used() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let died = died.expect("one was started");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(f.st.bridge.api.spares.parked_ids().is_empty(), "it died");
+    // (There for a moment, then gone: how soon that is heard of depends on how
+    // busy the computer is.)
+    let mut none = 0;
+    for _ in 0..1000 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let gone = f.st.bridge.api.spares.parked_ids().is_empty();
+        none = if gone { none + 1 } else { 0 };
+        if none == 15 {
+            break;
+        }
+    }
+    assert_eq!(none, 15, "it died");
     let (s, h, v) = messages(&api, ask(dying, "c"), &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_ne!(conversation(&h), died);
