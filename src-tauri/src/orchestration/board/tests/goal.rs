@@ -450,6 +450,36 @@ fn a_tester_is_asked_only_about_a_goal_with_something_to_try() {
     assert_eq!((r.at.stage.as_str(), r.state), ("final", FinalState::Open));
 }
 
+/// Who only read a goal's pieces, in checks its lead had written, may still read
+/// the whole; who made one of them may not.
+#[test]
+fn who_checked_the_pieces_may_read_the_whole() {
+    let rule = staged(&[("whole", "checker"), ("final", "lead")]);
+    let open = |class: &str| {
+        let mut b = goal_board();
+        b.tasks[1].role = Some("checker".into());
+        b.tasks[1].class = Some(class.into());
+        done_by(&mut b, 1, "impl-a", 3);
+        b.tasks[1].status = TaskStatus::Done;
+        b.tasks[1].ended_at = Some(4);
+        b.open_final_review(1, &rule, Some("head1".into()), 6)
+            .unwrap();
+        b
+    };
+    let read = open("review");
+    let at = &read.goal(1).unwrap().review.as_ref().unwrap().at;
+    assert_eq!(
+        (at.reviewer, at.by.as_deref()),
+        (Reviewer::Role, Some("checker"))
+    );
+    let task = read.get(3).unwrap();
+    assert!(may_take(&read.tasks, task, "checker"));
+    assert!(!may_take(&read.tasks, task, "impl-a"));
+    let made = open("docs");
+    let at = &made.goal(1).unwrap().review.as_ref().unwrap().at;
+    assert_eq!(at.reviewer, Reviewer::Lead);
+}
+
 #[test]
 fn mother_claude_opens_a_goals_final_review_once_its_work_has_ended() {
     let rule = staged(&[("check", "checker"), ("final", "lead")]);

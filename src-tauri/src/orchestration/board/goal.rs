@@ -55,11 +55,13 @@ pub(super) enum FinalStep {
 }
 
 /// The roles that did goal `goal`'s work: those of its tasks done, but
-/// reviews.
+/// reviews — Mother Claude's own, and the checks a lead had written (class
+/// `review`): who only read a goal's pieces may still read the whole.
 pub(super) fn did_work(tasks: &[Task], goal: u64) -> Vec<&str> {
+    let check = |t: &Task| t.is_review() || t.class.as_deref() == Some("review");
     let mut roles: Vec<&str> = tasks
         .iter()
-        .filter(|t| t.goal_id == Some(goal) && !t.is_review() && t.status == TaskStatus::Done)
+        .filter(|t| t.goal_id == Some(goal) && !check(t) && t.status == TaskStatus::Done)
         .filter_map(|t| t.role.as_deref())
         .collect();
     roles.sort_unstable();
