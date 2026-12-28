@@ -199,6 +199,34 @@ fn facts_of(role: &RoleDef, yours: Option<RoleChoice>, quick: bool) -> TaskFacts
     }
 }
 
+/// What `role` would run a task of `class` with in a team nobody started yet
+/// (docs/TEAMS.md "What a role runs with"): the choice of [`choose`], noted
+/// nowhere, and whether something else than the rules decided it
+/// ([`router::adjusted`]). `yours`: what the user chose for it on the sheet.
+pub(super) fn would_choose(
+    state: &AppState,
+    role: &RoleDef,
+    yours: Option<RoleChoice>,
+    (project, account): (&str, &str),
+    class: Option<TaskClass>,
+    quick: bool,
+) -> (router::Decision, bool) {
+    if role.is_chatgpt() {
+        let d = chatgpt_choice(role, yours.as_ref(), effort_cap(quick));
+        return (d, false);
+    }
+    let facts = TaskFacts {
+        project: project.to_string(),
+        class,
+        priority: 2,
+        account: Some(account.to_string()),
+        ..facts_of(role, yours, quick)
+    };
+    let d = router::would_choose(state, &facts);
+    let adjusted = router::adjusted(&state.scheduler.policy(), &facts, &d);
+    (usable(state, role, &facts, d), adjusted)
+}
+
 /// `d` as Claude Code takes it: whatever the policy says, only a valid model
 /// and effort reach argv.
 fn usable(
@@ -2034,6 +2062,38 @@ mod tests {
         assert_eq!(of(&["high", "max"], Some("low")).as_deref(), Some("high"));
         assert_eq!(of(&[], Some("high")), None, "a model without effort levels");
         assert_eq!(of(&three, None), None);
+    }
+
+    /// … by its id, and by the name that always means the newest of its kind.
+    #[tokio::test]
+    async fn beside_a_model_you_chose_the_effort_is_one_it_takes() {
+        let st = test_state();
+        let answer = json!({ "models": [
+            { "value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6",
+              "supportedEffortLevels": ["low", "medium"] },
+            { "value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5" }
+        ]});
+        crate::claude::model_list::learn(&st, "default", &answer).await;
+        assert!(st.model_list.known("default").is_some());
+        let with = |model: &str| {
+            let role = RoleDef {
+                id: "dev".into(),
+                model: Some(model.into()),
+                ..Default::default()
+            };
+            let yours = RoleChoice {
+                model: role.model.clone(),
+                effort: None,
+            };
+            let at = ("/w/app", "default");
+            let (d, _) = would_choose(&st, &role, Some(yours), at, Some(TaskClass::Review), false);
+            d.choice
+        };
+        // (The policy's effort for a review is high.)
+        assert_eq!(with("opus"), ModelChoice::new("opus", Some("medium")));
+        for haiku in ["haiku", "claude-haiku-4-5-20251001"] {
+            assert_eq!(with(haiku), ModelChoice::new(haiku, None));
+        }
     }
 
     #[test]

@@ -17197,7 +17197,8 @@ async fn a_running_role_takes_the_model_chosen_for_its_next_task() {
 
 /// What its user chooses for a role as a team starts is what that role runs
 /// with, whatever their model rules say of its tasks — also what they choose
-/// while it runs, until they give it back to those rules.
+/// while it runs, until they give it back to those rules. The start sheet is
+/// told before.
 #[tokio::test]
 async fn what_is_chosen_for_a_role_is_what_it_runs_with() {
     let f = boot().await;
@@ -17218,11 +17219,54 @@ async fn what_is_chosen_for_a_role_is_what_it_runs_with() {
         roles.clone().find(|r| r["id"] == role).unwrap()[key].clone()
     };
 
-    let mut sheet = json!({ "project": f.project(), "template": "crew" });
+    // ── before the start: what each would run with, and why ──
+    let sheet = json!({ "project": f.project(), "template": "crew" });
+    let (s, v) = f
+        .call("POST", "/teams/models", &desk, Some(sheet.clone()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["roles"]["lead"],
+        json!({ "runs": [{ "classes": ["plan"], "model": "opus", "effort": "high",
+                           "reason": "the policy for planning tasks", "ruled": true }] })
+    );
+    assert_eq!(
+        v["roles"]["dev"]["runs"],
+        json!([{ "classes": ["implement", "fix"], "model": "sonnet", "effort": "medium",
+                 "reason": "the policy for implementation tasks", "ruled": true }])
+    );
+    let mut sheet = sheet;
     sheet["overrides"] = json!({
         "lead": { "effort": "max" },
         "dev": { "model": "claude-opus-5-6", "effort": "max", "permissionMode": "plan" }
     });
+    let (_, v) = f
+        .call("POST", "/teams/models", &desk, Some(sheet.clone()))
+        .await;
+    let dev = &v["roles"]["dev"];
+    assert_eq!(
+        (
+            &dev["runs"][0]["model"],
+            &dev["runs"][0]["effort"],
+            &dev["runs"][0]["reason"]
+        ),
+        (
+            &json!("claude-opus-5-6"),
+            &json!("max"),
+            &json!("chosen by you for this role")
+        ),
+        "{v}"
+    );
+    assert_eq!(v["roles"]["lead"]["runs"][0]["model"], "opus", "{v}");
+    assert_eq!(v["roles"]["lead"]["runs"][0]["effort"], "max", "{v}");
+    assert_eq!(
+        v["roles"]["lead"]["chosen"],
+        json!({ "effort": "max" }),
+        "{v}"
+    );
+    let (_, seen) = f.call("GET", "/capacity", &desk, None).await;
+    let noted = seen["routes"].as_array().map(Vec::len);
+    assert_eq!(noted, Some(0), "only looked at: {seen}");
 
     // ── the team runs with them, the permission mode too ──
     let (s, team) = f.call("POST", "/teams", &desk, Some(sheet)).await;
@@ -17341,7 +17385,12 @@ async fn a_team_starts_from_its_template_as_it_is_changed_for_it_alone() {
     };
 
     let script = f.st.auth.script_token.clone();
-    for path in ["/teams", "/teams/tools", "/teams/assistants"] {
+    for path in [
+        "/teams",
+        "/teams/models",
+        "/teams/tools",
+        "/teams/assistants",
+    ] {
         let (s, e) = f.call("POST", path, &script, Some(start(&own))).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{path}: {e}");
         assert_eq!(e["error"]["code"], "desktop_only", "{path}: {e}");

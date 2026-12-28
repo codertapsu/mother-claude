@@ -309,6 +309,19 @@ fn base_of(policy: &Policy, facts: &TaskFacts) -> (ModelChoice, String) {
     }
 }
 
+/// Whether `d` says something else than those rules, for what the user left
+/// open: an escalation, the budget gate, Fable's own rule or the effort cap
+/// decided it (its reason says which).
+pub fn adjusted(policy: &Policy, facts: &TaskFacts, d: &Decision) -> bool {
+    let (base, _) = base_of(policy, facts);
+    let yours = facts.role_choice.clone().unwrap_or_default();
+    let plain = ModelChoice {
+        model: yours.model.unwrap_or(base.model),
+        effort: yours.effort.or(base.effort),
+    };
+    facts.user_override.is_none() && d.choice != plain
+}
+
 /// [`route`] with what the user chose for the role (`yours`): that holds,
 /// whatever a task's kind, its failed gates or a budget say, and what they left
 /// open is chosen as without it.
@@ -388,12 +401,18 @@ pub fn route_signals(state: &AppState, facts: &TaskFacts) -> RouteSignals {
     }
 }
 
-/// Choose a model and effort for a task.
-pub fn choose(state: &AppState, facts: &TaskFacts) -> Decision {
+/// What [`choose`] would say of `facts` now, for a team nobody started yet:
+/// not a decision, so none is noted.
+pub fn would_choose(state: &AppState, facts: &TaskFacts) -> Decision {
     let policy = state.scheduler.policy();
     let limits = state.scheduler.limits();
     let signals = route_signals(state, facts);
-    let decision = decide_route(&policy, &limits, &signals, facts);
+    decide_route(&policy, &limits, &signals, facts)
+}
+
+/// Choose a model and effort for a task.
+pub fn choose(state: &AppState, facts: &TaskFacts) -> Decision {
+    let decision = would_choose(state, facts);
     let mut routes = lock(&state.scheduler.routes);
     routes.push_front(RouteNote {
         at: now_ms(),
@@ -471,6 +490,44 @@ mod tests {
         assert_eq!(route_signals(&st, &f).opus_weekly, None);
         f.account = Some(work.id.clone());
         assert_eq!(route_signals(&st, &f).opus_weekly, Some((97.0, "weekly")));
+    }
+
+    #[test]
+    fn it_says_when_something_else_than_the_rules_decided() {
+        let p = Policy::default();
+        let calm = RouteSignals::default();
+        let of = |s: &RouteSignals, f: &TaskFacts| adjusted(&p, f, &route(s, f));
+        let mut f = facts(Some(TaskClass::Review));
+        assert!(!of(&calm, &f), "the policy's own");
+        let full = RouteSignals {
+            opus_weekly: Some((97.0, "weekly")),
+            ..Default::default()
+        };
+        assert!(of(&full, &f), "the budget gate");
+        let up = RouteSignals {
+            class_level: 1,
+            ..Default::default()
+        };
+        assert!(of(&up, &facts(Some(TaskClass::Implement))), "escalated");
+        // What you chose is yours, and what is left open may still be another.
+        f.role_choice = Some(RoleChoice {
+            model: Some("claude-opus-5-6".into()),
+            effort: None,
+        });
+        assert!(!of(&full, &f));
+        f.role_choice = Some(RoleChoice {
+            model: None,
+            effort: Some("max".into()),
+        });
+        assert!(!of(&calm, &f) && of(&full, &f));
+        // Without a class: the role's default, but for Fable's own rule.
+        let mut f = facts(None);
+        f.role_default = Some(mc("opus", "xhigh"));
+        assert!(!of(&calm, &f));
+        f.effort_cap = Some("high".into());
+        assert!(of(&calm, &f), "a first version soon");
+        f.role_default = Some(mc("fable", "high"));
+        assert!(of(&calm, &f));
     }
 
     #[test]

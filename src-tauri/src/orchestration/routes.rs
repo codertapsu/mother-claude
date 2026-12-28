@@ -22,7 +22,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::board::{
@@ -123,6 +123,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/needs", get(super::needs::list))
         .route("/teams/assistants", post(who_runs))
         .route("/teams/tools", post(super::outside::before_start))
+        .route("/teams/models", post(sheet::models))
         .route("/teams/projects", post(super::projects::create))
         .route("/teams/copies", post(super::copies::create))
         .route("/teams/{id}", get(get_team).delete(delete_team))
