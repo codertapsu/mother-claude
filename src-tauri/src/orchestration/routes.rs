@@ -46,6 +46,7 @@ mod goals;
 mod library;
 mod roles;
 mod running;
+mod sheet;
 mod start;
 mod tasks;
 mod thread;
@@ -65,6 +66,7 @@ use running::{
     delete_team, get_team, list_teams, observed, pause_team, quick_team, resume_team, spread_team,
     stop_sessions, stop_team, unpause_team,
 };
+pub(super) use sheet::{template_of, SheetBody};
 pub(super) use start::FolderBody;
 pub(super) use start::{check_role_place, confirm_gate};
 use start::{start_team, who_runs};

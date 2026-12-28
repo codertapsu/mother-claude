@@ -556,15 +556,22 @@ impl<S: Send + Sync> FromRequestParts<S> for ManageData {
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let ctx = ctx_of(parts);
-        match ctx.principal {
-            Principal::Desktop | Principal::Device { .. } => Ok(ManageData(ctx)),
-            Principal::Anonymous => Err(unauthorized(&ctx)),
-            _ => Err(ApiError::forbidden(
-                "desktop_only",
-                "This action is only available on the Mother Claude desktop app or a paired \
-                 device.",
-            )),
-        }
+        require_manage(&ctx)?;
+        Ok(ManageData(ctx))
+    }
+}
+
+/// [`ManageData`]'s own check, for a route that needs it for a part of what it
+/// may be asked.
+pub fn require_manage(ctx: &ClientContext) -> Result<(), ApiError> {
+    match ctx.principal {
+        Principal::Desktop | Principal::Device { .. } => Ok(()),
+        Principal::Anonymous => Err(unauthorized(ctx)),
+        _ => Err(ApiError::forbidden(
+            "desktop_only",
+            "This action is only available on the Mother Claude desktop app or a paired \
+             device.",
+        )),
     }
 }
 

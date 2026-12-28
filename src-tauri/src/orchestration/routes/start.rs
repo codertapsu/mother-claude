@@ -8,6 +8,9 @@ use super::*;
 pub struct StartBody {
     pub project: String,
     pub template: String,
+    /// The template as its starter changed it for this team alone, in place
+    /// of the saved one ([`template_of`]).
+    pub adapted: Option<Value>,
     pub account: Option<String>,
     pub overrides: BTreeMap<String, RoleOverride>,
     pub brief: Option<String>,
@@ -221,28 +224,17 @@ async fn assistants(
     out
 }
 
-/// What [`who_runs`] is asked: a start as it stands on the sheet.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct WhoBody {
-    pub template: String,
-    pub project: String,
-    pub folders: BTreeMap<String, FolderBody>,
-    pub overrides: BTreeMap<String, RoleOverride>,
-}
-
-/// `POST /api/teams/assistants {template, project, folders?, overrides?}` →
-/// `{assistants: {<role>: "chatgpt" | "claude"}}`: who would run each role
-/// that is ChatGPT's where a computer has it, for a team started so. The
-/// start itself is told (`overrides.<role>.assistant`).
+/// `POST /api/teams/assistants {template, adapted?, project, folders?,
+/// overrides?}` → `{assistants: {<role>: "chatgpt" | "claude"}}`: who would
+/// run each role that is ChatGPT's where a computer has it, for a team started
+/// so. The start itself is told (`overrides.<role>.assistant`).
 pub async fn who_runs(
-    Authed(_ctx): Authed,
+    Authed(ctx): Authed,
     State(state): State<AppState>,
-    Body(body): Body<WhoBody>,
+    Body(mut body): Body<SheetBody>,
 ) -> ApiResult<Json<Value>> {
-    let found = state.teams.templates.get(body.template.trim());
-    let (template, _) =
-        found.ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
+    let adapted = body.adapted.take();
+    let template = template_of(&state, &ctx, &body.template, adapted)?;
     let can = assistants(
         &state,
         &template,
@@ -642,9 +634,10 @@ fn check_override(def: &templates::RoleDef, o: &RoleOverride) -> ApiResult<()> {
     Ok(())
 }
 
-/// `POST /api/teams {project, template, account?, overrides?, brief?}` →
-/// `201` the team: a template applied to a project folder and an account
-/// (a role may have its own: `overrides.<role>.account`).
+/// `POST /api/teams {project, template, adapted?, account?, overrides?,
+/// brief?}` → `201` the team: a template (`adapted`: as it is changed for this
+/// team alone) applied to a project folder and an account (a role may have its
+/// own: `overrides.<role>.account`).
 pub async fn start_team(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -658,11 +651,9 @@ pub async fn start_team(
             .map(|a| a.trim().to_string())
             .filter(|a| !a.is_empty());
     }
-    let (mut template, _) = state
-        .teams
-        .templates
-        .get(body.template.trim())
-        .ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
+    let adapted = body.adapted.take();
+    let changed = adapted.as_ref().is_some_and(|v| !v.is_null());
+    let mut template = template_of(&state, &ctx, &body.template, adapted)?;
     // Its examples are for whoever starts a team: the team never reads them.
     template.examples.clear();
     // Who runs a role that only says whom it prefers: whom its starter said
@@ -814,8 +805,16 @@ pub async fn start_team(
         .filter(|r| teams::folder_in(&project, &folders, r).is_some())
         .map(templates::RoleDef::role_ref)
         .collect();
-    let routines =
+    let mut routines =
         super::super::routines::chosen(&template, &roster, &body.routines, &starter, now_ms())?;
+    // A model its template names for a routine's task is a default as well:
+    // what is chosen for its role holds for that task too.
+    for task in routines.iter_mut().map(|r| &mut r.task) {
+        let own = task.role.as_ref().and_then(|r| body.overrides.get(r));
+        if own.is_some_and(|o| o.model.is_some() || o.effort.is_some()) {
+            task.model = None;
+        }
+    }
     // They are the team's own from now on: its copy of the template offers
     // none, so no later edit of the team is checked against routines its
     // starter did not choose.
@@ -890,6 +889,7 @@ pub async fn start_team(
             "team": id,
             "project": project,
             "template": team.template_id,
+            "adapted": changed,
             "folders": team.folders.len(),
             "goal": team.brief_goal,
             "gateCommandSha256": team.gate_sha256,

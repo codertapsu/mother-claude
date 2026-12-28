@@ -32,8 +32,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::routes::{audit, team_of, FolderBody};
-use super::teams::{self, RoleOverride, Team};
+use super::routes::{audit, team_of, template_of, SheetBody};
+use super::teams::{self, Team};
 use super::templates::{OutsideTool, RoleDef, Template, TOOL_NAME_MAX};
 use crate::claude::plugins::connectors;
 use crate::machines::work::roles;
@@ -494,29 +494,16 @@ async fn views(
     template.outside_tools.iter().map(view).collect()
 }
 
-/// What [`before_start`] is asked: a start as it stands on the sheet.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct SheetBody {
-    pub template: String,
-    pub project: String,
-    pub account: Option<String>,
-    pub folders: BTreeMap<String, FolderBody>,
-    pub overrides: BTreeMap<String, RoleOverride>,
-    pub spread: bool,
-}
-
-/// `POST /api/teams/tools {template, project, account?, folders?, overrides?,
-/// spread?}` → `{tools: [ToolView]}`: the tools of other apps a team started
-/// so would use, and whether their servers are there.
+/// `POST /api/teams/tools {template, adapted?, project, account?, folders?,
+/// overrides?, spread?}` → `{tools: [ToolView]}`: the tools of other apps a
+/// team started so would use, and whether their servers are there.
 pub async fn before_start(
-    Authed(_ctx): Authed,
+    Authed(ctx): Authed,
     State(state): State<AppState>,
-    Body(body): Body<SheetBody>,
+    Body(mut body): Body<SheetBody>,
 ) -> ApiResult<Json<Value>> {
-    let found = state.teams.templates.get(body.template.trim());
-    let (template, _) =
-        found.ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
+    let adapted = body.adapted.take();
+    let template = template_of(&state, &ctx, &body.template, adapted)?;
     let given = |a: &Option<String>| {
         let a = a.as_deref().map(str::trim).filter(|a| !a.is_empty());
         a.map(str::to_string)

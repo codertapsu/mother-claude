@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn template_from(body: Value) -> ApiResult<Template> {
+pub(super) fn template_from(body: Value) -> ApiResult<Template> {
     let mut v = body.get("template").cloned().unwrap_or(body);
     let Some(o) = v.as_object_mut() else {
         return Err(ApiError::unprocessable(

@@ -17303,6 +17303,85 @@ async fn what_is_chosen_for_a_role_is_what_it_runs_with() {
     );
 }
 
+/// A team may start from its template as its user changed it for that team
+/// alone: checked as a save is, and the template stays as it was. Theirs to
+/// give, as a template is, and never the local script token's.
+#[tokio::test]
+async fn a_team_starts_from_its_template_as_it_is_changed_for_it_alone() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let crew = json!({
+        "id": "crew", "name": "Crew",
+        "roles": [
+            {"id": "lead", "title": "Lead", "lead": true, "model": "opus"},
+            {"id": "dev", "title": "Developer", "model": "sonnet", "effort": "medium"}
+        ],
+        "integration": { "review": false },
+        "idleStopMinutes": 30
+    });
+    let (s, saved) = f.call("POST", "/team-templates", &desk, Some(crew)).await;
+    assert_eq!(s, StatusCode::CREATED, "{saved}");
+    let mut own = saved.clone();
+    own["id"] = json!("another");
+    own["idleStopMinutes"] = json!(5);
+    own["roles"][1]["effort"] = json!("xhigh");
+    own["roles"][1]["charter"] = json!("Write the smallest thing that works.");
+    let tester = json!({ "id": "tester", "title": "Tester", "model": "sonnet", "budgetUsd": 2.5 });
+    own["roles"].as_array_mut().unwrap().push(tester);
+    let daily = |role: &str| {
+        json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                "task": { "title": "Look around", "role": role,
+                          "model": { "model": "opus", "effort": "high" } } })
+    };
+    own["routines"] = json!([daily("dev"), daily("tester")]);
+    let start = |adapted: &Value| {
+        json!({ "project": f.project(), "template": "crew", "adapted": adapted,
+                "routines": [0, 1],
+                "overrides": { "tester": { "model": "haiku" } } })
+    };
+
+    let script = f.st.auth.script_token.clone();
+    for path in ["/teams", "/teams/tools", "/teams/assistants"] {
+        let (s, e) = f.call("POST", path, &script, Some(start(&own))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: {e}");
+        assert_eq!(e["error"]["code"], "desktop_only", "{path}: {e}");
+    }
+    let mut odd = own.clone();
+    odd["roles"][1]["lead"] = json!(true);
+    let (s, e) = f.call("POST", "/teams", &desk, Some(start(&odd))).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "invalid_template", "{e}");
+
+    let (s, team) = f.call("POST", "/teams", &desk, Some(start(&own))).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    assert_eq!(team["templateId"], "crew", "{team}");
+    let kept = f.st.teams.get(team["id"].as_str().unwrap()).unwrap();
+    assert_eq!(kept.template.idle_stop_minutes, Some(5));
+    let dev = kept.role("dev").unwrap();
+    assert_eq!(dev.charter, "Write the smallest thing that works.");
+    let tester = kept.role("tester").unwrap();
+    assert_eq!(tester.budget_usd, Some(2.5));
+    // What it says of a model or effort is a default, as in any template; what
+    // its user chose for a role came beside it, for a new one too.
+    assert_eq!(dev.effort.as_deref(), Some("xhigh"));
+    let chosen = |r| serde_json::to_value(kept.chosen_for(r)).unwrap();
+    assert_eq!(chosen(dev), Value::Null);
+    assert_eq!(chosen(tester), json!({ "model": "haiku" }));
+    // So is a model it names for a routine's task.
+    let models: Vec<bool> = kept
+        .routines
+        .iter()
+        .map(|r| r.task.model.is_some())
+        .collect();
+    assert_eq!(models, [true, false], "left out for the tester");
+    let (_, all) = f.call("GET", "/team-templates", &desk, None).await;
+    let list = all["templates"].as_array().or(all.as_array()).unwrap();
+    let now = list.iter().find(|t| t["id"] == "crew").unwrap();
+    assert_eq!(now["roles"], saved["roles"], "as it was");
+    assert_eq!(now["idleStopMinutes"], 30);
+    assert!(!list.iter().any(|t| t["id"] == "another"));
+}
+
 /// The lead's suggestions at a goal's close: only with the close, each
 /// checked against the team's template (the role it names, the rounds, a
 /// stage, a check Mother Claude would run), never a mode, a computer or a
