@@ -28,6 +28,7 @@ import { SettingsPagesComponent } from './settings-pages.component';
 import { StartupSettingComponent } from './startup-setting.component';
 import { QuitSettingComponent } from './quit-setting.component';
 import { RestartSettingComponent } from './restart-setting.component';
+import { NeverAskSettingComponent } from './never-ask-setting.component';
 import { SessionTalkSettingComponent } from './session-talk-setting.component';
 import { UsageGuardSettingComponent } from './usage-guard-setting.component';
 
@@ -79,6 +80,7 @@ const INGRESS: Record<string, string> = {
     PageHeadComponent,
     QuitSettingComponent,
     RestartSettingComponent,
+    NeverAskSettingComponent,
     SessionTalkSettingComponent,
     SettingsPagesComponent,
     StartupSettingComponent,

@@ -62,7 +62,7 @@ import {
   PermissionRule,
   PermissionRulePatch,
   PermissionsView,
-  SessionsEverywhere,
+  EverywhereBody,
   normalizePermissions,
   normalizeRule,
 } from './permission-rules';
@@ -735,7 +735,7 @@ export class ApiService {
    * ungated?, crossing?}`: every session here may talk to the others without asking
    * (`403 dangerous_blocked` without the dangerous right). Answers the
    * permission — the one already there when there is one. */
-  async createPermission(body: SessionsEverywhere): Promise<PermissionRule> {
+  async createPermission(body: EverywhereBody): Promise<PermissionRule> {
     const rule = normalizeRule(
       await this.req<unknown>('/permissions', {
         method: 'POST',
@@ -2049,6 +2049,15 @@ export class ApiService {
     return this.req<TeamView>(`/teams/${enc(id)}/quick`, {
       method: 'PUT',
       body: JSON.stringify({ quick }),
+    });
+  }
+
+  /** Whether a team's roles that run in Bypass permissions are never asked,
+   * not even about dangerous actions (on: the dangerous right). */
+  setTeamUnasked(id: string, unasked: boolean): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/unasked`, {
+      method: 'PUT',
+      body: JSON.stringify({ unasked }),
     });
   }
 

@@ -15,7 +15,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
-import { describeError } from '../core/api.service';
+import { ApiService, describeError } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { assistantName } from '../core/chatgpt';
 import { computerNoun, tr } from '../core/i18n/i18n';
@@ -34,7 +34,7 @@ import {
 } from '../core/models';
 import { NoticeService } from '../core/notice.service';
 import { PendingService, isFullItem, resolutionText } from '../core/pending.service';
-import { rememberedText } from '../core/permission-rules';
+import { rememberedText, stillAsksText } from '../core/permission-rules';
 import { machineRunInput } from '../core/runs';
 import { machineTaskInput } from '../core/tasks';
 import { RealtimeService } from '../core/realtime.service';
@@ -122,7 +122,9 @@ interface SchemaField {
  * computer, or only what matches patterns — sent as `remember` — with
  * Claude Code's own suggestions below it. Without an offer, *Always…*
  * lists those suggestions as before; an offer `blocked` (a dangerous
- * action) leaves *Allow once* only, and says why.
+ * action) leaves *Allow once* only, and says why — but what Claude Code asks
+ * a session in Bypass permissions (`unasked`), which its user may never want
+ * to be asked again.
  *
  * Desktop shortcuts on a focused card: A allow · Shift+A *Allow for…* (or
  * the first "always") · D deny · F deny with feedback · Esc back · J/K
@@ -163,6 +165,7 @@ interface SchemaField {
   },
 })
 export class PendingCardComponent {
+  private api = inject(ApiService);
   private ownPendings = inject(PendingService);
   private auth = inject(AuthService);
   private realtime = inject(RealtimeService);
@@ -206,6 +209,7 @@ export class PendingCardComponent {
     if (cached) return cached;
     return isFullItem(it) ? it : undefined;
   });
+  protected readonly savingTeam = signal(false);
   protected readonly loadingFull = signal(false);
   protected readonly loadError = signal('');
 
@@ -344,11 +348,13 @@ export class PendingCardComponent {
   );
   /** What Mother Claude can remember of the answer (the server's offer). */
   protected readonly offer = computed<GrantOffer | null>(() => this.full()?.grant ?? null);
-  /** *Allow for…*: an offer nothing blocks. */
+  /** *Allow for…*: an offer nothing blocks, or one to stop asking. */
   protected readonly canRemember = computed(() => {
     const o = this.offer();
-    return !!o && !o.blocked;
+    return !!o && (!o.blocked || !!o.unasked);
   });
+  /** Why it asks although its user never wants to be asked here. */
+  protected readonly stillAsks = computed(() => stillAsksText(this.full()?.stillAsks));
   /** Another computer whose session asks: "Everywhere on MacBook", and its
    * permissions are changed there. A tool's offer names it (`machineName`:
    * the computer the session runs on); a run's or a task's names where it
@@ -591,11 +597,27 @@ export class PendingCardComponent {
   /** Allow, and keep the answer as a permission. */
   remember(choice: RememberChoice): Promise<void> {
     const offer = this.offer();
-    if (!offer || offer.blocked) return Promise.resolve();
+    if (!offer || (offer.blocked && !choice.never)) return Promise.resolve();
     return this.respond(
       { decision: 'allow', remember: choice },
-      rememberedText(offer, choice.scope, choice.patterns, this.remoteHost()),
+      rememberedText(offer, choice.scope, choice.patterns, this.remoteHost(), choice.never),
     );
+  }
+
+  /** *Never ask this team*: from then on nothing of its is asked, and what
+   * waits is allowed with it — this card too, unless permissions are paused:
+   * it goes once the server says so. */
+  async neverAskTeam(team: string): Promise<void> {
+    this.savingTeam.set(true);
+    try {
+      await this.api.setTeamUnasked(team, true);
+      this.notices.success(tr('This team is not asked any more.'));
+      this.panel.set('main');
+    } catch (e) {
+      this.notices.error(e);
+    } finally {
+      this.savingTeam.set(false);
+    }
   }
 
   deny(): Promise<void> {

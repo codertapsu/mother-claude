@@ -5,7 +5,7 @@ import {
   PermissionRule,
   PermissionRulePatch,
   PermissionsView,
-  SessionsEverywhere,
+  EverywhereBody,
 } from './permission-rules';
 import { RealtimeService } from './realtime.service';
 
@@ -82,9 +82,10 @@ export class PermissionRulesService {
     return rule;
   }
 
-  /** Every session here may talk to the others without asking (Settings ›
-   * Sessions working together); answers the permission kept. */
-  async create(body: SessionsEverywhere): Promise<PermissionRule> {
+  /** One for the whole computer, made in Settings: every session here may talk
+   * to the others without asking, or none in Bypass permissions is asked.
+   * Answers the permission kept. */
+  async create(body: EverywhereBody): Promise<PermissionRule> {
     const rule = await this.api.createPermission(body);
     this.rules.update((list) =>
       list.some((r) => r.id === rule.id)

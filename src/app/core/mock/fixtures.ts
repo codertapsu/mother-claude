@@ -1141,7 +1141,7 @@ export function buildFixtures(now: number): Fixtures {
       model: SONNET,
       effort: 'high',
       effortSource: 'observed',
-      permissionMode: 'default',
+      permissionMode: 'bypassPermissions',
       gitBranch: 'main',
       startedAt: now - 11 * M,
       usagePartial: true,
@@ -1159,9 +1159,9 @@ export function buildFixtures(now: number): Fixtures {
           toolName: 'Bash',
           toolUseId: 'toolu_deploy_1',
           title: 'Publish to npm',
-          detail: 'rm -rf dist && npm run build && npm publish --access public',
+          detail: 'rm -rf "$DIST" && npm run build && npm publish --access public',
           input: {
-            command: 'rm -rf dist && npm run build && npm publish --access public',
+            command: 'rm -rf "$DIST" && npm run build && npm publish --access public',
             description: 'Rebuild and publish version 2.4.0',
           },
           suggestions: [
@@ -1177,7 +1177,8 @@ export function buildFixtures(now: number): Fixtures {
           dangerous: true,
           answerable: true,
           createdAt: now - 70 * S,
-          // Dangerous: nothing is remembered, it always asks.
+          // Dangerous: nothing is remembered, it always asks — unless its user
+          // never wants to be asked in Bypass permissions, as it runs in.
           grant: {
             kind: 'tool',
             tool: 'Bash',
@@ -1187,6 +1188,7 @@ export function buildFixtures(now: number): Fixtures {
             project: '/Users/marcus/dev/cli',
             projectName: 'cli',
             blocked: 'Dangerous actions always ask.',
+            unasked: true,
           },
         },
       ]),

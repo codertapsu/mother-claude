@@ -23,6 +23,8 @@ import {
   SCOPES,
   cleanPatterns,
   needsDangerous,
+  neverChoices,
+  neverRisk,
   patternsHeading,
   quickChoices,
   scopeLabel,
@@ -49,9 +51,16 @@ let panels = 0;
  * come in as content. Escape goes back (to the choices, then out); the
  * first choice takes the focus.
  *
+ * What Claude Code asks a session in Bypass permissions has a last part,
+ * *never ask*: this session, its team here or its project is not asked any
+ * more, whatever Claude Code still asks (docs/PERMISSIONS.md "Never ask"). It
+ * needs the dangerous right, says its risk, and is all there is on a card
+ * nothing else can be remembered of (`blocked`).
+ *
  * Inputs: `offer` (the item's `grant`), `canDangerous`, `disabled` (an
  * answer in flight, offline), `host` (another computer the request waits
- * at: its name). Outputs: `chose` (`{scope, patterns?}`), `cancelled`.
+ * at: its name). Outputs: `chose` (`{scope, patterns?, never?}`), `team` (the
+ * team never to be asked), `cancelled`.
  */
 @Component({
   selector: 'mc-remember-panel',
@@ -60,27 +69,53 @@ let panels = 0;
   host: { '(keydown.escape)': 'back($event)' },
   template: `
     @if (mode() === 'choices') {
-      <p class="muted small lead">{{ 'Allow now, and remember it:' | t }}</p>
-      <div class="choices" role="group" [attr.aria-label]="'Allow for…' | t">
-        @for (c of choices(); track c.key) {
-          <button
-            type="button"
-            class="choice"
-            [class.ungated]="c.ungated"
-            [attr.data-scope]="c.scope"
-            [attr.data-key]="c.key"
-            [disabled]="disabled() || c.locked"
-            (click)="pick(c)"
-          >
-            <span class="clabel">{{ c.label }}</span>
-            <span class="chint">{{ c.hint }}</span>
-          </button>
-        }
-      </div>
+      @if (choices().length) {
+        <p class="muted small lead">{{ 'Allow now, and remember it:' | t }}</p>
+        <div class="choices" role="group" [attr.aria-label]="'Allow for…' | t">
+          @for (c of choices(); track c.key) {
+            <button
+              type="button"
+              class="choice"
+              [class.ungated]="c.ungated"
+              [attr.data-scope]="c.scope"
+              [attr.data-key]="c.key"
+              [disabled]="disabled() || c.locked"
+              (click)="pick(c)"
+            >
+              <span class="clabel">{{ c.label }}</span>
+              <span class="chint">{{ c.hint }}</span>
+            </button>
+          }
+        </div>
+      }
+      @if (never().length) {
+        <p class="muted small lead">{{ 'Allow now, and stop asking:' | t }}</p>
+        <div class="choices" role="group" [attr.aria-label]="'Never ask' | t">
+          @for (c of never(); track c.key) {
+            <button
+              type="button"
+              class="choice ungated"
+              [attr.data-key]="c.key"
+              [disabled]="disabled() || c.locked"
+              (click)="pick(c)"
+            >
+              <span class="clabel">{{ c.label }}</span>
+              <span class="chint">{{ c.hint }}</span>
+            </button>
+          }
+        </div>
+        <p class="small why risk">
+          <mc-icon name="alert" [size]="14" />
+          <span>
+            {{ risk() }}
+            {{ 'What touches Mother Claude’s own data always asks.' | t }}
+          </span>
+        </p>
+      }
       @if (lockedText()) {
         <p class="muted small why">{{ lockedText() }}</p>
       }
-      @if (offer().patterns) {
+      @if (offer().patterns && !offer().blocked) {
         <button
           type="button"
           class="btn ghost small narrow"
@@ -136,7 +171,7 @@ let panels = 0;
             'Talking to sessions that run without permission prompts is dangerous: what they’re told runs with nobody approving it.'
               | t
           }}
-        } @else {
+        } @else if (!never().length) {
           {{ 'Dangerous actions always ask.' | t }}
         }
         @if (host(); as name) {
@@ -248,20 +283,24 @@ let panels = 0;
       .radio.locked {
         color: var(--muted);
       }
-      .foot {
+      .foot,
+      .risk {
         display: flex;
         align-items: flex-start;
         gap: 0.4rem;
         color: var(--muted);
       }
-      .foot mc-icon {
+      .foot mc-icon,
+      .risk mc-icon {
         flex: 0 0 auto;
         margin-top: 0.1rem;
       }
-      .foot.warn mc-icon {
+      .foot.warn mc-icon,
+      .risk mc-icon {
         color: var(--amber);
       }
-      .foot span {
+      .foot span,
+      .risk span {
         flex: 1;
         min-width: 0;
       }
@@ -287,6 +326,8 @@ export class RememberPanelComponent {
   /** Another computer the request waits at (its name); null: this one. */
   readonly host = input<string | null>(null);
   readonly chose = output<RememberChoice>();
+  /** *Never ask this team*: its id. */
+  readonly team = output<string>();
   readonly cancelled = output<void>();
 
   protected readonly group = `remember-scope-${++panels}`;
@@ -305,11 +346,16 @@ export class RememberPanelComponent {
   private readonly locked = (scope: GrantScope) => needsDangerous(scope) && !this.canDangerous();
 
   protected readonly choices = computed(() =>
-    quickChoices(this.offer(), this.host()).map((c) => ({
+    (this.offer().blocked ? [] : quickChoices(this.offer(), this.host())).map((c) => ({
       ...c,
       locked: this.locked(c.scope) || (!!c.ungated && !this.canDangerous()),
     })),
   );
+  /** Never asked again: this session, its team or its project. */
+  protected readonly never = computed(() =>
+    neverChoices(this.offer(), this.host()).map((c) => ({ ...c, locked: !this.canDangerous() })),
+  );
+  protected readonly risk = computed(neverRisk);
   /** Some choice covers sessions that run without permission prompts. */
   protected readonly ungated = computed(() => this.choices().some((c) => c.ungated));
   protected readonly scopes = computed(() => {
@@ -325,6 +371,17 @@ export class RememberPanelComponent {
   protected readonly lockedText = computed(() => {
     if (this.canDangerous()) return '';
     const name = this.host();
+    if (!this.choices().length) {
+      return name
+        ? tr(
+            'To stop being asked, answer at {name}, or on a computer it allows dangerous actions.',
+            { name },
+          )
+        : tr(
+            'To stop being asked, answer on the {computer}, or let this device take dangerous actions (Phone & devices).',
+            { computer: computerNoun() },
+          );
+    }
     if (this.choices().some((c) => c.locked && c.ungated)) {
       return name
         ? tr(
@@ -358,7 +415,15 @@ export class RememberPanelComponent {
 
   protected pick(c: QuickChoice & { locked: boolean }): void {
     if (this.disabled() || c.locked) return;
-    this.chose.emit(c.patterns ? { scope: c.scope, patterns: c.patterns } : { scope: c.scope });
+    if (c.team) {
+      this.team.emit(c.team);
+      return;
+    }
+    this.chose.emit({
+      scope: c.scope,
+      ...(c.patterns ? { patterns: c.patterns } : {}),
+      ...(c.never ? { never: true } : {}),
+    });
   }
 
   protected openPatterns(): void {

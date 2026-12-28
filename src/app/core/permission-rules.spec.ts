@@ -10,7 +10,9 @@ import {
   cleanPatterns,
   isBetween,
   isSessionsEverywhere,
+  isUnaskedEverywhere,
   needsDangerous,
+  neverChoices,
   normalizePermissions,
   normalizeRule,
   quickChoices,
@@ -18,6 +20,7 @@ import {
   ruleAction,
   scopeLabel,
   shownPatterns,
+  stillAsksText,
   wider,
 } from './permission-rules';
 import { PermissionRulesService } from './permission-rules.service';
@@ -226,6 +229,36 @@ describe('permission words (core/permission-rules.ts)', () => {
     expect(
       normalizeRule({ id: 'pr_9', kind: 'sessions', scope: 'computer', ungated: 'yes' })!.ungated,
     ).toBeUndefined();
+  });
+
+  it('words never being asked, for a session, its team here and its project', () => {
+    expect(neverChoices(bash)).toEqual([]);
+    const unasked = { ...bash, unasked: true, team: { id: 'tm_1', label: 'web' } };
+    const keys = (host: string | null, over = {}) =>
+      neverChoices({ ...unasked, ...over }, host).map((c) => c.key);
+    expect(keys(null)).toEqual(['never-session', 'never-team', 'never-project']);
+    // Another computer's team is changed there; no project, none for it.
+    expect(keys('MacBook')).toEqual(['never-session', 'never-project']);
+    expect(keys(null, { project: undefined, team: undefined })).toEqual(['never-session']);
+
+    const kept = normalizeRule({ id: 'pr_1', kind: 'unasked', scope: 'computer' })!;
+    expect(isUnaskedEverywhere(kept)).toBe(true);
+    expect(isUnaskedEverywhere({ ...kept, scope: 'project' })).toBe(false);
+    expect(ruleAction(kept)).toBe('Never asked in Bypass permissions');
+    expect(scopeLabel('unasked', 'computer')).toBe('Everywhere on this Mac');
+    expect(scopeLabel('unasked', 'project', { project: 'shop' })).toBe('In shop (every session)');
+    expect(rememberedText(unasked, 'project', [], null, true)).toBe(
+      'Allowed. Sessions of shop in Bypass permissions are not asked any more.',
+    );
+  });
+
+  it('has a sentence of its own for each reason a card is there all the same', () => {
+    const whys = ['own-data', 'rule', 'hook', 'folders', 'tool', 'large', 'other', 'paused'];
+    const said = whys.map((w) => stillAsksText(w));
+    expect(new Set(said).size).toBe(whys.length);
+    expect(said.every((s) => s.startsWith('Still asked: ') && s.endsWith('.'))).toBe(true);
+    // One only a newer server knows says nothing rather than something wrong.
+    expect([stillAsksText('someday'), stillAsksText(undefined)]).toEqual(['', '']);
   });
 
   it('cleans patterns, ranks scopes and reads the list tolerantly', () => {

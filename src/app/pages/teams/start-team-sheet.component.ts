@@ -34,6 +34,7 @@ import {
   withEffort,
 } from '../../core/model-options';
 import { ProjectInfo } from '../../core/models';
+import { neverRisk } from '../../core/permission-rules';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import { storageGet, storageSet } from '../../core/platform';
 import { ResourcesService } from '../../core/resources.service';
@@ -938,15 +939,40 @@ function spreadBefore(): Record<string, boolean> {
           </p>
         }
         @if (dangerous()) {
-          <p class="notice warn">
-            {{ 'A role runs without permission prompts.' | t }}
-            @if (!auth.canDangerous()) {
-              {{
-                'Only your {computer}, or a device allowed dangerous actions, can start this team.'
-                  | t: { computer: computer() }
-              }}
+          <div class="notice warn unprompted">
+            <span>
+              {{ 'A role runs without permission prompts.' | t }}
+              @if (!auth.canDangerous()) {
+                {{
+                  'Only your {computer}, or a device allowed dangerous actions, can start this team.'
+                    | t: { computer: computer() }
+                }}
+              }
+            </span>
+            @if (unprompted().length) {
+              <label class="check">
+                <input
+                  type="checkbox"
+                  name="unasked"
+                  [checked]="unasked()"
+                  [disabled]="!auth.canDangerous()"
+                  (change)="unasked.set($any($event.target).checked)"
+                />
+                <span>{{ 'Never ask me, not even about dangerous actions' | t }}</span>
+              </label>
+              <span class="small">
+                @if (unasked()) {
+                  {{ risk() }}
+                  {{ 'What touches Mother Claude’s own data always asks.' | t }}
+                } @else {
+                  {{
+                    'Claude Code still asks such a role before a few risky commands, such as one that deletes a folder it can’t name for sure. When nobody answers in time, the role hears no.'
+                      | t
+                  }}
+                }
+              </span>
             }
-          </p>
+          </div>
         }
         @if (gateUnasked() && !asks.command() && !asks.computer()) {
           <p class="notice warn">
@@ -1088,6 +1114,11 @@ function spreadBefore(): Record<string, boolean> {
       .approver .row {
         gap: 1rem;
       }
+      .unprompted {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+      }
       .how {
         border: 1px solid var(--border);
         border-radius: var(--radius);
@@ -1217,6 +1248,13 @@ export class StartTeamSheetComponent {
       .filter((r) => !byChatGpt(r) && r.permissionMode === 'bypassPermissions')
       .map((r) => r.id),
   );
+  /** None of them is asked what Claude Code still asks: for this start only,
+   * never remembered. */
+  protected readonly unasked = linkedSignal({
+    source: () => this.templateKey(),
+    computation: () => false,
+  });
+  protected readonly risk = computed(neverRisk);
   /** What the roles Claude runs are called. */
   protected readonly toolTitles = computed(() =>
     Object.fromEntries(
@@ -2133,6 +2171,7 @@ export class StartTeamSheetComponent {
           ? { spread: this.spread() }
           : {}),
         ...(this.quick() ? { quick: true } : {}),
+        ...(this.unasked() && this.unprompted().length ? { unasked: true } : {}),
       });
       this.brief.set('');
       this.sources.set([]);

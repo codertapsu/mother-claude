@@ -119,6 +119,10 @@ const ASIDE =
   'the domain is added at the mail service, and sends from it once it is confirmed there.';
 /** Where the demo's one recording is played from. */
 const MEDIA = '/api/media?ticket=mct_demo';
+
+/** Turning *Never ask* on without the dangerous right. */
+const UNASKED_REFUSED =
+  'Never asking a team’s roles that run in Bypass permissions is restricted to the Mother Claude desktop app.';
 /** Three seconds of a square that moves: the recording a demo task made. */
 const RECORDING =
   'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAQGbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAC7gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAzB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAC7gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAUAAAAC0AAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAu4AAAQAAABAAAAAAKobWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAwABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACU21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAhNzdGJsAAAAw3N0c2QAAAAAAAAAAQAAALNhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAUAAtABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAAOWF2Y0MBZAAV/+EAG2dkABWscgRBQZ+fARAAAAMAEAAAAwEA8WLYRgEAB2joQ4OSyLD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAC1UAAAAAAAAAGHN0dHMAAAAAAAAAAQAAABgAAAgAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAB4Y3R0cwAAAAAAAAANAAAAAQAAEAAAAAABAABQAAAAAAEAACAAAAAAAwAAAAAAAAAEAAAIAAAAAAEAAFAAAAAAAQAAIAAAAAADAAAAAAAAAAQAAAgAAAAAAQAAMAAAAAABAAAQAAAAAAEAAAAAAAAAAgAACAAAAAAcc3RzYwAAAAAAAAABAAAAAQAAABgAAAABAAAAdHN0c3oAAAAAAAAAAAAAABgAAALtAAAAEAAAAA4AAAAOAAAADgAAAA4AAAAOAAAADgAAAA4AAAAOAAAAFQAAAA4AAAAOAAAADgAAAA4AAAAOAAAADgAAAA4AAAAOAAAAFgAAAA4AAAAOAAAADgAAAA4AAAAUc3RjbwAAAAAAAAABAAAENgAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjIuMTIuMTAyAAAACGZyZWUAAARIbWRhdAAAAq8GBf//q9xF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjUgcjMyMjIgYjM1NjA1YSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0xNiBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTMzIG1lPXVtaCBzdWJtZT0xMCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTI0IGNocm9tYV9tZT0xIHRyZWxsaXM9MiA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTYgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz04IGJfcHlyYW1pZD0yIGJfYWRhcHQ9MiBiX2JpYXM9MCBkaXJlY3Q9MyB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTggc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD02MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTQwLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAA2ZYiBAAJ//m0LzLHXX9CPTXVEshGnUhCAR8wIt1GQADWR5V+gI3s5dEBigAAZEbFgH6YEggOzAAAADEGaCS2IJf8AAAMBiwAAAApBnhCHEEf/ABnxAAAACgGeGCaId/8AKmAAAAAKAZ4YRoh3/wAqYQAAAAoBnhhmiHf/ACphAAAACgGeGK1Id/8AKmEAAAAKAZ4YzUh3/wAqYQAAAAoBnhjtSHf/ACpgAAAACgGeGQ1Id/8AKmAAAAARQZoaSTUCAtEymBBH/wAABd0AAAAKQZ4hpcQR/wAZ8AAAAAoBnilFoh3/ACpgAAAACgGeKWWiHf8AKmEAAAAKAZ4phaId/wAqYQAAAAoBninMkh3/ACphAAAACgGeKeySHf8AKmAAAAAKAZ4qDJId/wAqYAAAAAoBnioskh3/ACphAAAAEkGaKum1AgLa0TKYAQ7/AAAsoAAAAApBnjKEsQ//ACVgAAAACgGeOmSoh38AKmEAAAAKAZ46rNId/wAqYAAAAAoBnjrM0h3/ACph';
@@ -974,6 +978,16 @@ export class MockTeams {
       });
       return json(next);
     }
+    if (rest === 'unasked' && method === 'PUT') {
+      if (b['unasked'] === true && !this.host.desktop) {
+        return fail(403, 'dangerous_blocked', UNASKED_REFUSED);
+      }
+      const next = this.update(team, (t) => {
+        if (b['unasked'] === true) t.unasked = true;
+        else delete t.unasked;
+      });
+      return json(next);
+    }
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
     if (rm) return this.roleAction(team, decodeURIComponent(rm[1]), rm[2], method, b);
     if (rest === 'template' && method === 'GET') return json(this.templateOf(team));
@@ -1390,6 +1404,9 @@ export class MockTeams {
         'Starting a team with a role that runs without permission prompts is restricted to the Mother Claude desktop app.',
       );
     }
+    if (b['unasked'] === true && !this.host.desktop) {
+      return fail(403, 'dangerous_blocked', UNASKED_REFUSED);
+    }
     const unconfirmed = this.confirmGate(
       template,
       b,
@@ -1447,6 +1464,7 @@ export class MockTeams {
       counts: {},
       ...(typeof b['brief'] === 'string' && b['brief'] ? { brief: b['brief'] } : {}),
       ...(b['quick'] === true ? { quick: true } : {}),
+      ...(b['unasked'] === true ? { unasked: true } : {}),
       ...(link ? { ledBy: link } : {}),
       ...(this.links.copyOf(project) ? { copyOf: this.links.copyOf(project) } : {}),
     };

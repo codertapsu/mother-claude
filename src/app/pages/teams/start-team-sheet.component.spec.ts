@@ -792,6 +792,39 @@ describe('StartTeamSheetComponent', () => {
     });
   });
 
+  it('is never asked about a role in Bypass permissions once that is ticked', async () => {
+    asDesktop();
+    const free: TemplateEntry = {
+      ...plain,
+      id: 'free',
+      name: 'Free',
+      roles: plain.roles.map((r) => ({ ...r, permissionMode: 'bypassPermissions' as const })),
+    };
+    await render([plain, free]);
+    await choose('project', 'shop');
+    const box = () => el().querySelector<HTMLInputElement>('input[name="unasked"]');
+    expect(box()).toBeNull();
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).not.toHaveProperty('unasked');
+
+    await choose('template', 'Free');
+    const says = () => text(el().querySelector('.unprompted'));
+    expect(box()!.checked).toBe(false);
+    expect(says()).toContain('Claude Code still asks such a role before a few risky commands');
+    box()!.click();
+    await settle();
+    expect(says()).toContain('These questions are Claude Code’s last safety check');
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toMatchObject({ unasked: true });
+
+    // For that start only: another template starts without it.
+    await choose('template', plain.name);
+    await choose('template', 'Free');
+    expect(box()!.checked).toBe(false);
+  });
+
   it('finds a session nobody used lately, and says what naming one allows', async () => {
     asDesktop();
     const used = (id: string, over: object) => remoteSession(id, { lastActivityAt: 5, ...over });

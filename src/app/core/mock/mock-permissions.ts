@@ -6,7 +6,9 @@
 // does talking to sessions that run without permission prompts (`ungated`),
 // and a pattern that can't be kept is a `422 invalid_pattern`. Talking to
 // other sessions takes one pattern only: the other session of a permission
-// between two (both ways). Three are there to start with, and with
+// between two (both ways). *Never ask* (`unasked`), for what Claude Code still
+// asks in Bypass permissions, is the desktop's too. Three are there to start
+// with, and with
 // `?mockmachines=1` the standing grant of runs on DESKTOP-PC, as it became
 // one. Never bundled in production builds.
 
@@ -295,8 +297,9 @@ export class MockPermissions {
   remember(item: PendingItem, choice: unknown): PermissionRule | Response {
     const g = item.grant;
     if (!g) return err(422, 'not_rememberable', 'Mother Claude can’t remember this answer.');
+    const c = (choice ?? {}) as { scope?: unknown; patterns?: unknown; never?: unknown };
+    if (c.never === true) return this.neverAsk(g, c.scope);
     if (g.blocked) return err(422, 'not_rememberable', g.blocked);
-    const c = (choice ?? {}) as { scope?: unknown; patterns?: unknown };
     const scope = SCOPES.find((s) => s === c.scope);
     if (!scope) return err(400, 'invalid_request', 'scope is session, project or computer.');
     if (scope === 'project' && !g.project) {
@@ -345,7 +348,17 @@ export class MockPermissions {
    * without permission prompts, which a permission saying so covers). */
   covering(item: PendingItem): PermissionRule | undefined {
     const g = item.grant;
-    if (this.paused || !g || g.blocked) return undefined;
+    if (this.paused || !g) return undefined;
+    if (g.unasked) {
+      const never = this.rules.find(
+        (r) =>
+          r.kind === 'unasked' &&
+          (r.scope === 'computer' ||
+            (r.scope === 'session' ? r.session === g.session : r.project === g.project)),
+      );
+      if (never) return never;
+    }
+    if (g.blocked) return undefined;
     if (item.dangerous && !(g.kind === 'sessions' && g.ungated)) return undefined;
     return this.rules.find((r) => covers(r, g, item));
   }
@@ -380,9 +393,10 @@ export class MockPermissions {
         ? `in ${r.sessionName ?? 'its session'}`
         : r.scope === 'project'
           ? `in ${r.projectName ?? 'its project'}`
-          : r.kind === 'tool'
+          : r.kind === 'tool' || r.kind === 'unasked'
             ? 'everywhere'
             : 'from every project';
+    if (r.kind === 'unasked') return `never asking in Bypass permissions ${where}`;
     const on = r.kind === 'tool' ? '' : ` on ${r.machineName ?? 'the other computer'}`;
     if (!r.patterns.length) {
       const what =
@@ -476,8 +490,52 @@ export class MockPermissions {
     return rule;
   }
 
+  /** *Never ask*, from a card (`never`): for its session or its project, or
+   * — Settings — for this computer (`g` null). The desktop only. */
+  private neverAsk(g: GrantOffer | null, raw: unknown): PermissionRule | Response {
+    const scope = SCOPES.find((s) => s === raw);
+    if (
+      !scope ||
+      (g && (!g.unasked || scope === 'computer' || (scope === 'project' && !g.project)))
+    ) {
+      return err(
+        422,
+        'not_rememberable',
+        'Only what Claude Code asks a session in Bypass permissions can go without asking.',
+      );
+    }
+    if (!this.host.desktop) return this.refused();
+    const same = this.rules.find(
+      (r) =>
+        r.kind === 'unasked' &&
+        r.scope === scope &&
+        (scope === 'computer' ||
+          (scope === 'session' ? r.session === g?.session : r.project === g?.project)),
+    );
+    if (same) return same;
+    const rule: PermissionRule = {
+      id: `pr_${(0xb00 + ++this.made).toString(16).padStart(12, '0')}`,
+      kind: 'unasked',
+      patterns: [],
+      scope,
+      ...(g?.session && scope === 'session'
+        ? { session: g.session, ...(g.sessionName ? { sessionName: g.sessionName } : {}) }
+        : {}),
+      ...(g?.project
+        ? { project: g.project, ...(g.projectName ? { projectName: g.projectName } : {}) }
+        : {}),
+      createdAt: Date.now(),
+      createdBy: this.host.who,
+      uses: 0,
+    };
+    this.rules.push(rule);
+    this.changed();
+    return rule;
+  }
+
   /** `POST /permissions {kind: 'sessions', scope: 'computer', ungated?, crossing?}`:
-   * every session here may talk to the others (the desktop only). */
+   * every session here may talk to the others; `{kind: 'unasked'}`: none in
+   * Bypass permissions is asked (the desktop only). */
   private create(body: unknown): Response {
     const b = (body ?? {}) as {
       kind?: unknown;
@@ -485,6 +543,10 @@ export class MockPermissions {
       ungated?: unknown;
       crossing?: unknown;
     };
+    if (b.kind === 'unasked' && b.scope === 'computer' && !b.ungated && !b.crossing) {
+      const never = this.neverAsk(null, 'computer');
+      return never instanceof Response ? never : json({ ...never, patterns: [] }, 201);
+    }
     if (b.kind !== 'sessions' || b.scope !== 'computer') {
       return err(
         422,

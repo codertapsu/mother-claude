@@ -8,7 +8,9 @@
 // still asks — but talking to sessions that run without permission prompts,
 // which a permission that says so (`ungated`) covers. What goes between
 // Claude and ChatGPT asks too, unless one says that (`crossing`): the other
-// one's company then sees it. The words for them
+// one's company then sees it. The other exception is *Never ask*
+// (`unasked`): what Claude Code itself still asks a session in Bypass
+// permissions, for a session, a project or this computer. The words for them
 // live here, shared by the card, the Permissions page, its sheet and
 // Settings.
 
@@ -68,13 +70,23 @@ export interface PermissionRulePatch {
 }
 
 /** `POST /api/permissions`: every session here may talk to the others
- * without asking — the one permission made without a card. */
+ * without asking. */
 export interface SessionsEverywhere {
   kind: 'sessions';
   scope: 'computer';
   ungated?: boolean;
   crossing?: boolean;
 }
+
+/** `POST /api/permissions`: no session here that runs in Bypass permissions
+ * is asked what Claude Code still asks there. */
+export interface UnaskedEverywhere {
+  kind: 'unasked';
+  scope: 'computer';
+}
+
+/** The permissions made without a card, in Settings. */
+export type EverywhereBody = SessionsEverywhere | UnaskedEverywhere;
 
 /** `{t:'permissions'}`: they changed — refetch. */
 export interface PermissionsFrame {
@@ -116,7 +128,7 @@ const num = (v: unknown): number | undefined =>
 const oneOf = <T extends string>(v: unknown, list: readonly T[]): T | undefined =>
   list.includes(v as T) ? (v as T) : undefined;
 
-const KINDS: readonly GrantKind[] = ['tool', 'run', 'task', 'sessions'];
+const KINDS: readonly GrantKind[] = ['tool', 'run', 'task', 'sessions', 'unasked'];
 const PATTERN_KINDS: readonly PatternKind[] = ['command', 'path', 'domain', 'session'];
 
 /** One rule as the server sent it, read field by field (null: not one). */
@@ -218,6 +230,7 @@ export function anyOf(t: GrantTarget): string {
   if (t.kind === 'run') return tr('Any command on {name}', { name: machineOf(t) });
   if (t.kind === 'task') return tr('Any task handed to {name}', { name: machineOf(t) });
   if (t.kind === 'sessions') return tr('Talking to other sessions');
+  if (t.kind === 'unasked') return tr('Never asked in Bypass permissions');
   const tool = t.tool || tr('this tool');
   switch (familyOf(t.tool)) {
     case 'shell':
@@ -239,8 +252,8 @@ export function anyOf(t: GrantTarget): string {
  * commands that start with", "Changing files that match". */
 export function matchingOf(t: GrantTarget & { patternKind?: PatternKind }): string {
   if (t.kind === 'run') return tr('Commands on {name} that start with', { name: machineOf(t) });
-  // Talking to sessions takes no patterns.
-  if (t.kind === 'sessions') return anyOf(t);
+  // These take no patterns.
+  if (t.kind === 'sessions' || t.kind === 'unasked') return anyOf(t);
   const tool = t.tool || tr('this tool');
   const family = t.kind === 'task' ? 'other' : familyOf(t.tool);
   switch (family) {
@@ -285,6 +298,37 @@ export function betweenName(r: Pick<PermissionRule, 'patterns' | 'withName'>): s
  * together): the computer's permission for talking to sessions. */
 export function isSessionsEverywhere(r: PermissionRule): boolean {
   return r.kind === 'sessions' && r.scope === 'computer' && !r.patterns.length;
+}
+
+/** No session here that runs in Bypass permissions is asked (Settings ›
+ * Bypass permissions). */
+export function isUnaskedEverywhere(r: PermissionRule): boolean {
+  return r.kind === 'unasked' && r.scope === 'computer';
+}
+
+/** Why a card is there although its user never wants to be asked here
+ * (`PendingItem.stillAsks`; '' for a word this page does not know). */
+export function stillAsksText(why: string | undefined): string {
+  switch (why) {
+    case 'own-data':
+      return tr('Still asked: it touches Mother Claude’s own data.');
+    case 'rule':
+      return tr('Still asked: a rule in Claude Code’s settings says to ask about this.');
+    case 'hook':
+      return tr('Still asked: a hook says to ask about this.');
+    case 'folders':
+      return tr('Still asked: Claude Code’s settings close what is outside its folders.');
+    case 'tool':
+      return tr('Still asked: this tool needs a person’s answer.');
+    case 'large':
+      return tr('Still asked: it is too large to be read whole.');
+    case 'other':
+      return tr('Still asked: this is something else than Claude Code’s own safety check.');
+    case 'paused':
+      return tr('Still asked: Ask for everything is on in Permissions.');
+    default:
+      return '';
+  }
 }
 
 /** What a rule allows, before its patterns (shown as chips; a permission
@@ -364,7 +408,7 @@ export function scopeLabel(kind: GrantKind, scope: GrantScope, names: ScopeNames
       ? tr('From every session on {name}', { name: names.host })
       : tr('From every session on this {computer}', { computer: computerNoun() });
   }
-  if (kind === 'tool') {
+  if (kind === 'tool' || kind === 'unasked') {
     switch (scope) {
       case 'session':
         return names.session
@@ -395,6 +439,9 @@ export interface QuickChoice {
   /** Unique among the choices (two may share a scope). */
   key: string;
   scope: GrantScope;
+  /** *Never ask*: for the scope, or for the team with this id. */
+  never?: boolean;
+  team?: string;
   /** Talking with one session: its id. */
   patterns?: string[];
   label: string;
@@ -439,6 +486,53 @@ export function quickChoices(offer: GrantOffer, host: string | null = null): Qui
     );
   }
   return out;
+}
+
+/** The choices that end the asking, narrowest first, on a card of a session in
+ * Bypass permissions (`GrantOffer.unasked`; none on any other): this session,
+ * its team here, its project. For the whole computer it is in Settings. */
+export function neverChoices(offer: GrantOffer, host: string | null = null): QuickChoice[] {
+  if (!offer.unasked) return [];
+  const out: QuickChoice[] = [
+    {
+      key: 'never-session',
+      scope: 'session',
+      never: true,
+      label: tr('Never ask this session'),
+      hint: tr('Whatever Claude Code still asks it in Bypass permissions is allowed at once.'),
+    },
+  ];
+  // (Another computer's team is changed there.)
+  if (offer.team && !host) {
+    out.push({
+      key: 'never-team',
+      scope: 'session',
+      never: true,
+      team: offer.team.id,
+      label: tr('Never ask this team'),
+      hint: tr('The same for every role of the team on {team} that runs in Bypass permissions.', {
+        team: offer.team.label,
+      }),
+    });
+  }
+  if (offer.project) {
+    const project = offer.projectName || tr('this project');
+    out.push({
+      key: 'never-project',
+      scope: 'project',
+      never: true,
+      label: tr('Never ask any session of {project}', { project }),
+      hint: tr('The same for each of its sessions that runs in Bypass permissions.'),
+    });
+  }
+  return out;
+}
+
+/** The risk of never being asked, in one sentence. */
+export function neverRisk(): string {
+  return tr(
+    'These questions are Claude Code’s last safety check: without it a wrong command can delete the wrong folder before anybody sees it.',
+  );
 }
 
 /** One scope's choice (no key yet). */
@@ -526,7 +620,15 @@ export function rememberedText(
   scope: GrantScope,
   patterns: readonly string[] = [],
   host: string | null = null,
+  never = false,
 ): string {
+  if (never) {
+    return scope === 'project'
+      ? tr('Allowed. Sessions of {project} in Bypass permissions are not asked any more.', {
+          project: offer.projectName || tr('this project'),
+        })
+      : tr('Allowed. This session is not asked any more.');
+  }
   if (offer.kind === 'sessions' && patterns.length && offer.with) {
     return tr('Allowed and remembered: {where}', {
       where: tr('With “{name}” only', { name: offer.with.name }),

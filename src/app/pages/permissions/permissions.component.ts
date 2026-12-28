@@ -63,9 +63,9 @@ export interface WhereGroup {
 export function groupRules(rules: readonly PermissionRule[]): WhereGroup[] {
   const wheres = new Map<string, { here: boolean; name: string; rules: PermissionRule[] }>();
   for (const r of rules) {
-    // A session's tools, and its talking to other sessions, apply here;
-    // runs and tasks, on the computer they go to.
-    const here = r.kind === 'tool' || r.kind === 'sessions';
+    // Runs and tasks apply on the computer they go to; everything else (a
+    // session's tools, its talking to others, never asking) here.
+    const here = r.kind !== 'run' && r.kind !== 'task';
     const key = here ? 'here' : `m:${r.machine ?? r.machineName ?? ''}`;
     const w = wheres.get(key) ?? { here, name: r.machineName ?? '', rules: [] };
     w.rules.push(r);
@@ -244,6 +244,10 @@ function scopeGroups(rules: PermissionRule[]): ScopeGroup[] {
                       }
                       @if (r.crossing) {
                         {{ ' ' }}<span class="badge">{{ 'Claude and ChatGPT' | t }}</span>
+                      }
+                      @if (r.kind === 'unasked') {
+                        {{ ' '
+                        }}<span class="badge ungated">{{ 'Also dangerous actions' | t }}</span>
                       }
                     </div>
                     <span class="muted small meta">{{ meta(r) }}</span>
@@ -458,6 +462,7 @@ export class PermissionsComponent {
     if (r.kind === 'run') return 'terminal';
     if (r.kind === 'task') return 'send';
     if (r.kind === 'sessions') return 'sessions';
+    if (r.kind === 'unasked') return 'alert';
     switch (familyOf(r.tool)) {
       case 'shell':
         return 'terminal';

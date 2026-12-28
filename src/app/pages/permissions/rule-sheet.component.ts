@@ -64,6 +64,9 @@ let sheets = 0;
             } @else if (r.kind === 'sessions') {
               <mc-icon name="sessions" [size]="14" />
               <span>{{ talkText() }}</span>
+            } @else if (r.kind === 'unasked') {
+              <mc-icon name="alert" [size]="14" />
+              <span>{{ anyText() }}</span>
             } @else {
               <mc-icon name="monitor" [size]="14" />
               <span>{{ r.machineName }}</span>

@@ -375,6 +375,42 @@ describe('PermissionsComponent', () => {
     expect(backend.bodyOf(`PATCH /permissions/${pair.id}`)).toEqual({ ungated: false });
   });
 
+  it('shows who is never asked in Bypass permissions, and where that is changed', async () => {
+    const never = rule('pr_0000000000e1', {
+      kind: 'unasked',
+      tool: undefined,
+      scope: 'project',
+      project: '/x/shop',
+      projectName: 'shop',
+    });
+    view = { rules: [never], paused: false };
+    backend.routes.set(`/permissions/${never.id}`, (_method, body) => {
+      const saved = { ...view.rules[0], ...(body as object) };
+      view = { ...view, rules: [saved] };
+      return { status: 200, body: saved };
+    });
+    const el = await open();
+    expect(text(el.querySelector('h2'))).toBe('On this Mac');
+    expect(text(el.querySelector('h3'))).toBe('In shop (every session)');
+    expect(text(row(el, never.id).querySelector('.what'))).toBe(
+      'Never asked in Bypass permissions Also dangerous actions',
+    );
+    button(row(el, never.id), 'Edit')!.click();
+    await settle();
+    // No patterns: only where it applies.
+    expect(text(sheet().querySelector('.for'))).toBe('Never asked in Bypass permissions');
+    const where = [...sheet().querySelectorAll<HTMLLabelElement>('label.radio')];
+    expect(where.map((l) => text(l))).toEqual([
+      'In shop (every session)',
+      'Everywhere on this Mac',
+    ]);
+    where[1].querySelector('input')!.click();
+    await settle();
+    button(sheet(), 'Save')!.click();
+    await settle();
+    expect(backend.bodyOf(`PATCH /permissions/${never.id}`)).toEqual({ scope: 'computer' });
+  });
+
   it('says which reach between Claude and ChatGPT, and takes that back alone', async () => {
     const one = rule('pr_0000000000d2', {
       kind: 'sessions',

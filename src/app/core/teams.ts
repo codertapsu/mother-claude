@@ -1687,6 +1687,9 @@ export interface TeamView {
   /** You want a first version soon: no task is reviewed by itself, the whole
    * once at the end, and nobody works at more than high effort. */
   quick?: boolean;
+  /** Its roles in Bypass permissions are never asked, not even about dangerous
+   * actions (docs/PERMISSIONS.md "Never ask"). */
+  unasked?: boolean;
   label: string;
   templateId: string;
   templateName: string;
@@ -1918,6 +1921,8 @@ export interface StartTeamBody {
   spread?: boolean;
   /** A first version soon; absent: the usual care. */
   quick?: boolean;
+  /** Its roles in Bypass permissions are never asked (the dangerous right). */
+  unasked?: boolean;
 }
 
 /** `409 confirm_command`'s details: the command Mother Claude would run

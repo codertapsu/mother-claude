@@ -298,6 +298,92 @@ describe('PendingCardComponent: Allow for…', () => {
     );
   });
 
+  /** What Claude Code still asks a session in Bypass permissions. */
+  const risky = (over: Partial<GrantOffer> = {}, item: Partial<PendingItem> = {}) =>
+    bash({
+      dangerous: true,
+      dangerousReason: 'The command touches ~/.claude.json.',
+      grant: { ...offer, blocked: 'Dangerous actions always ask.', unasked: true, ...over },
+      ...item,
+    });
+
+  it('can be the last one of a session in Bypass permissions, dangerous as it is', async () => {
+    await render(risky());
+    expect(text(el())).not.toContain('Can’t be remembered');
+    await click('Allow for…');
+    // Nothing else can be remembered of it: only that nobody is asked.
+    expect(choices().map((c) => c.label)).toEqual([
+      'Never ask this session',
+      'Never ask any session of shop',
+    ]);
+    const panel = text(el().querySelector('mc-remember-panel'));
+    expect(panel).toContain('These questions are Claude Code’s last safety check');
+    expect(panel).toContain('What touches Mother Claude’s own data always asks.');
+    expect(panel).not.toContain('Only matching…');
+    expect(panel).not.toContain('Or save it in Claude Code’s own settings');
+    await click('Never ask this session');
+    expect(sent()).toEqual({
+      requestId: 'req-bash',
+      decision: 'allow',
+      remember: { scope: 'session', never: true },
+    });
+    expect(text(el().querySelector('.done'))).toBe('Allowed. This session is not asked any more.');
+  });
+
+  it('puts that beside the other choices where the call is not dangerous', async () => {
+    await render(risky({ blocked: undefined }, { dangerous: false }));
+    await click('Allow for…');
+    expect(choices().map((c) => c.label)).toEqual([
+      'In this session',
+      'In shop (every session)',
+      'Everywhere on this Mac',
+      'Never ask this session',
+      'Never ask any session of shop',
+    ]);
+    await click('Never ask any session of shop');
+    expect(sent()).toMatchObject({ remember: { scope: 'project', never: true } });
+  });
+
+  it('needs the dangerous right for it, this session too', async () => {
+    await render(risky({ blocked: undefined }, { dangerous: false }), false);
+    await click('Allow for…');
+    expect(choices().map((c) => [c.label, c.enabled])).toEqual([
+      ['In this session', true],
+      ['In shop (every session)', false],
+      ['Everywhere on this Mac', false],
+      ['Never ask this session', false],
+      ['Never ask any session of shop', false],
+    ]);
+  });
+
+  it('spares the whole team of a role with its own route', async () => {
+    const done: unknown[] = [];
+    backend.routes.set('/teams/tm_1/unasked', (_m, body) => {
+      done.push(body);
+      return { status: 200, body: {} };
+    });
+    await render(risky({ team: { id: 'tm_1', label: 'web' } }));
+    await click('Allow for…');
+    expect(choices()[1]).toEqual({
+      label: 'Never ask this team',
+      hint: 'The same for every role of the team on web that runs in Bypass permissions.',
+      enabled: true,
+    });
+    await click('Never ask this team');
+    expect(done).toEqual([{ unasked: true }]);
+    // (The server answers the card with it.)
+    expect(backend.calls).not.toContain('POST /sessions/s1/respond');
+  });
+
+  it('says why it asks although nobody wants to be asked there', async () => {
+    await render(risky({ unasked: false }, { stillAsks: 'own-data' }));
+    expect(text(el())).toContain('Still asked: it touches Mother Claude’s own data.');
+    expect(text(el())).toContain('Can’t be remembered');
+    fixture.destroy();
+    await render(risky({}, { stillAsks: 'a word of a newer server' }));
+    expect(text(el())).not.toContain('Still asked');
+  });
+
   it('keeps Always… for a request Mother Claude offers nothing for', async () => {
     await render(bash({ grant: undefined }));
     expect(button('Allow for…')).toBeUndefined();

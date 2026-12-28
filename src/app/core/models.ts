@@ -451,7 +451,7 @@ export interface PermissionSuggestion {
 /** What a remembered answer allows: a session's tool call, a command a
  * session runs on another computer, a task it hands to one, or talking to
  * other sessions (reading, messaging, asking, starting them). */
-export type GrantKind = 'tool' | 'run' | 'task' | 'sessions';
+export type GrantKind = 'tool' | 'run' | 'task' | 'sessions' | 'unasked';
 
 /** Where a remembered answer applies: this session only, every session of
  * its project, or every project on the computer (a run's or a task's: every
@@ -500,6 +500,13 @@ export interface GrantOffer {
   /** Talking to other sessions: the session on this computer it talks to,
    * offered as *with this session only* (both ways). */
   with?: TalkWith;
+  /** Claude Code itself asks a session in Bypass permissions: its session,
+   * or its project's, need not be asked at all (`RememberChoice.never`), also
+   * where `blocked` says that nothing else can be remembered. */
+  unasked?: boolean;
+  /** … nor the team on this computer its session plays a role in
+   * (`PUT /api/teams/{id}/unasked`). */
+  team?: { id: string; label: string };
 }
 
 /** The other session of a permission between two sessions. */
@@ -519,6 +526,10 @@ export interface TalkWith {
 export interface RememberChoice {
   scope: GrantScope;
   patterns?: string[];
+  /** *Never ask*: nothing Claude Code still asks in Bypass permissions, for
+   * this session or its project (only where the offer says `unasked`; always
+   * the dangerous right). */
+  never?: boolean;
 }
 
 export type PendingKind = 'permission' | 'question' | 'plan' | 'elicitation';
@@ -569,6 +580,10 @@ export interface PendingItem {
   inputTruncated?: boolean;
   /** A permission Mother Claude can remember the answer to (*Allow for…*). */
   grant?: GrantOffer;
+  /** Why it asks although its user never wants to be asked here: `own-data`,
+   * `rule`, `hook`, `folders`, `tool`, `large`, `other` or `paused`
+   * (`stillAsksText`). */
+  stillAsks?: string;
 }
 
 /** The light copy of a PendingItem carried by every `sessions` frame. */

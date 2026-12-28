@@ -316,6 +316,10 @@
     </p>
   }
 
+  @if (stillAsks()) {
+    <p class="muted small declines still">{{ stillAsks() }}</p>
+  }
+
   @if (declines(); as at) {
     <p class="muted small declines">
       {{
@@ -403,12 +407,13 @@
           <mc-remember-panel
             [offer]="g"
             [canDangerous]="canDangerous()"
-            [disabled]="busy() || offline() || allowBlocked()"
+            [disabled]="busy() || savingTeam() || offline() || allowBlocked()"
             [host]="remoteHost()"
             (chose)="remember($event)"
+            (team)="neverAskTeam($event)"
             (cancelled)="closeRemember()"
           >
-            @if (suggestions().length) {
+            @if (suggestions().length && !g.blocked) {
               <div class="cc">
                 <p class="muted small">{{ 'Or save it in Claude Code’s own settings:' | t }}</p>
                 @for (s of suggestions(); track s.index) {
@@ -535,7 +540,7 @@
           </div>
           @if (allowBlocked()) {
             <p class="muted small">{{ blockedText() }}</p>
-          } @else if (offer()?.blocked; as why) {
+          } @else if (!canRemember() && offer()?.blocked; as why) {
             <p class="muted small once">
               <mc-icon name="info" [size]="14" />
               <span>{{ 'Can’t be remembered: {why}' | t: { why } }}</span>
