@@ -154,6 +154,9 @@ const reducedMotion = () =>
                     @if (st.focus) {
                       — {{ st.focus }}
                     }
+                    @if (st.only) {
+                      <span class="only">{{ st.only }}</span>
+                    }
                   </li>
                 }
               </ol>
@@ -435,6 +438,9 @@ const reducedMotion = () =>
       }
       .stages li {
         display: list-item;
+      }
+      .only {
+        color: var(--muted);
       }
       .back-note {
         display: flex;

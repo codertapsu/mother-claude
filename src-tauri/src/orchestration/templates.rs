@@ -685,7 +685,9 @@ pub struct Stage {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub focus: String,
     /// The task classes it reviews; empty: every class. `other` takes a
-    /// task without a class too.
+    /// task without a class too. For a stage of final reviews alone
+    /// ([`Self::final_only`]): the work a goal must have for it
+    /// ([`Self::takes_goal`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
     /// It takes a task only when the task changed a file one of these
@@ -708,6 +710,20 @@ impl Stage {
     /// Whether it reviews a task of `class`: never one for final reviews.
     pub fn covers(&self, class: Option<&str>) -> bool {
         !self.final_only && covers_class(&self.classes, class)
+    }
+
+    /// Whether the final review of a goal whose done tasks were of `work`
+    /// goes through it: always, but for one for final reviews alone that
+    /// names classes, which is for a goal with work of one of them (a tester
+    /// has nothing to try in a goal that only found something out) — or with
+    /// work nobody named a class for, as it may be.
+    pub fn takes_goal<'a>(&self, mut work: impl Iterator<Item = Option<&'a str>>) -> bool {
+        !self.final_only
+            || self.classes.is_empty()
+            || work.any(|c| match c.map(str::trim).filter(|c| !c.is_empty()) {
+                Some(c) => self.classes.iter().any(|x| x == c),
+                None => true,
+            })
     }
 }
 
@@ -1590,8 +1606,8 @@ mod tests {
         other.classes.push("other".into());
         assert!(other.covers(None) && other.covers(Some(" ")) && other.covers(Some("other")));
         assert!(!other.covers(Some("search")));
-        // One for final reviews alone takes no task, and what would choose
-        // tasks for it is ignored.
+        // One for final reviews alone takes no task: its classes are the
+        // work a goal has to have for it, and files are ignored.
         let mut once = t.clone();
         let stages = &mut once.review.as_mut().unwrap().stages;
         stages[1].final_only = true;
@@ -1604,11 +1620,19 @@ mod tests {
         assert!(written["review"]["stages"][0].get("finalOnly").is_none());
         let warned = |t: &Template, at: &str| validate(t).warnings.iter().any(|w| w.path == at);
         assert!(!warned(&once, "review.stages[1].finalOnly"));
+        let takes = |t: &Template, n: usize, work: &[Option<&str>]| {
+            t.stages()[n].takes_goal(work.iter().copied())
+        };
+        assert!(takes(&once, 1, &[Some("search")]), "no classes: every goal");
+        assert!(takes(&once, 0, &[Some("search")]), "a task's stage: too");
         once.review.as_mut().unwrap().stages[0].final_only = true;
-        assert!(
-            warned(&once, "review.stages[0].finalOnly"),
-            "it has classes"
-        );
+        assert!(!warned(&once, "review.stages[0].finalOnly"));
+        assert!(takes(&once, 0, &[Some("search"), Some("fix")]));
+        assert!(takes(&once, 0, &[Some("search"), None]), "it may be");
+        assert!(!takes(&once, 0, &[Some("search"), Some("other")]));
+        assert!(!takes(&once, 0, &[]));
+        once.review.as_mut().unwrap().stages[0].paths = vec!["src/**".into()];
+        assert!(warned(&once, "review.stages[0].finalOnly"), "it has files");
         // The rounds count a task's: none, once every stage is the goal's.
         assert!(!warned(&once, "review.maxRounds"));
         for s in &mut once.review.as_mut().unwrap().stages {

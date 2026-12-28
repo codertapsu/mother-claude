@@ -1060,11 +1060,12 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
                 format!("At most {STAGE_FOCUS_MAX} characters."),
             );
         }
-        if s.final_only && !(s.classes.is_empty() && s.paths.is_empty()) {
+        if s.final_only && !s.paths.is_empty() {
             r.warn(
                 at("finalOnly"),
-                "A goal's final review goes through every stage, whatever it changed: the \
-                 classes and files of a stage for it alone are ignored.",
+                "A goal's final review reads the whole change, whatever files it touched: the \
+                 files of a stage for it alone are ignored (its classes say which goals it is \
+                 for).",
             );
         }
         if s.paths.len() > MAX_FILE_GLOBS {

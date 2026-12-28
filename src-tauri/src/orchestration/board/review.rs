@@ -450,11 +450,13 @@ impl ReviewRule {
 
     /// The stages of a goal's final review (docs/TEAMS.md "Finishing a
     /// goal"), in order: the team's review stages, the ones for it alone
-    /// among them, each on the whole change whatever classes it takes —
-    /// else the lead's, when the team reviews
+    /// among them, each on the whole change whatever classes of tasks it
+    /// takes — else the lead's, when the team reviews
     /// — then the user's last when the team asks them (`approvals.finish`),
     /// in place of a stage of theirs among the team's. None: a goal closes
-    /// without one, as before.
+    /// without one, as before. One for it alone that names classes keeps
+    /// them: which goals it is for, the board knows
+    /// ([`super::Board::final_stages`]).
     pub fn final_stages(&self) -> Vec<super::super::templates::Stage> {
         use super::super::templates::{Stage, BY_LEAD, BY_USER};
         let stage = |id: &str, by: &str| Stage {
@@ -467,7 +469,10 @@ impl ReviewRule {
             .iter()
             .filter(|s| !(self.finish_by_user && s.by.trim() == BY_USER))
             .map(|s| Stage {
-                classes: Vec::new(),
+                classes: match s.final_only {
+                    true => s.classes.clone(),
+                    false => Vec::new(),
+                },
                 paths: Vec::new(),
                 ..s.clone()
             })
@@ -489,13 +494,15 @@ impl ReviewRule {
         out
     }
 
-    /// [`Self::final_stages`] for `goal`. One that is the task of the team
+    /// [`Self::final_stages`] for `goal`, whatever its work was
+    /// ([`super::Board::final_stages`] leaves out the ones that are not for
+    /// it). One that is the task of the team
     /// this one works for goes without the user's last verdict while that
     /// team's lead answers for it ([`Self::leading`]), and in a repository
     /// of its own ends with that lead's ([`Reviewer::Leading`]). (In a copy
     /// of the leading team's project the work is handed over, and reviewed
     /// there.)
-    pub fn final_stages_for(&self, goal: &Goal) -> Vec<super::super::templates::Stage> {
+    pub(super) fn final_stages_for(&self, goal: &Goal) -> Vec<super::super::templates::Stage> {
         let from = goal.from.as_ref();
         let theirs = from.is_some_and(|f| self.leading.as_ref() == Some(&f.team));
         let mut out = match self.finish_by_user && theirs {

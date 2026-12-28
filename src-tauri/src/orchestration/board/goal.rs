@@ -703,13 +703,34 @@ impl Board {
         out
     }
 
+    /// The stages `goal`'s final review goes through under `rule`, in order:
+    /// the team's for it ([`ReviewRule::final_stages_for`]), without the ones
+    /// for final reviews alone that are for other work than its done tasks
+    /// were ([`super::super::templates::Stage::takes_goal`]). The one it
+    /// stands at stays, whatever became of its tasks since.
+    pub fn final_stages(
+        &self,
+        goal: &Goal,
+        rule: &ReviewRule,
+    ) -> Vec<super::super::templates::Stage> {
+        let at = goal.review.as_ref().map(|r| r.at.stage.as_str());
+        let done = || {
+            let done = self.work_of(goal.id);
+            let done = done.filter(|t| t.status == TaskStatus::Done);
+            done.map(|t| t.class.as_deref())
+        };
+        let mut out = rule.final_stages_for(goal);
+        out.retain(|s| Some(s.id.as_str()) == at || s.takes_goal(done()));
+        out
+    }
+
     /// What goal `g`'s final review takes next (docs/TEAMS.md "Finishing a
     /// goal"), if anything: nothing while the goal is not active, its team
     /// reviews no goal, a task of its work is open or waits to be merged,
     /// or none of them is done.
     pub(super) fn final_step(&self, g: u64, rule: &ReviewRule) -> Option<FinalStep> {
         let goal = self.goal(g).filter(|x| x.status == GoalStatus::Active)?;
-        let stages = rule.final_stages_for(goal);
+        let stages = self.final_stages(goal, rule);
         if stages.is_empty() {
             return None;
         }
@@ -817,7 +838,7 @@ impl Board {
     ) -> Option<GoalChange> {
         let step = self.final_step(g, rule)?;
         let goal = self.goal(g)?.clone();
-        let stages = rule.final_stages_for(&goal);
+        let stages = self.final_stages(&goal, rule);
         let mut review = goal.review.clone().unwrap_or_default();
         let mut kinds = Vec::new();
         if let FinalStep::Round { at, round } = step {
@@ -1188,7 +1209,7 @@ impl Board {
         let by_reviewer = closes.is_some();
         // Nothing is refused from here on.
         let by = actor.label();
-        let stages = rule.final_stages_for(goal);
+        let stages = self.final_stages(goal, rule);
         let next = {
             let did = did_work(&self.tasks, g);
             stages

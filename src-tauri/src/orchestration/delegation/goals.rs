@@ -22,16 +22,22 @@ pub async fn goal_rule(
 ) -> GoalRule {
     use super::super::templates::FinishStep;
     let t = &team.template;
+    let review = team.review_rule();
     let about = goal.and_then(|g| {
         let boards = &state.teams.boards;
-        boards.read(&team.project, |b| b.goal(g).cloned())
+        boards.read(&team.project, |b| {
+            let goal = b.goal(g)?;
+            Some((goal.clone(), !b.final_stages(goal, &review).is_empty()))
+        })
     });
-    let about = about.unwrap_or_default();
+    // (Of a new one nobody knows yet what its work will be.)
+    let (about, final_review) =
+        about.unwrap_or_else(|| (Goal::default(), !review.final_stages().is_empty()));
     let mut rule = GoalRule {
         // (A goal the leading team gave is never its lead's own to approve.)
         by_user: t.plans_by_user() || about.from.is_some(),
         base: None,
-        final_review: !team.review_rule().final_stages_for(&about).is_empty(),
+        final_review,
         finish: super::super::links::finish_of(team, &about),
         branch: t.team_branch().map(str::to_string),
         target: t.finish_target().map(str::to_string),

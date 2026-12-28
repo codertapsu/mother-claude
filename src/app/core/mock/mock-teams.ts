@@ -679,7 +679,7 @@ export function validateTemplate(t: Partial<TeamTemplate>): TemplateIssue[] {
 export function templateWarnings(t: Partial<TeamTemplate>): TemplateIssue[] {
   const out: TemplateIssue[] = [];
   const roles = Array.isArray(t.roles) ? t.roles : [];
-  if (Array.isArray(t.review?.stages) && t.review.stages.length) {
+  if (Array.isArray(t.review?.stages) && t.review.stages.some((s) => s.finalOnly !== true)) {
     roles.forEach((r, i) => {
       if (!r.lead && !r.readOnly && !r.worktree && !r.machine?.trim()) {
         out.push({
@@ -3104,19 +3104,27 @@ export class MockTeams {
     const template = [...builtins(), ...this.user.values()].find((t) => t.id === team.templateId);
     const cls = task.class || 'other';
     return (template?.review?.stages ?? []).filter(
-      (s) => !s.classes?.length || s.classes.includes(cls),
+      (s) => !s.finalOnly && (!s.classes?.length || s.classes.includes(cls)),
     );
   }
 
-  /** The stages of a goal's final review, in order
-   * (`ReviewRule::final_stages`): its template's, each on the whole change —
+  /** The stages of goal `goal`'s final review, in order
+   * (`Board::final_stages`): its template's, each on the whole change, one
+   * for it alone that names classes only for a goal with such work done —
    * else the lead's, when the team reviews — then yours last, when the team
    * asks you (`approvals.finish`). */
-  private finalStages(team: TeamView): { id: string; by: string }[] {
+  private finalStages(team: TeamView, goal: number): { id: string; by: string }[] {
     const template = [...builtins(), ...this.user.values()].find((t) => t.id === team.templateId);
     const yours = team.approvals?.finish === 'user';
+    const work = (this.tasks.get(team.id) ?? []).filter(
+      (t) => t.goalId === goal && t.status === 'done' && !t.reviewOf && !t.reviewOfGoal,
+    );
+    const takes = (s: ReviewStage) =>
+      !s.finalOnly ||
+      !s.classes?.length ||
+      work.some((t) => !t.class || (s.classes ?? []).includes(t.class));
     const out = (template?.review?.stages ?? [])
-      .filter((s) => !(yours && s.by.trim() === 'user'))
+      .filter((s) => !(yours && s.by.trim() === 'user') && takes(s))
       .map((s) => ({ id: s.id, by: s.by }));
     if (!out.length && team.reviews) out.push({ id: 'lead', by: 'lead' });
     if (yours) {
@@ -3287,7 +3295,7 @@ export class MockTeams {
     const now = Date.now();
     const by = this.by();
     const at = review.at;
-    const stages = this.finalStages(team);
+    const stages = this.finalStages(team, g);
     const i = stages.findIndex((s) => s.id === at.stage);
     const after = i >= 0 ? stages[i + 1] : undefined;
     const next: TeamGoal = structuredClone(goal);

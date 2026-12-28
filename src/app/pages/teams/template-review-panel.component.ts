@@ -178,27 +178,25 @@ const STAGE_CLASSES = TASK_CLASSES.filter((c) => c !== 'review');
                 | t)
               : ('Off: every task it takes, and each goal’s final review.' | t)
           }}</span>
+          <fieldset class="classes">
+            <legend class="lbl">
+              {{ s.finalOnly ? ('Goals it is for' | t) : ('Tasks it reviews' | t) }}
+            </legend>
+            @for (c of classes; track c) {
+              <label class="chip">
+                <input
+                  type="checkbox"
+                  [name]="'stage-class-' + n + '-' + c"
+                  [checked]="hasClass(s, c)"
+                  [disabled]="!ed.editable()"
+                  (change)="toggleClass(n, s, c, checked($event))"
+                />
+                <span>{{ className(c) }}</span>
+              </label>
+            }
+          </fieldset>
+          <span class="field-hint">{{ classesHint(s) }}</span>
           @if (s.finalOnly !== true) {
-            <fieldset class="classes">
-              <legend class="lbl">{{ 'Tasks it reviews' | t }}</legend>
-              @for (c of classes; track c) {
-                <label class="chip">
-                  <input
-                    type="checkbox"
-                    [name]="'stage-class-' + n + '-' + c"
-                    [checked]="hasClass(s, c)"
-                    [disabled]="!ed.editable()"
-                    (change)="toggleClass(n, s, c, checked($event))"
-                  />
-                  <span>{{ className(c) }}</span>
-                </label>
-              }
-            </fieldset>
-            <span class="field-hint">{{
-              strs(s.classes).length
-                ? ('Only tasks of these classes; a task without a class is of class Other.' | t)
-                : ('None ticked: every task.' | t)
-            }}</span>
             <label class="field">
               <span class="lbl">{{ 'Only when these files change' | t }}</span>
               <textarea
@@ -494,6 +492,20 @@ export class TemplateReviewPanelComponent {
     const now = strs(s.classes);
     const list = on ? [...now.filter((x) => x !== c), c] : now.filter((x) => x !== c);
     this.set(n, { classes: list.length ? list : undefined });
+  }
+
+  /** What the ticked classes choose: tasks, or for a stage of the final
+   * review alone the goals with such work. */
+  protected classesHint(s: ReviewStage): string {
+    const some = strs(s.classes).length > 0;
+    if (s.finalOnly === true) {
+      return some
+        ? tr('Only a goal with work of these classes, or with work without a class.')
+        : tr('None ticked: every goal. Tick the work a tester needs to have something to try.');
+    }
+    return some
+      ? tr('Only tasks of these classes; a task without a class is of class Other.')
+      : tr('None ticked: every task.');
   }
 
   /** For a goal's final review alone: which tasks it takes is then no

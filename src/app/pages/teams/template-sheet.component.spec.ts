@@ -952,8 +952,18 @@ describe('TemplateSheetComponent', () => {
       { id: 'security', by: 'lead', finalOnly: true },
     ]);
     expect(el().querySelector('textarea[name="stage-paths-0"]')).toBeNull();
-    expect(el().querySelector('input[name="stage-class-0-fix"]')).toBeNull();
     expect(text(node(REVIEW_NODE))).toContain('(final review only)');
+    // Its classes say which goals it is for: the ones with such work.
+    expect(text(el())).toContain('None ticked: every goal.');
+    const fix = () => el().querySelector('input[name="stage-class-0-fix"]') as HTMLInputElement;
+    fix().click();
+    await settle();
+    expect(ed().template().review?.stages).toEqual([
+      { id: 'security', by: 'lead', finalOnly: true, classes: ['fix'] },
+    ]);
+    expect(text(el())).toContain('Only a goal with work of these classes');
+    fix().click();
+    await settle();
     // No stage takes a task then: the lead does, or nobody.
     expect(el().querySelector('input[name="merge-review"]')).not.toBeNull();
     (el().querySelector('input[name="stage-final-0"]') as HTMLInputElement).click();

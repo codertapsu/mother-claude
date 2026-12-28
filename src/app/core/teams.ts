@@ -265,7 +265,8 @@ export interface ReviewStage {
   /** What the reviewer looks at there. */
   focus?: string;
   /** The task classes it reviews; empty: every class (`other` takes a task
-   * without a class too). */
+   * without a class too). With `finalOnly`: the work a goal has to have for
+   * it, or work without a class; empty: every goal. */
   classes?: string[];
   /** It takes a task only when the task changed a file one of these globs
    * matches (or Mother Claude could not read what it changed); empty:

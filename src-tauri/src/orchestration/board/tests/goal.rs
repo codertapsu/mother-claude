@@ -392,6 +392,64 @@ fn a_goals_final_review_takes_the_teams_stages_and_the_user_last() {
     assert_eq!(final_ids(&alone), pairs(&[("user", "user")]));
 }
 
+/// A stage for the final review alone that names classes (a tester) is for
+/// the goals with such work: one that only found something out goes past it.
+#[test]
+fn a_tester_is_asked_only_about_a_goal_with_something_to_try() {
+    let mut rule = staged(&[("check", "checker"), ("try", "docs"), ("final", "lead")]);
+    rule.stages[1].final_only = true;
+    rule.stages[1].classes = vec!["implement".into(), "fix".into()];
+    let ids = |b: &Board| -> Vec<String> {
+        let stages = b.final_stages(b.goal(1).unwrap(), &rule);
+        stages.into_iter().map(|s| s.id).collect()
+    };
+    let with = |classes: [Option<&str>; 2]| {
+        let mut b = goal_board();
+        for (t, c) in b.tasks.iter_mut().zip(classes) {
+            t.class = c.map(str::to_string);
+        }
+        done_by(&mut b, 1, "impl-a", 3);
+        done_by(&mut b, 2, "impl-b", 4);
+        b
+    };
+    let all = ["check", "try", "final"];
+    let mut found = with([Some("search"), Some("other")]);
+    assert_eq!(ids(&found), ["check", "final"]);
+    assert_eq!(ids(&with([Some("search"), Some("fix")])), all);
+    // Work nobody named a class for may be such work.
+    assert_eq!(ids(&with([Some("search"), None])), all);
+    // Only what was done counts.
+    let mut dropped = with([Some("implement"), Some("search")]);
+    assert_eq!(ids(&dropped), all);
+    dropped.tasks[0].status = TaskStatus::Cancelled;
+    assert_eq!(ids(&dropped), ["check", "final"]);
+
+    // The review goes past it: from the checker to the lead.
+    let checker = worker("s-checker", "checker");
+    let checked = |b: &mut Board| {
+        b.open_final_review(1, &rule, Some("head1".into()), 6)
+            .unwrap();
+        b.claim(3, &checker, &crew(), 7).unwrap();
+        let c = b.review_goal(1, verdict("approve"), &checker, &rule, None, 8);
+        c.unwrap().goal.review.unwrap().at.stage
+    };
+    assert_eq!(checked(&mut found), "final");
+    // One that stands there goes on from there, whatever its tasks are
+    // called since: never approved without the stages after it.
+    let mut built = with([Some("implement"), Some("other")]);
+    assert_eq!(checked(&mut built), "try");
+    built.tasks[0].class = Some("other".into());
+    assert_eq!(ids(&built), all);
+    built
+        .open_final_review(1, &rule, Some("head1".into()), 9)
+        .unwrap();
+    let docs = worker("s-docs", "docs");
+    built.claim(4, &docs, &crew(), 9).unwrap();
+    let c = built.review_goal(1, verdict("approve"), &docs, &rule, None, 10);
+    let r = c.unwrap().goal.review.unwrap();
+    assert_eq!((r.at.stage.as_str(), r.state), ("final", FinalState::Open));
+}
+
 #[test]
 fn mother_claude_opens_a_goals_final_review_once_its_work_has_ended() {
     let rule = staged(&[("check", "checker"), ("final", "lead")]);

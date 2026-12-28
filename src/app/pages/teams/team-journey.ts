@@ -1,9 +1,11 @@
+import { taskClassLabel } from '../../core/capacity';
 import { tr } from '../../core/i18n/i18n';
 import { LinkPlans } from '../../core/team-links';
 import {
   Approver,
   DEFAULT_MAX_ROUNDS,
   Integration,
+  ReviewStage,
   RoleDef,
   TeamTemplate,
   byChatGpt,
@@ -67,6 +69,8 @@ export interface JourneyLane {
 export interface JourneyStage {
   who: string;
   focus: string;
+  /** The goals it is for, when not every one. */
+  only?: string;
 }
 
 export interface JourneyStation {
@@ -293,6 +297,16 @@ function checksText(i: Integration, whole: boolean): string {
       return where ? tr('{check} ({computer})', { check: name, computer: where }) : name;
     })
     .join('; ');
+}
+
+/** Which goals a stage of the final review alone is for: the ones with work
+ * of its classes; empty for every goal. */
+function onlyFor(s: ReviewStage): string {
+  const classes = Array.isArray(s.classes) ? s.classes : [];
+  if (!classes.length) return '';
+  return tr('Only for a goal with such work: {classes}.', {
+    classes: classes.map((c) => taskClassLabel(str(c))).join(', '),
+  });
 }
 
 /** How a team made from `t` works, and the beats that animate it. */
@@ -706,7 +720,7 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
     icon: 'diff',
     text: wholeChecks ? `${checks} ${finalReviewWords(t, finish)}` : finalReviewWords(t, finish),
     // Who takes part only here, and what for.
-    stages: tries.map((s) => ({ who: stageWho(t, s.by), focus: str(s.focus) })),
+    stages: tries.map((s) => ({ who: stageWho(t, s.by), focus: str(s.focus), only: onlyFor(s) })),
     back: tr('Changes asked for become fix tasks that the lead writes.'),
   });
   beats.push({

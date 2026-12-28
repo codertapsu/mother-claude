@@ -7655,7 +7655,8 @@ async fn the_built_ins_for_several_teams_work_together() {
     let g = goal().unwrap();
     assert_eq!(g.status.as_str(), "active");
     // Its own review, without a last verdict of the user's, then this team's.
-    let stages = tasks.review_rule().final_stages_for(&g);
+    let boards = &f.st.teams.boards;
+    let stages = boards.read(&tasks.project, |b| b.final_stages(&g, &tasks.review_rule()));
     let stages: Vec<&str> = stages.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(stages, ["reviewer", "lead"]);
     assert_eq!(links::finish_of(&tasks, &g), FinishStep::HandOver);

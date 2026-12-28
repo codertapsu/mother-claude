@@ -174,7 +174,7 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
     let due = board.final_reviews_due(&rule);
     let mut out = Vec::new();
     for g in board.goals.iter().filter(|g| !g.status.ended()) {
-        let final_review = !rule.final_stages_for(g).is_empty();
+        let final_review = !board.final_stages(g, &rule).is_empty();
         out.extend(goal_move(team, board, g, final_review, due.contains(&g.id)));
         // It comes after a goal that was cancelled: its work cannot start
         // until the lead decides.

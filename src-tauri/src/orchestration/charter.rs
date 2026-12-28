@@ -1711,9 +1711,9 @@ impl Charter<'_> {
                 && !t.roles.iter().any(|r| r.kind_name() == Some(by))
     }
 
-    /// Review stages in order, each with who reviews there and, for a
-    /// task's, the classes it takes: `"code" by "reviewer", then "final"
-    /// by you`.
+    /// Review stages in order, each with who reviews there and the classes
+    /// it takes — of a final review's own, the work a goal must have for it:
+    /// `"code" by "reviewer", then "final" by you`.
     fn stage_words(&self, stages: &[Stage]) -> String {
         let t = &self.team.template;
         let words: Vec<String> = stages
@@ -1731,6 +1731,7 @@ impl Charter<'_> {
                 };
                 let classes = match s.classes.as_slice() {
                     [] => String::new(),
+                    c if s.final_only => format!(" (a goal with {} work)", c.join(", ")),
                     c => format!(" (class {})", c.join(", ")),
                 };
                 let when = when_changed(&s.paths);
