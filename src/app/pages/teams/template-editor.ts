@@ -7,14 +7,18 @@ import {
   MERGE_NODE,
   NodePosition,
   REVIEW_NODE,
+  RoleDef,
   TeamTemplate,
   TemplateIssue,
   TemplateReport,
+  byChatGpt,
   parseTemplate,
   templateJson,
 } from '../../core/teams';
+import type { RoleChosen } from '../../core/role-models';
 import {
   IssueTarget,
+  RoleChoice,
   Selection,
   boxOf,
   canRemove,
@@ -22,7 +26,9 @@ import {
   disconnect,
   duplicateRole,
   freeSpot,
+  giveRole,
   hasHandoff,
+  hasRoutine,
   issueTarget,
   leadOf,
   localIssues,
@@ -37,6 +43,7 @@ import {
   titleOf,
   addRole as withRole,
   removeRole as withoutRole,
+  updateRole,
 } from './template-graph';
 
 /** A problem as the editor shows it: on its node or edge, and in the list. */
@@ -62,6 +69,15 @@ export interface RunningTeam {
   spread?: boolean;
   /** The Claude account it runs under. */
   account?: string;
+}
+
+/** A template changed for the one team that starts from it (docs/TEAMS.md
+ * "Changing more for one team"). */
+export interface StartingTeam {
+  /** The Claude account it is to run under. */
+  account?: string;
+  /** Its workers go where there is room. */
+  spread?: boolean;
 }
 
 /**
@@ -90,9 +106,16 @@ export class TemplateEditor {
   readonly revision = signal(0);
   /** A running team's template, being changed (null: a template's). */
   readonly running = signal<RunningTeam | null>(null);
-  /** While a running team is changed: each role's own account ('' or
-   * absent: the team's). */
+  /** The template as one team starts from it, being changed. */
+  readonly starting = signal<StartingTeam | null>(null);
+  /** It is one team's: a role may have an account of its own, and what is
+   * chosen for it holds, whatever the person's model rules say. */
+  readonly forTeam = computed(() => !!this.running() || !!this.starting());
+  /** … each role's own account ('' or absent: the team's). */
   readonly accounts = signal<Readonly<Record<string, string>>>({});
+  /** … and what is chosen for it: its model, its effort. The template's own
+   * stay beside it, as the default where those rules say nothing. */
+  readonly chosen = signal<Readonly<Record<string, RoleChosen>>>({});
   private readonly report = signal<{ items: EditorIssue[]; revision: number } | null>(null);
 
   /** Nothing is editable in a built-in template, nor while the JSON tab's
@@ -131,8 +154,8 @@ export class TemplateEditor {
     ];
   });
 
-  /** Start editing `t`; `running`: a running team's, with each role's own
-   * account. */
+  /** Start editing `t`; `running`: a running team's, `starting`: one to
+   * start, each with its roles' own accounts and what is chosen for them. */
   load(
     t: TeamTemplate,
     opts: {
@@ -140,6 +163,8 @@ export class TemplateEditor {
       isNew: boolean;
       running?: RunningTeam;
       accounts?: Readonly<Record<string, string>>;
+      starting?: StartingTeam;
+      chosen?: Readonly<Record<string, RoleChosen>>;
     },
   ): void {
     this.template.set(t);
@@ -149,6 +174,8 @@ export class TemplateEditor {
     this.isNew.set(opts.isNew);
     this.running.set(opts.running ?? null);
     this.accounts.set(opts.accounts ?? {});
+    this.starting.set(opts.starting ?? null);
+    this.chosen.set(opts.chosen ?? {});
     this.selection.set(null);
     this.report.set(null);
     this.revision.set(0);
@@ -185,10 +212,10 @@ export class TemplateEditor {
     this.keepSelection();
   }
 
-  /** Text typed in the JSON tab: the template when it parses (a running
-   * team's is changed on the visual tab only). */
+  /** Text typed in the JSON tab: the template when it parses (one team's is
+   * changed on the visual tab only). */
   setText(value: string): void {
-    if (this.readOnly() || this.running()) return;
+    if (this.readOnly() || this.forTeam()) return;
     this.text.set(value);
     this.revision.update((n) => n + 1);
     const parsed = parseTemplate(value);
@@ -234,6 +261,10 @@ export class TemplateEditor {
     const copy = duplicateRole(t, id, tr('{title} (copy)', { title: titleOf(t, id) }), at);
     if (!copy) return null;
     this.apply(copy.template);
+    const both = <T>(all: Readonly<Record<string, T>>) =>
+      all[id] === undefined ? all : { ...all, [copy.id]: all[id] };
+    this.chosen.update(both);
+    this.accounts.update(both);
     this.select({ kind: 'role', id: copy.id });
     return copy.id;
   }
@@ -248,9 +279,19 @@ export class TemplateEditor {
           'Remove the {role} role from the team? Its handoffs go with it. It goes when you save, once its session stopped and its work is over.',
           { role },
         )
-      : tr('Delete the {role} role? Its handoffs go with it.', { role });
+      : hasRoutine(t, id)
+        ? tr(
+            'Delete the {role} role? Its handoffs go with it, and so do the routines that file tasks for it.',
+            { role },
+          )
+        : tr('Delete the {role} role? Its handoffs go with it.', { role });
     if (!confirm(ask)) return false;
     this.apply(withoutRole(t, id));
+    // (A new role may get its id again: it starts with nothing chosen.)
+    const rest = <T>(all: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
+      Object.fromEntries(Object.entries(all).filter(([role]) => role !== id));
+    this.chosen.update(rest);
+    this.accounts.update(rest);
     this.select(null);
     return true;
   }
@@ -272,23 +313,60 @@ export class TemplateEditor {
     if (problem || from === to || !roleOf(t, from)) return problem;
     const s = this.selection();
     this.apply(renameRole(t, from, to));
-    const own = this.accounts()[from];
-    if (own !== undefined) {
-      this.accounts.update((a) => {
-        const next = { ...a, [to]: own };
-        delete next[from];
-        return next;
-      });
-    }
+    const moved = <T>(all: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
+      if (all[from] === undefined) return all;
+      const next = { ...all, [to]: all[from] };
+      delete next[from];
+      return next;
+    };
+    this.accounts.update(moved);
+    this.chosen.update(moved);
     if (s?.kind === 'role' && s.id === from) this.select({ kind: 'role', id: to });
     return '';
   }
 
-  /** A role's own account while a running team is changed ('': the
-   * team's). */
+  /** A role's own account in one team ('': the team's). */
   setAccount(role: string, account: string): void {
-    if (!this.editable() || !this.running()) return;
+    if (!this.editable() || !this.forTeam()) return;
     this.accounts.update((a) => ({ ...a, [role]: account }));
+  }
+
+  /** The model or effort chosen for `r` ('': none): in one team there, in a
+   * template its default. One of ChatGPT's in a running team has no rules
+   * beside it: whatever it names is its choice. */
+  choice(r: RoleDef, key: 'model' | 'effort'): string {
+    const own = typeof r[key] === 'string' ? r[key] : '';
+    if (!this.forTeam()) return own;
+    return this.chosen()[r.id]?.[key] ?? (this.running() && byChatGpt(r) ? own : '');
+  }
+
+  /** Choose it ('': none, which leaves its default). */
+  choose(role: string, key: 'model' | 'effort', value: string): void {
+    if (!this.editable()) return;
+    const t = this.template();
+    const free = !!this.running() && byChatGpt(roleOf(t, role));
+    if (!this.forTeam() || (!value && free)) {
+      this.apply(updateRole(t, role, { [key]: value || undefined }));
+    }
+    if (!this.forTeam()) return;
+    this.chosen.update((all) => {
+      const own = { ...all[role], [key]: value };
+      if (!value) delete own[key];
+      return { ...all, [role]: own };
+    });
+  }
+
+  /** Role `id` given to Claude, to ChatGPT or to either: what was chosen for
+   * the one before goes with it, and so does its Claude account. */
+  giveRole(id: string, to: RoleChoice): void {
+    if (!this.editable()) return;
+    const t = this.template();
+    const next = giveRole(t, id, to);
+    if (byChatGpt(roleOf(t, id)) !== byChatGpt(roleOf(next, id))) {
+      this.chosen.update((c) => ({ ...c, [id]: {} }));
+      this.setAccount(id, '');
+    }
+    this.apply(next);
   }
 
   /** `from` hands its work to `to` (to the merge node: it merges; to the

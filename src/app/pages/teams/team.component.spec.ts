@@ -2108,7 +2108,10 @@ describe('TeamComponent', () => {
       expect(said).toContain('Nobody keeps the guide current.');
       expect(said).toContain('It works in the home folder, in a worktree of its own.');
       expect(said).toContain('It may change docs/guide/**.');
-      expect(said).toContain('It runs on sonnet @ medium, in the acceptEdits permission mode');
+      // (What the lead names is a default, and is said to be one.)
+      expect(said).toContain(
+        'where they say nothing, Sonnet · medium. It works in the acceptEdits',
+      );
       const reason = sheet.querySelector('textarea[name="request-reason"]') as HTMLTextAreaElement;
       reason.value = '  Keep it short. ';
       reason.dispatchEvent(new Event('input'));

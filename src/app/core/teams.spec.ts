@@ -1,4 +1,5 @@
 import { SessionSummary } from './models';
+import type { RoleChosen } from './role-models';
 import {
   GoalFinished,
   RoleView,
@@ -8,6 +9,7 @@ import {
   TeamTask,
   TeamView,
   applyOverrides,
+  asChosen,
   checkCommands,
   checkName,
   columns,
@@ -689,11 +691,21 @@ describe('teams helpers', () => {
       after: { docs: 'acc_work', lead: '' },
     });
     expect(e.add).toEqual([
-      { role: { id: 'docs', title: 'Docs', paths: ['docs/**'] }, account: 'acc_work' },
+      {
+        role: { id: 'docs', title: 'Docs', paths: ['docs/**'] },
+        account: 'acc_work',
+        chosen: { model: false, effort: false },
+      },
     ]);
-    // A field this version does not know stays; one taken back is null.
+    // A field this version does not know stays; one taken back is null. A
+    // model that is no choice of the person's is said to be a default.
     expect(e.change).toEqual([
-      { id: 'frontend', role: { model: 'opus', paths: null }, account: null },
+      {
+        id: 'frontend',
+        role: { model: 'opus', paths: null },
+        account: null,
+        chosen: { model: false },
+      },
     ]);
     // The name, folders, layout and branch are not a running team's to
     // change: only the settings are sent, a setting taken back as null.
@@ -728,5 +740,58 @@ describe('teams helpers', () => {
         after: { frontend: 'acc_work' },
       }).settings,
     ).toEqual({ integration: { checks: [{ id: 'build', cmd: 'npm run build', whole: true }] } });
+  });
+
+  it('walks through a team with what is chosen for its roles, not with their defaults', () => {
+    const t: TeamTemplate = {
+      id: 'crew',
+      name: 'Crew',
+      roles: [
+        { id: 'lead', title: 'Lead', lead: true, model: 'opus', effort: 'high' },
+        { id: 'dev', title: 'Developer', model: 'opus' },
+        { id: 'artist', title: 'Artist', assistant: 'chatgpt', model: 'gpt-6-luna' },
+      ],
+    };
+    const models = asChosen(t, { dev: { model: 'haiku' } }).roles.map((r) => r.model);
+    expect(models).toEqual([undefined, 'haiku', 'gpt-6-luna']);
+    expect(t.roles[0].model).toBe('opus');
+  });
+
+  it('sends what is chosen for a role in a running team, and what is given back', () => {
+    const team: TeamTemplate = {
+      id: 'software-delivery',
+      name: 'Software delivery',
+      roles: [
+        { id: 'lead', title: 'Lead', lead: true, model: 'opus', effort: 'high' },
+        { id: 'dev', title: 'Developer', model: 'sonnet' },
+      ],
+    };
+    const none = { before: {}, after: {} };
+    const change = (
+      before: Record<string, RoleChosen>,
+      after: Record<string, RoleChosen>,
+      to = structuredClone(team),
+    ) => teamEdits(team, to, none, { before, after });
+    // Chosen: it goes in place of the default, and says so.
+    expect(change({}, { dev: { model: 'haiku', effort: 'low' } }).change).toEqual([
+      { id: 'dev', role: { model: 'haiku', effort: 'low' }, chosen: { model: true, effort: true } },
+    ]);
+    // The one the default names already: only that it is a choice now.
+    expect(change({}, { dev: { model: 'sonnet' } }).change).toEqual([
+      { id: 'dev', chosen: { model: true } },
+    ]);
+    // Given back to their model rules: the role's own stays as a default.
+    const lead = { model: 'opus', effort: 'high' };
+    expect(change({ lead }, { lead: { effort: 'high' } }).change).toEqual([
+      { id: 'lead', chosen: { model: false } },
+    ]);
+    // As it was: nothing to send.
+    expect(teamEditCount(change({ lead }, { lead }))).toBe(0);
+    // A role added comes with its choice.
+    const more = structuredClone(team);
+    more.roles.push({ id: 'qa', title: 'QA', model: 'sonnet' });
+    expect(change({}, { qa: { model: 'opus' } }, more).add).toEqual([
+      { role: { id: 'qa', title: 'QA', model: 'opus' }, chosen: { model: true, effort: false } },
+    ]);
   });
 });

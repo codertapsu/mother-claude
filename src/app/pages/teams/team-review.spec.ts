@@ -656,6 +656,27 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
     expect(text(gate)).toContain('cancelled by you');
   });
 
+  it('offers a stronger model only where you did not choose the role’s yourself', async () => {
+    const offered = async (chosen: RoleView['chosen']) => {
+      view = {
+        ...team,
+        roles: team.roles.map((r) => (r.id === 'frontend' ? { ...r, chosen } : r)),
+      };
+      tasks = [task(2, 'review', { result: { summary: 'Form done' } })];
+      const el = await render();
+      card(el, 2)?.click();
+      await settle();
+      const said = sheet(el).querySelector('[data-role="set-by-you"]');
+      const asks = text(sheet(el)).includes('give it a stronger model or more effort');
+      fixture.destroy();
+      return [asks, !!said];
+    };
+    expect(await offered(undefined)).toEqual([true, false]);
+    // What you left open may still get stronger.
+    expect(await offered({ model: 'claude-opus-5-6' })).toEqual([true, false]);
+    expect(await offered({ model: 'claude-opus-5-6', effort: 'max' })).toEqual([false, true]);
+  });
+
   it('runs no gate again where the lead runs it', async () => {
     view = { ...team, integration: { gate: 'npm test' } };
     tasks = [task(2, 'review', { gate: { ...atReviewer()[0].gate!, state: 'failed', exit: 1 } })];

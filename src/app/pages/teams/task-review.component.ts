@@ -78,7 +78,7 @@ export function verdictIsYours(t: TeamTask): boolean {
             </div>
             @if (s.fresh) {
               <p class="small warn-line">
-                {{ 'A new session of its role takes it, on a stronger model.' | t }}
+                {{ 'A new session of its role takes it.' | t }}
               </p>
             }
           }

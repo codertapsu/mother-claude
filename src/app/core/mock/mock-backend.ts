@@ -398,6 +398,7 @@ class FixtureBackend implements MockBackend {
       broadcast: (frame) => this.broadcast(frame),
       projects: () => this.fx.projects,
       sessions: () => this.fx.sessions,
+      policy: () => this.capacity.rules(),
     });
   }
 

@@ -37,6 +37,7 @@ import {
   giveTo,
   prefersChatGpt,
 } from '../../core/teams';
+import type { TemplateRoutine } from '../../core/routines';
 import { teamIssues } from './template-teams';
 import { toolIssues, toolsWithRole, toolsWithoutRole } from './template-tools';
 
@@ -648,8 +649,9 @@ export function canRemove(t: TeamTemplate, id: string): boolean {
   return !(r.lead === true && rolesOf(t).filter((x) => x.lead === true).length === 1);
 }
 
-/** Role `id` gone, with its handoffs, the review stages it gave, its place,
- * and `mergeBy` when it named it (the lead merges then). */
+/** Role `id` gone, with its handoffs, the review stages it gave, the routines
+ * that file tasks for it, its place, and `mergeBy` when it named it (the lead
+ * merges then). */
 export function removeRole(t: TeamTemplate, id: string): TeamTemplate {
   let next: TeamTemplate = {
     ...t,
@@ -668,7 +670,25 @@ export function removeRole(t: TeamTemplate, id: string): TeamTemplate {
       stagesList(t).filter((s) => !(isObject(s) && s['by'] === id)),
     );
   }
+  if (hasRoutine(t, id)) {
+    const rest = routinesList(t).filter((r) => !isRoutineOf(r, id));
+    next = rest.length ? { ...next, routines: rest } : without(next, 'routines');
+  }
   return toolsWithoutRole(next, id);
+}
+
+/** The routines it comes with, as they are, whatever each is. */
+function routinesList(t: TeamTemplate): TemplateRoutine[] {
+  return Array.isArray(t.routines) ? t.routines : [];
+}
+
+function isRoutineOf(r: unknown, role: string): boolean {
+  return isObject(r) && isObject(r['task']) && r['task']['role'] === role;
+}
+
+/** Whether a routine it comes with files its task for role `id`. */
+export function hasRoutine(t: TeamTemplate, id: string): boolean {
+  return routinesList(t).some((r) => isRoutineOf(r, id));
 }
 
 /** Role `id` the lead, and no other: a lead runs here, in the home folder,
@@ -696,8 +716,8 @@ function toHome(r: RoleDef): RoleDef {
   return rest.length ? { ...n, addFolders: rest } : without(n, 'addFolders');
 }
 
-/** Role `from` renamed `to`, and every handoff, review stage, `mergeBy` and
- * the layout with it (a stage by `lead` stays the lead's). Unchanged when
+/** Role `from` renamed `to`, and every handoff, review stage, routine,
+ * `mergeBy` and the layout with it (a stage by `lead` stays the lead's). Unchanged when
  * `to` is taken or `from` missing. */
 export function renameRole(t: TeamTemplate, from: string, to: string): TeamTemplate {
   if (from === to || !roleOf(t, from) || rolesOf(t).some((r) => r.id === to)) return t;
@@ -718,6 +738,11 @@ export function renameRole(t: TeamTemplate, from: string, to: string): TeamTempl
   }
   if (isObject(t.integration) && t.integration.mergeBy === from) {
     next.integration = { ...(t.integration as Integration), mergeBy: to };
+  }
+  if (hasRoutine(t, from)) {
+    next.routines = routinesList(t).map((r) =>
+      isRoutineOf(r, from) ? { ...r, task: { ...r.task, role: to } } : r,
+    );
   }
   if (isObject(t.layout) && from in t.layout) {
     next.layout = Object.fromEntries(

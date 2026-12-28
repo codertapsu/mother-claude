@@ -252,7 +252,7 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
     );
     const role = (id: string) => sheet.querySelector(`.role[data-role="${id}"]`);
     expect(text(role('lead'))).toContain('Lead (lead)');
-    expect(text(role('lead'))).toContain('It runs on opus · High; permissions: Ask.');
+    expect(text(role('lead'))).toContain('Its default model: opus · High; permissions: Ask.');
     expect(text(role('lead'))).toContain('It starts with the team.');
     expect(text(role('dev'))).toContain('no permission prompts');
     expect(text(role('dev'))).toContain('It works in the home folder, in a worktree of its own.');

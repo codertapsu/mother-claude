@@ -15,6 +15,7 @@ import { FormsModule } from '@angular/forms';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { ModelChoice, choiceLabel } from '../../core/capacity';
 import { effortsFor } from '../../core/chatgpt';
 import { ChatGptPlace, ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
@@ -36,6 +37,7 @@ import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import { storageGet, storageSet } from '../../core/platform';
 import { ResourcesService } from '../../core/resources.service';
+import { RoleChosen, RoleModels, byRules, runsWords } from '../../core/role-models';
 import { TeamTool } from '../../core/team-tools';
 import {
   Approver,
@@ -47,10 +49,12 @@ import {
   RoleOverride,
   RoleRunner,
   TeamSource,
+  TeamTemplate,
   TeamView,
   TemplateEntry,
   TemplateExample,
   applyOverrides,
+  asChosen,
   asSources,
   byChatGpt,
   finalReviewWords,
@@ -63,6 +67,7 @@ import {
   runsGateUnasked,
   sourcesCross,
   templateGroups,
+  templateJson,
 } from '../../core/teams';
 import {
   CheckComputer,
@@ -80,6 +85,8 @@ import { SessionChoiceComponent } from './session-choice.component';
 import { ToolChoiceComponent } from './tool-choice.component';
 import { LinkPreset, StartLinkComponent } from './start-link.component';
 import { TeamJourneyComponent } from './team-journey.component';
+import { StartingTeam } from './template-editor';
+import { TeamDraft, TemplateSheetComponent } from './template-sheet.component';
 
 /** What *Start a team* opens with: a template, and a brief to give its
  * lead (an example's). */
@@ -97,6 +104,18 @@ const SPREAD_KEY = 'mc.teams.spread';
 /** Typing pauses this long before the server is asked who runs the roles. */
 const ASK_AFTER_MS = 300;
 
+/** A template as it is changed for this team alone, and what the sheet had
+ * before that. */
+interface Adapted {
+  template: TeamTemplate;
+  before: {
+    overrides: Record<string, RoleOverride>;
+    plan: Approver;
+    finish: Approver;
+    routines: number[];
+  };
+}
+
 function spreadBefore(): Record<string, boolean> {
   try {
     const kept: unknown = JSON.parse(storageGet(SPREAD_KEY) ?? '{}');
@@ -111,9 +130,10 @@ function spreadBefore(): Record<string, boolean> {
  * copy of that one's (`StartLinkComponent`) — the template's other folders (on this
  * computer or a paired one), an account, the lead's brief (one of the
  * template's examples, if you like) and per-role changes, an account per
- * role and who runs it (Claude or ChatGPT, wherever it is) among them. *How
- * this team works* walks a task through the team as the choices made here
- * run it. */
+ * role and who runs it (Claude or ChatGPT, wherever it is) among them, each
+ * role with what it would really run with. *Change more for this team* opens
+ * the whole template for this one team. *How this team works* walks a task
+ * through the team as the choices made here run it. */
 @Component({
   selector: 'mc-start-team-sheet',
   imports: [
@@ -125,6 +145,7 @@ function spreadBefore(): Record<string, boolean> {
     SheetComponent,
     StartLinkComponent,
     TeamJourneyComponent,
+    TemplateSheetComponent,
     TPipe,
   ],
   template: `
@@ -267,12 +288,32 @@ function spreadBefore(): Record<string, boolean> {
           <details class="how">
             <summary>{{ 'How this team works' | t }}</summary>
             <mc-team-journey
-              [template]="t"
+              [template]="walked() ?? t"
               [plan]="approver()"
               [finish]="finisher()"
               [leader]="leader()"
             />
           </details>
+          <div class="adapt" [class.on]="!!adapted()">
+            <div class="row">
+              @if (adapted()) {
+                <strong class="small">{{ 'Changed for this team' | t }}</strong>
+                <span class="spacer"></span>
+              }
+              <button class="btn small" type="button" name="adapt" (click)="adapt()">
+                {{ adapted() ? ('Change more…' | t) : ('Change more for this team…' | t) }}
+              </button>
+              @if (adapted()) {
+                <button class="btn small" type="button" name="undo-adapt" (click)="undoAdapt()">
+                  {{ 'Undo the changes' | t }}
+                </button>
+              }
+            </div>
+            <span class="field-hint">{{
+              'Its roles and their instructions, reviews, checks, budgets and more, for this one team. The template stays as it is.'
+                | t
+            }}</span>
+          </div>
         }
 
         @if (slots().length) {
@@ -487,9 +528,9 @@ function spreadBefore(): Record<string, boolean> {
           </div>
           <span class="field-hint">{{
             quick()
-              ? ('For something to try first. Nobody reviews each task: the whole is reviewed once, at the end. Everyone works at high effort at most, takes the simplest way that works, and names small flaws instead of fixing them. You can change this while the team runs.'
+              ? ('For something to try first. Nobody reviews each task: the whole is reviewed once, at the end. Everyone takes the simplest way that works, at high effort at most unless you choose more for a role, and names small flaws instead of fixing them. You can change this while the team runs.'
                 | t)
-              : ('Each finished task goes through the reviews of the template before the next one builds on it, and models and effort are as your rules say.'
+              : ('Each finished task goes through the reviews of the template before the next one builds on it. Models and effort are as you choose below, else as your model rules say.'
                 | t)
           }}</span>
         </fieldset>
@@ -576,6 +617,9 @@ function spreadBefore(): Record<string, boolean> {
                   @if (r.task.role) {
                     · {{ roleTitle(r.task.role) }}
                   }
+                  @if (routineRuns(r); as own) {
+                    · {{ 'runs with {choice}' | t: { choice: own } }}
+                  }
                 </span>
               </label>
             }
@@ -605,6 +649,9 @@ function spreadBefore(): Record<string, boolean> {
                     <span class="muted small">{{ 'works in {folder}' | t: { folder } }}</span>
                   }
                 </div>
+                @if (runsWith(r); as line) {
+                  <span class="field-hint" data-role="runs-with">{{ line }}</span>
+                }
                 <div class="grid">
                   @if (!r.lead && (places.any() || chatGpts(r) || overrides()[r.id]?.assistant)) {
                     <label class="field">
@@ -643,7 +690,7 @@ function spreadBefore(): Record<string, boolean> {
                       [ngModel]="overrides()[r.id]?.effort ?? ''"
                       (ngModelChange)="set(r.id, 'effort', $event)"
                     >
-                      <option value="">{{ offered(r).effort || ('default' | t) }}</option>
+                      <option value="">{{ templateEffort(r) }}</option>
                       @for (e of offeredEfforts(r); track e) {
                         <option [value]="e">{{ e }}</option>
                       }
@@ -887,6 +934,16 @@ function spreadBefore(): Record<string, boolean> {
         }
       </form>
     </mc-sheet>
+    <!-- (Beside the form: Enter in it would start the team.) -->
+    @if (open() && adapting(); as draft) {
+      <mc-template-sheet
+        mode="start"
+        [open]="true"
+        [draft]="draft"
+        (drafted)="takeDraft($event)"
+        (closed)="adapting.set(null)"
+      />
+    }
   `,
   styles: [
     `
@@ -985,6 +1042,17 @@ function spreadBefore(): Record<string, boolean> {
       .how[open] > summary {
         margin-bottom: 0.6rem;
       }
+      .adapt {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+      }
+      .adapt.on {
+        padding: 0.5rem 0.7rem;
+        border: 1px solid var(--accent);
+        border-radius: var(--radius);
+        background: var(--accent-soft);
+      }
       .examples {
         display: flex;
         align-items: center;
@@ -1042,7 +1110,7 @@ export class StartTeamSheetComponent {
   /** A first version soon, for this start: never remembered, as it leaves
    * reviews out. */
   protected readonly quick = linkedSignal({
-    source: () => this.template()?.id,
+    source: () => this.templateKey(),
     computation: () => false,
   });
   protected readonly approver = linkedSignal<Approver>(
@@ -1058,14 +1126,14 @@ export class StartTeamSheetComponent {
   protected readonly asks = new ChecksAsk();
   /** The computers chosen for the checks that name one, by check; another
    * template forgets them. */
-  protected readonly checkMachines = linkedSignal<string | undefined, Record<string, string>>({
-    source: () => this.template()?.id,
+  protected readonly checkMachines = linkedSignal<string, Record<string, string>>({
+    source: () => this.templateKey(),
     computation: () => ({}),
   });
   /** The template's routines the team is to keep, by their places in it:
    * none until the person ticks them, as each files tasks on its own. */
-  protected readonly picked = linkedSignal<string | undefined, number[]>({
-    source: () => this.template()?.id,
+  protected readonly picked = linkedSignal<string, number[]>({
+    source: () => this.templateKey(),
     computation: () => [],
   });
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
@@ -1098,6 +1166,12 @@ export class StartTeamSheetComponent {
         .map((r) => [r.id, r.title]),
     ),
   );
+  /** What each role of a team started so would run with, as the server last
+   * said of this template; null while it did not. */
+  protected readonly models = linkedSignal<unknown, Record<string, RoleModels> | null>({
+    source: () => this.named(),
+    computation: () => null,
+  });
   /** Where each of the template's folders is, by its id. */
   protected readonly folders = signal<Record<string, FolderBinding>>({});
   /** The paths of each paired computer's projects, once read (by its id). */
@@ -1132,10 +1206,32 @@ export class StartTeamSheetComponent {
   /** The choice that runs a role here whatever its template names. */
   protected readonly HERE = '\u0000here';
 
-  protected readonly template = computed(
+  /** The template chosen, as it is saved. (Read again and the same, it is the
+   * same: what was chosen for it stays.) */
+  private readonly saved = computed(
     () => this.templates().find((t) => t.id === this.templateId()) ?? this.templates()[0],
+    { equal: (a, b) => a === b || (!!a && !!b && templateJson(a) === templateJson(b)) },
   );
+  /** … as it is changed for this team alone: until another one is chosen,
+   * or this one is saved anew. */
+  protected readonly adapted = linkedSignal<TemplateEntry | undefined, Adapted | null>({
+    source: () => this.saved(),
+    computation: () => null,
+  });
+  /** The template the team starts from. */
+  protected readonly template = computed<TemplateEntry | undefined>(() => {
+    const [saved, own] = [this.saved(), this.adapted()?.template];
+    return saved && own ? { ...own, builtin: saved.builtin, report: saved.report } : saved;
+  });
+  /** Which one it is, whatever is changed in it. */
   private readonly templateKey = computed(() => this.template()?.id ?? '');
+  /** How a request names it. */
+  private readonly named = computed(() => {
+    const own = this.adapted()?.template;
+    return { template: this.saved()?.id ?? '', ...(own ? { adapted: own } : {}) };
+  });
+  /** The whole template, being changed for this team. */
+  protected readonly adapting = signal<(TeamDraft & StartingTeam) | null>(null);
   /** The templates under their headings, as the Templates page lists them. */
   protected readonly groups = computed(() => templateGroups(this.templates()));
   /** The template's examples, to start the brief from. */
@@ -1179,6 +1275,11 @@ export class StartTeamSheetComponent {
   private readonly who = signal<Record<string, RoleRunner>>({});
   /** … as the choices made here have them. */
   protected readonly effective = computed(() => applyOverrides(this.settled(), this.overrides()));
+  /** The template as *How this team works* walks through it. */
+  protected readonly walked = computed(() => {
+    const t = this.template();
+    return t && asChosen({ ...t, roles: this.effective() }, this.overrides());
+  });
   /** The ones Claude runs: they have an account. */
   protected readonly claudes = computed(() => this.effective().filter((r) => !byChatGpt(r)));
   /** The ones ChatGPT runs, by title. */
@@ -1307,7 +1408,7 @@ export class StartTeamSheetComponent {
       });
     });
     effect(() => {
-      this.templateKey();
+      this.named();
       untracked(() => this.asks.clear());
     });
     // Who runs the roles that prefer ChatGPT, asked again as what it hangs
@@ -1321,7 +1422,7 @@ export class StartTeamSheetComponent {
         .filter(([, o]) => o.machine !== undefined)
         .map(([role, { machine }]) => [role, { machine }] as const);
       const ask = {
-        template: t.id,
+        ...this.named(),
         project: this.project().trim(),
         folders: this.folders(),
         overrides: Object.fromEntries(machines),
@@ -1341,9 +1442,9 @@ export class StartTeamSheetComponent {
       const t = this.template();
       // (What was ticked is for the team that was being started.)
       if (!this.open()) return untracked(() => this.ticked.set([]));
-      if (!t?.outsideTools?.length) return;
+      if (!t?.outsideTools?.length) return untracked(() => this.asked.set(null));
       const ask = {
-        template: t.id,
+        ...this.named(),
         project: this.project().trim(),
         ...(this.account() ? { account: this.account() } : {}),
         folders: this.folders(),
@@ -1358,6 +1459,31 @@ export class StartTeamSheetComponent {
         );
       }, ASK_AFTER_MS);
       done(() => clearTimeout(timer));
+    });
+    // What each role would really run with, asked again as anything it hangs
+    // on changes: what is chosen here, the project, an account, the pace.
+    effect((done) => {
+      if (!this.open() || !this.template()) return;
+      const ask = {
+        ...this.named(),
+        project: this.project().trim(),
+        ...(this.account() ? { account: this.account() } : {}),
+        folders: this.folders(),
+        overrides: this.overrides(),
+        quick: this.quick(),
+      };
+      let current = true;
+      const timer = setTimeout(() => {
+        this.api.modelsBefore(ask).then(
+          (models) => current && this.models.set(models),
+          // (An older server does not say: nor does the sheet.)
+          () => current && this.models.set(null),
+        );
+      }, ASK_AFTER_MS);
+      done(() => {
+        current = false;
+        clearTimeout(timer);
+      });
     });
     // What each computer has, kept up to date while the sheet shows it.
     effect((done) => {
@@ -1386,6 +1512,67 @@ export class StartTeamSheetComponent {
     this.overrides.set({});
     this.folders.set({});
     this.ticked.set([]);
+  }
+
+  /** The whole template in its editor, as this team would have it now. */
+  protected adapt(): void {
+    const t = this.template();
+    if (!t) return;
+    const chosen: Record<string, RoleChosen> = {};
+    const accounts: Record<string, string> = {};
+    const rest: Record<string, RoleOverride> = {};
+    for (const [role, { model, effort, account, ...more }] of Object.entries(this.overrides())) {
+      chosen[role] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+      if (account) accounts[role] = account;
+      rest[role] = more;
+    }
+    const own: TeamTemplate = {
+      ...t,
+      roles: applyOverrides(this.settled(), rest),
+      approvals: { ...t.approvals, plan: this.approver(), finish: this.finisher() },
+    };
+    this.adapting.set({
+      template: JSON.parse(templateJson(own)) as TeamTemplate,
+      chosen,
+      accounts,
+      account: this.account() || this.accounts.accountFor(this.project().trim()).id,
+      spread: this.others() && this.spread(),
+    });
+  }
+
+  /** The team starts from what the editor made of it: what was set here for a
+   * role is in it now, but for what is chosen beside a template. */
+  protected takeDraft({ template, chosen, accounts }: TeamDraft): void {
+    const own: Record<string, RoleOverride> = {};
+    for (const { id } of template.roles) {
+      const account = accounts[id];
+      const o: RoleOverride = { ...chosen[id], ...(account ? { account } : {}) };
+      if (Object.keys(o).length) own[id] = o;
+    }
+    const before = this.adapted()?.before ?? {
+      overrides: this.overrides(),
+      plan: this.approver(),
+      finish: this.finisher(),
+      routines: this.picked(),
+    };
+    // (Its routines are picked by their places in it.)
+    const routines = JSON.stringify(this.template()?.routines);
+    if (JSON.stringify(template.routines) !== routines) this.picked.set([]);
+    this.adapted.set({ template, before });
+    this.overrides.set(own);
+    this.adapting.set(null);
+  }
+
+  /** Back to the saved template, with what was chosen here before it was
+   * changed. */
+  protected undoAdapt(): void {
+    const before = this.adapted()?.before;
+    if (!before) return;
+    this.adapted.set(null);
+    this.overrides.set(before.overrides);
+    this.approver.set(before.plan);
+    this.finisher.set(before.finish);
+    this.picked.set(before.routines);
   }
 
   private async loadSpread(): Promise<void> {
@@ -1614,8 +1801,29 @@ export class StartTeamSheetComponent {
     return this.places.at(this.places.forRole(this.computerOf(r)));
   }
 
-  /** The model the template names for a role, as the "no change" choice. */
+  /** The person's model rules have a say in what a role runs with. */
+  private ruled(r: RoleDef): boolean {
+    return !byChatGpt(r) && byRules(this.models()?.[r.id]);
+  }
+
+  /** What a role would run with, and who says so ('' while nobody said). */
+  protected runsWith(r: RoleDef): string {
+    const m = this.models()?.[r.id];
+    if (!m || byChatGpt(r)) return '';
+    const list = this.launchDefaults.of(this.accountOf(r))();
+    return runsWords(m, (model) => modelNow(list, model));
+  }
+
+  /** The "no change" choice for a role's effort. */
+  protected templateEffort(r: RoleDef): string {
+    if (this.ruled(r)) return tr('By your rules');
+    return this.offered(r).effort || tr('default');
+  }
+
+  /** … and for its model: the person's model rules where they have a say,
+   * else what the template names. */
   protected templateModel(r: RoleDef): string {
+    if (this.ruled(r)) return tr('By your rules');
     const model = this.offered(r).model;
     const list = this.launchDefaults.of(this.accountOf(r))();
     if (model) return tr('{model} (template)', { model: modelNow(list, model) });
@@ -1732,6 +1940,14 @@ export class StartTeamSheetComponent {
     return repeatText(r.repeat);
   }
 
+  /** The model the template names for a routine's own task; none where one is
+   * chosen for its role, which holds for that task too. */
+  protected routineRuns(r: TemplateRoutine): string {
+    const { model, effort } = this.overrides()[r.task.role ?? ''] ?? {};
+    const own = r.task.model as ModelChoice | undefined;
+    return own?.model && !model && !effort ? choiceLabel(own) : '';
+  }
+
   protected roleTitle(id: string): string {
     return this.template()?.roles.find((r) => r.id === id)?.title ?? id;
   }
@@ -1753,8 +1969,12 @@ export class StartTeamSheetComponent {
     if (!this.canStart() || !t) return;
     this.busy.set(true);
     this.error.set('');
+    // (Its roles may have changed since one was chosen for.)
+    const roles = new Set(t.roles.map((r) => r.id));
     const overrides = Object.fromEntries(
-      Object.entries(this.overrides()).filter(([, o]) => Object.keys(o).length > 0),
+      Object.entries(this.overrides()).filter(
+        ([role, o]) => roles.has(role) && Object.keys(o).length > 0,
+      ),
     ) as Record<string, RoleOverride>;
     // Who runs a role that prefers ChatGPT: whoever was shown here.
     for (const r of t.roles.filter(prefersChatGpt)) {
@@ -1782,7 +2002,7 @@ export class StartTeamSheetComponent {
       const ledBy = link?.link();
       const team = await this.api.startTeam({
         project,
-        template: t.id,
+        ...this.named(),
         ...(ledBy ? { ledBy } : {}),
         ...(this.account() ? { account: this.account() } : {}),
         ...(Object.keys(overrides).length ? { overrides } : {}),
@@ -1811,6 +2031,7 @@ export class StartTeamSheetComponent {
       this.overrides.set({});
       this.folders.set({});
       this.checkMachines.set({});
+      this.adapted.set(null);
       this.asks.clear();
       this.started.emit(team);
     } catch (e) {

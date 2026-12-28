@@ -34,7 +34,7 @@ const MAX_FALLBACKS = 3;
   template: `
     <p class="lede">
       {{
-        "In order: your override on a task or a role; escalation after failed gates; the budget gate (Opus work on Sonnet at high effort while the Opus weekly window or the project's budget is high); the task's class below; the role's default."
+        "In order: what you chose for a role in its team; escalation after failed gates; the budget gate (Opus work on Sonnet at high effort while the Opus weekly window or the project's budget is high); the task's class below; the role's default, from its template."
           | t
       }}
     </p>

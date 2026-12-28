@@ -576,18 +576,15 @@ export class TemplateImportSheetComponent {
         ? tr('ChatGPT runs it, on {model}: it changes only its own files.', { model })
         : tr('ChatGPT runs it: it changes only its own files.');
     }
-    const model = r.model
-      ? effort
-        ? `${r.model} · ${effort}`
-        : r.model
-      : tr('the model Mother Claude chooses');
+    const own = [r.model, r.model ? effort : ''].filter(Boolean).join(' · ');
+    const model = own || tr('the one your model rules choose');
     const mode = modeLabel(r.permissionMode);
     return prefersChatGpt(r)
       ? tr(
-          'ChatGPT runs it where one of your computers has it; else it runs on {model}; permissions: {mode}.',
+          'ChatGPT runs it where one of your computers has it, else Claude. Its default model: {model}; permissions: {mode}.',
           { model, mode },
         )
-      : tr('It runs on {model}; permissions: {mode}.', { model, mode });
+      : tr('Its default model: {model}; permissions: {mode}.', { model, mode });
   }
 
   protected readonly gateLine = computed(() => {

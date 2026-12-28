@@ -206,7 +206,7 @@ export interface RoleTaken {
               >
             } @else {
               <span
-                >{{ r.model || ('default model' | t) }}{{ r.effort ? ' @ ' + r.effort : '' }}</span
+                >{{ r.model || ('By your rules' | t) }}{{ r.effort ? ' @ ' + r.effort : '' }}</span
               >
               <span>{{ r.permissionMode }}</span>
             }

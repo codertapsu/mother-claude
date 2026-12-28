@@ -128,6 +128,11 @@ export class MockCapacity {
 
   constructor(private readonly host: CapacityHost) {}
 
+  /** The person's model rules as they are now. */
+  rules(): RoutingPolicy {
+    return this.policy;
+  }
+
   /** The answer to a request this mock takes, or null to let the fixture
    * backend answer it. */
   route(path: string, method: string, body: unknown, q: URLSearchParams): Response | null {

@@ -16,9 +16,10 @@
 // bundled in production builds.
 
 import { ACTIVITY_KINDS, ActivityEvent, ActivityKind } from '../activity';
-import { ReportRow } from '../capacity';
+import { ReportRow, RoutingPolicy } from '../capacity';
 import { ProjectInfo, SessionSummary } from '../models';
 import { ROUTINES_MAX, Routine, RoutineRun, RoutineTask, RoutineView } from '../routines';
+import type { ChosenMarks, RoleChosen } from '../role-models';
 import { Repeat, normalizeRepeat } from '../schedules';
 import {
   CHECK_ID_MAX,
@@ -37,6 +38,7 @@ import {
   MessageLater,
   MessageSent,
   RoleDef,
+  RoleOverride,
   RoleView,
   TEAM_MESSAGE_MAX,
   THREAD_ALL,
@@ -98,10 +100,13 @@ import type { StartLink } from '../team-links';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
 import { MockApplication } from './mock-application';
 import { MockLinks } from './mock-links';
+import { chosenIn, chosenNow, modelsOf } from './mock-role-models';
 
 const M = 60_000;
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** Which of a role's model and effort a body says the person chose. */
+const marksIn = (b: Record<string, unknown>) => b['chosen'] as ChosenMarks | undefined;
 
 /** The commits of the demo's work: where the backend's task started, where
  * it was at its first verdict, and where it ended. */
@@ -319,11 +324,20 @@ interface MockTeamVersion extends MockVersion {
   by: string;
   roles: number;
   accounts: Record<string, string>;
+  chosen: Record<string, RoleChosen>;
+}
+
+/** What an edit says of its role in this team alone, by the role's id. */
+interface MockOwn {
+  accounts?: Record<string, string | null>;
+  chosen?: Record<string, RoleChosen>;
 }
 
 /** What the teams mock needs from the fixture backend. */
 export interface TeamsHost {
   readonly desktop: boolean;
+  /** The person's model rules, as the Capacity page has them. */
+  policy(): RoutingPolicy;
   broadcast(frame: TeamsFrame): void;
   projects(): ProjectInfo[];
   sessions(): SessionSummary[];
@@ -887,6 +901,13 @@ export class MockTeams {
     if (path === '/media' && method === 'GET') {
       return new Response(Uint8Array.from(atob(RECORDING), (c) => c.charCodeAt(0)));
     }
+    if (path === '/teams/models' && method === 'POST') {
+      const template = this.startedFrom(b);
+      if (!template) return fail(404, 'template_not_found', 'No such template.');
+      const overrides = (b['overrides'] ?? {}) as Record<string, RoleOverride>;
+      const roles = modelsOf(template, overrides, this.host.policy(), b['quick'] === true);
+      return json({ roles });
+    }
     if (path === '/teams/tools' && method === 'POST') {
       return json({ tools: this.toolsNamed(str(b['template'])) });
     }
@@ -955,6 +976,7 @@ export class MockTeams {
           const row: Partial<MockTeamVersion> = { ...v };
           delete row.template;
           delete row.accounts;
+          delete row.chosen;
           return row;
         }),
       });
@@ -1218,6 +1240,9 @@ export class MockTeams {
       roles: before.roles.length,
       template: structuredClone(before),
       accounts: {},
+      chosen: Object.fromEntries(
+        team.roles.flatMap((r) => (r.chosen ? [[r.id, structuredClone(r.chosen)]] : [])),
+      ),
     });
     this.teamVersions.set(team.id, list.slice(-20));
   }
@@ -1289,6 +1314,16 @@ export class MockTeams {
     return json({ path, name, commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' }, 201);
   }
 
+  /** The template a start names, or what its starter made of it for this team
+   * alone (`adapted`). */
+  private startedFrom(b: Body): TemplateEntry | undefined {
+    const saved = [...builtins(), ...this.user.values()].find((t) => t.id === b['template']);
+    const own = b['adapted'];
+    if (!saved || !own || typeof own !== 'object') return saved;
+    const { id, builtin, report } = saved;
+    return { ...(structuredClone(own) as TeamTemplate), id, builtin, report };
+  }
+
   private start(b: Body): Response {
     const project = typeof b['project'] === 'string' ? b['project'].trim() : '';
     if (!this.exists(project)) {
@@ -1301,15 +1336,14 @@ export class MockTeams {
         'This project has a team already: resume it, or remove it first.',
       );
     }
-    const template = [...builtins(), ...this.user.values()].find((t) => t.id === b['template']);
+    const template = this.startedFrom(b);
     if (!template) return fail(404, 'template_not_found', 'No such template.');
+    const wrong = b['adapted'] ? validateTemplate(template)[0] : undefined;
+    if (wrong) return fail(422, 'invalid_template', `${wrong.path}: ${wrong.message}`);
     const link = this.links.check(b['ledBy'], project);
     if (link instanceof Response) return link;
-    const overrides = (b['overrides'] ?? {}) as Record<
-      string,
-      Partial<RoleDef> & { account?: string }
-    >;
-    const roles = template.roles.map((r) => ({ ...r, ...(overrides[r.id] ?? {}) }));
+    const overrides = (b['overrides'] ?? {}) as Record<string, RoleOverride>;
+    const roles: RoleDef[] = template.roles.map((r) => ({ ...r, ...(overrides[r.id] ?? {}) }));
     const bound = (b['folders'] ?? {}) as Record<string, { path?: string; machine?: string }>;
     const slots = template.folders ?? [];
     for (const id of Object.keys(bound)) {
@@ -1375,6 +1409,10 @@ export class MockTeams {
         if (own && own !== (typeof b['account'] === 'string' ? b['account'] : 'default')) {
           view.account = own;
         }
+        const chosen = chosenIn(overrides[r.id]);
+        if (chosen.model || chosen.effort) view.chosen = chosen;
+        // It never ran: only what is chosen for it, no default of Claude's.
+        if (!byChatGpt(r)) [view.model, view.effort] = [chosen.model, chosen.effort];
         if (r.folder) {
           view.folder = r.folder;
           if (!bound[r.folder]?.path?.trim()) {
@@ -1563,7 +1601,7 @@ export class MockTeams {
     team: TeamView,
     next: TeamTemplate,
     dangerous: string | null,
-    accounts: Record<string, string | null>,
+    { accounts = {}, chosen = {} }: MockOwn = {},
     status = 200,
   ): Response {
     const errors = validateTemplate(next);
@@ -1608,6 +1646,14 @@ export class MockTeams {
           if (own && own !== t.account) view.account = own;
           else delete view.account;
         }
+        // What is chosen for it now is for the work at hand too.
+        const theirs = chosen[r.id];
+        if (theirs) {
+          view.model = theirs.model ?? view.model;
+          view.effort = theirs.effort ?? view.effort;
+          if (theirs.model || theirs.effort) view.chosen = theirs;
+          else delete view.chosen;
+        }
         return view;
       });
       t.integration = next.integration ?? {};
@@ -1618,7 +1664,7 @@ export class MockTeams {
     return json(view, status);
   }
 
-  /** `POST /teams/{id}/roles {role, account?}`. */
+  /** `POST /teams/{id}/roles {role, account?, chosen?}`. */
   private addRole(team: TeamView, b: Body): Response {
     const role = b['role'] as RoleDef | undefined;
     if (!role || typeof role !== 'object' || typeof role.id !== 'string') {
@@ -1634,17 +1680,13 @@ export class MockTeams {
       : role.machine
         ? "Running a team's role on another computer"
         : null;
-    return this.edited(
-      team,
-      { ...t, roles: [...t.roles, role] },
-      dangerous,
-      { [role.id]: account },
-      201,
-    );
+    const chosen = chosenNow(marksIn(b), undefined, role, ['model', 'effort']);
+    const own = { accounts: { [role.id]: account }, chosen: { [role.id]: chosen } };
+    return this.edited(team, { ...t, roles: [...t.roles, role] }, dangerous, own, 201);
   }
 
-  /** `PATCH /teams/{id}/roles/{role} {role?, account?}`: a merge patch on
-   * the role. */
+  /** `PATCH /teams/{id}/roles/{role} {role?, account?, chosen?}`: a merge
+   * patch on the role. */
   private changeRole(team: TeamView, id: string, b: Body): Response {
     const t = this.templateOf(team);
     const current = t.roles.find((r) => r.id === id);
@@ -1682,7 +1724,8 @@ export class MockTeams {
       : changed.machine && changed.machine !== current.machine
         ? "Running a team's role on another computer"
         : null;
-    return this.edited(team, next, dangerous, accounts);
+    const chosen = { [id]: chosenNow(marksIn(b), was?.chosen, changed, Object.keys(patch)) };
+    return this.edited(team, next, dangerous, { accounts, chosen });
   }
 
   /** `DELETE /teams/{id}/roles/{role}`. */
@@ -1694,7 +1737,7 @@ export class MockTeams {
     const next = { ...t, roles: t.roles.filter((r) => r.id !== id) };
     const busy = this.roleBusy(team, next, id, true);
     if (busy) return busy;
-    return this.edited(team, next, null, {});
+    return this.edited(team, next, null);
   }
 
   /** `PATCH /teams/{id}/settings`: a merge patch on the settings a running
@@ -1739,7 +1782,7 @@ export class MockTeams {
     }
     const was = this.gateSha.get(team.id);
     if (after !== null) this.gateSha.set(team.id, after);
-    const res = this.edited(team, next, null, {});
+    const res = this.edited(team, next, null);
     if (!res.ok) {
       if (was === undefined) this.gateSha.delete(team.id);
       else this.gateSha.set(team.id, was);
@@ -1907,6 +1950,9 @@ export class MockTeams {
         return json({ state: 'waiting', reasons });
       }
       const sessionId = r.sessionId ?? crypto.randomUUID();
+      const chosen = { [id]: r.chosen ?? {} };
+      const quick = team.quick === true;
+      const [runs] = modelsOf(this.templateOf(team), chosen, this.host.policy(), quick)[id].runs;
       this.noteTeam(team, 'role.start', {}, id);
       this.update(team, (t) => {
         const v = t.roles.find((x) => x.id === id);
@@ -1916,6 +1962,8 @@ export class MockTeams {
             sessionId,
             waitReasons: undefined,
             startedAt: Date.now(),
+            model: runs.model,
+            effort: runs.effort,
           });
       });
       return json({ state: 'started', sessionId });
@@ -2277,7 +2325,7 @@ export class MockTeams {
       return fail(409, 'role_exists', `The team has a role called "${q.role.id}" already.`);
     }
     settle();
-    const res = this.edited(team, { ...t, roles: [...t.roles, structuredClone(q.role)] }, null, {});
+    const res = this.edited(team, { ...t, roles: [...t.roles, structuredClone(q.role)] }, null);
     // Refused: the request stays open.
     if (!res.ok) this.requests.set(team.id, list);
     return res;
@@ -3817,7 +3865,7 @@ export class MockTeams {
       if (unconfirmed) return unconfirmed;
       this.gateSha.set(team.id, after);
     }
-    const res = this.edited(team, next, null, {});
+    const res = this.edited(team, next, null);
     if (!res.ok) return res;
     if (template) {
       const copy: Partial<TemplateEntry> = structuredClone(template);

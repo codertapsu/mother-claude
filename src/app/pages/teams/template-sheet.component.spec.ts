@@ -10,10 +10,17 @@ import {
 } from '../../core/mock/fake-server.testing';
 import { MOCK_ACCOUNT_WORK, MOCK_MODELS, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
-import { MERGE_NODE, REVIEW_NODE, TeamTemplate, TeamView, TemplateEntry } from '../../core/teams';
+import {
+  MERGE_NODE,
+  REVIEW_NODE,
+  RoleView,
+  TeamTemplate,
+  TeamView,
+  TemplateEntry,
+} from '../../core/teams';
 import { TemplateEditor } from './template-editor';
 import { GRID } from './template-graph';
-import { TemplateSheetComponent, TemplateSheetMode } from './template-sheet.component';
+import { TeamDraft, TemplateSheetComponent, TemplateSheetMode } from './template-sheet.component';
 
 const ok = { errors: [], warnings: [] };
 
@@ -1064,8 +1071,13 @@ describe('TemplateSheetComponent', () => {
       counts: {},
       ...over,
     });
+    /** A team whose writer has something of its own. */
+    const withWriter = (own: Partial<RoleView>) =>
+      view({ roles: [{ id: 'writer', title: 'Writer', ...own } as RoleView] });
     /** The team's template as the server keeps it: what each call made. */
     let running: TeamTemplate;
+    /** The team as it is read again. */
+    let now: TeamView;
     let changed: TeamView[];
     let closed: number;
 
@@ -1073,7 +1085,7 @@ describe('TemplateSheetComponent', () => {
       const answer = (path: string) => (method: string, body?: unknown) =>
         refuse(method, path, body) ?? { status: method === 'POST' ? 201 : 200, body: view() };
       backend.routes.set('/teams/tm_1/template', () => ({ status: 200, body: running }));
-      backend.routes.set('/teams/tm_1', () => ({ status: 200, body: view() }));
+      backend.routes.set('/teams/tm_1', () => ({ status: 200, body: now }));
       backend.routes.set('/teams/tm_1/roles', answer('/teams/tm_1/roles'));
       for (const r of ['writer', 'qa', 'docs']) {
         backend.routes.set(`/teams/tm_1/roles/${r}`, answer(`/teams/tm_1/roles/${r}`));
@@ -1106,6 +1118,7 @@ describe('TemplateSheetComponent', () => {
       delete t.report;
       delete t['custom'];
       running = t as TeamTemplate;
+      now = view();
     });
 
     it('sends each change by its route, in the order the server takes them', async () => {
@@ -1145,6 +1158,7 @@ describe('TemplateSheetComponent', () => {
       );
       expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
         role: { model: 'opus' },
+        chosen: { model: true },
       });
       expect(backend.bodyOf('PATCH /teams/tm_1/settings')).toEqual({ flow: [] });
       expect(changed.length).toBe(1);
@@ -1154,7 +1168,7 @@ describe('TemplateSheetComponent', () => {
     it('picks a model from the ones offered, and says when a role names another', async () => {
       serve(() => null);
       running.roles[1] = { ...running.roles[1], model: 'claude-opus-4-9' };
-      await open('writer');
+      await open('writer', withWriter({ chosen: { model: 'claude-opus-4-9' } }));
       await settle();
       const problem = () => text(el().querySelector('mc-role-panel .problem'));
       expect(text(model().selectedOptions[0])).toBe('claude-opus-4-9 (not offered)');
@@ -1164,10 +1178,74 @@ describe('TemplateSheetComponent', () => {
       // It has no effort levels: none is offered.
       const effort = el().querySelector('select[name="role-effort"]') as HTMLSelectElement;
       expect([...effort.options].map((o) => o.value)).toEqual(['']);
-      expect(ed().template().roles[1].model).toBe('claude-haiku-4-5-20251001');
+      expect(ed().chosen()['writer']).toEqual({ model: 'claude-haiku-4-5-20251001' });
     });
 
-    it('goes back to earlier settings by the edits any change makes', async () => {
+    it('keeps what is chosen for a role apart from its default, and gives it back', async () => {
+      serve(() => null);
+      running.roles[1] = { ...running.roles[1], model: 'opus', effort: 'max' };
+      await open('writer', withWriter({ chosen: { model: 'opus', effort: 'max' } }));
+      const effort = () => el().querySelector('select[name="role-effort"]') as HTMLSelectElement;
+      const rules = () => text(el().querySelector('mc-role-panel [data-role="rules"]'));
+      const lines = (key: string) => [...node(key).querySelectorAll('.line')].map(text);
+      expect([model().value, effort().value]).toEqual(['opus', 'max']);
+      expect(rules()).toBe('Your choice: every task of this role runs with it.');
+      expect(lines('writer')).toContain('opus · Max');
+      // What nobody chose is no more than a default: the card does not say it.
+      expect(lines('planner')).toContain('By your rules');
+
+      await choose(model(), '');
+      expect(text(model().selectedOptions[0])).toBe('By your rules');
+      expect(rules()).toBe('Your choice holds; your model rules choose the rest.');
+      await choose(effort(), '');
+      expect(rules()).toContain('choose by the kind of each task; where they say nothing');
+      expect(rules()).toContain('Opus · max');
+      expect(lines('writer')).toContain('By your rules');
+      button('Save changes').click();
+      await settle();
+      await settle();
+      // The role's own stays as it was: only the choice goes.
+      expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
+        chosen: { model: false, effort: false },
+      });
+    });
+
+    it("gives a role of ChatGPT's its own model back", async () => {
+      serve(() => null);
+      running.roles[1] = {
+        id: 'writer',
+        title: 'Writer',
+        assistant: 'chatgpt',
+        model: 'gpt-6-luna',
+        effort: 'low',
+      };
+      await open('writer', withWriter({ chosen: { model: 'gpt-6-luna' } }));
+      expect(model().value).toBe('gpt-6-luna');
+      expect(text(model().options[0])).toBe('ChatGPT’s own');
+      await choose(model(), '');
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toMatchObject({
+        role: { model: null },
+        chosen: { model: false },
+      });
+    });
+
+    it('takes an effort back that another model does not have', async () => {
+      serve(() => null);
+      await open('writer', withWriter({ chosen: { effort: 'max' } }));
+      await choose(model(), 'claude-haiku-4-5-20251001');
+      expect(ed().chosen()['writer']).toEqual({ model: 'claude-haiku-4-5-20251001' });
+    });
+
+    it.each([
+      // The model was the template's own then, and no choice.
+      [{ chosen: {} }, false],
+      [{ chosen: { writer: { model: 'haiku' } } }, true],
+      // From before that was kept: what is chosen now, as it was then.
+      [{}, true],
+    ])('goes back to earlier settings by the edits any change makes (%j)', async (then, theirs) => {
       serve(() => null);
       const before = structuredClone(running);
       before.roles[1] = { ...before.roles[1], model: 'haiku' };
@@ -1188,9 +1266,9 @@ describe('TemplateSheetComponent', () => {
       }));
       backend.routes.set('/teams/tm_1/revisions/1', () => ({
         status: 200,
-        body: { ...row, template: before, accounts: {} },
+        body: { ...row, template: before, accounts: {}, ...then },
       }));
-      await open();
+      await open('writer', withWriter({ chosen: { model: 'sonnet' } }));
       tab('Earlier versions')!.click();
       await settle();
       const version = el().querySelector('button[name="version"]') as HTMLButtonElement;
@@ -1207,6 +1285,7 @@ describe('TemplateSheetComponent', () => {
       expect(sent()).toEqual(['PATCH /teams/tm_1/roles/writer']);
       expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
         role: { model: 'haiku' },
+        chosen: { model: theirs },
       });
       expect(closed).toBe(1);
     });
@@ -1253,6 +1332,7 @@ describe('TemplateSheetComponent', () => {
           running.roles = running.roles.map((r) =>
             r.id === 'writer' ? { ...r, model: 'opus' } : r,
           );
+          now = withWriter({ chosen: { model: 'opus' } });
           return null;
         }
         if (path !== '/teams/tm_1/settings') return null;
@@ -1353,6 +1433,144 @@ describe('TemplateSheetComponent', () => {
       expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
         account: MOCK_ACCOUNT_WORK,
       });
+    });
+  });
+
+  describe('changing it for one team', () => {
+    let drafts: TeamDraft[];
+    let closed: number;
+    let report: { ok: boolean; errors: { path: string; message: string }[]; warnings: [] };
+
+    const plain = (): TeamTemplate => {
+      const t: Partial<TemplateEntry> = entry();
+      delete t.builtin;
+      delete t.report;
+      return t as TeamTemplate;
+    };
+    const open = async (over: Partial<TeamDraft> = {}) => {
+      report = { ok: true, errors: [], warnings: [] };
+      backend.routes.set('/team-templates/validate', () => ({ status: 200, body: report }));
+      fixture = TestBed.createComponent(TemplateSheetComponent);
+      drafts = [];
+      closed = 0;
+      fixture.componentInstance.drafted.subscribe((d) => drafts.push(d));
+      fixture.componentInstance.closed.subscribe(() => closed++);
+      fixture.componentRef.setInput('mode', 'start');
+      fixture.componentRef.setInput('draft', {
+        template: plain(),
+        chosen: {},
+        accounts: {},
+        account: 'default',
+        ...over,
+      });
+      fixture.componentRef.setInput('open', true);
+      await settle();
+      await settle();
+    };
+    const select = (name: string) =>
+      el().querySelector(`select[name="${name}"]`) as HTMLSelectElement;
+    const pick = async (id: string) => {
+      ed().select({ kind: 'role', id });
+      await settle();
+    };
+
+    it('gives the template back as the team is to have it, and saves nothing', async () => {
+      await open({ chosen: { writer: { effort: 'high' } } });
+      expect(text(el().querySelector('.title'))).toBe('Video, for this team');
+      expect(text(el())).toContain('the template stays as it is');
+      expect(tab('Earlier versions')).toBeUndefined();
+      await pick('writer');
+      expect(select('role-effort').value).toBe('high');
+      expect(text(select('role-model').selectedOptions[0])).toBe('By your rules');
+      await choose(select('role-model'), 'claude-opus-5-6');
+      await choose(select('role-mode'), 'plan');
+      await type(
+        el().querySelector('textarea[name="role-charter"]') as HTMLTextAreaElement,
+        'Short words only.',
+      );
+      ed().addRole({ x: 600, y: 400 });
+      await settle();
+      button('Use for this team').click();
+      await settle();
+      expect(backend.calls.filter((c) => c !== 'POST /team-templates/validate')).toEqual(
+        backend.calls.filter((c) => c.startsWith('GET')),
+      );
+      expect(drafts.length).toBe(1);
+      const [{ template, chosen }] = drafts;
+      // The template's own model stays the default beside what is chosen.
+      expect(template.roles[1]).toMatchObject({
+        model: 'sonnet',
+        permissionMode: 'plan',
+        charter: 'Short words only.',
+      });
+      expect(template.roles.length).toBe(4);
+      expect(chosen['writer']).toEqual({ model: 'claude-opus-5-6', effort: 'high' });
+      expect(template['custom']).toEqual({ keep: true });
+    });
+
+    it('leaves nothing of a role that is gone, and takes a copy with all it has', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      const template = plain();
+      template.routines = [
+        { repeat: { kind: 'daily', time: '09:00' }, task: { title: 'Look', role: 'writer' } },
+      ];
+      await open({ template, chosen: { writer: { model: 'haiku' } }, accounts: { writer: 'a_w' } });
+      const copy = ed().duplicateRole('writer')!;
+      expect([ed().chosen()[copy], ed().accounts()[copy]]).toEqual([{ model: 'haiku' }, 'a_w']);
+      ed().renameRole('writer', 'author');
+      expect(ed().template().routines?.[0].task.role).toBe('author');
+      ed().deleteRole('author');
+      expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('so do the routines'));
+      expect(ed().template().routines).toBeUndefined();
+      // One added since may get the same id: nothing is chosen for it.
+      expect([ed().chosen()['author'], ed().accounts()['author']]).toEqual([undefined, undefined]);
+      button('How it works').click();
+      await settle();
+      const walk = text(el().querySelector('mc-team-journey'));
+      expect(walk).toContain('haiku');
+      expect(walk).not.toContain('sonnet');
+    });
+
+    it('goes on in the editor while the server finds a mistake', async () => {
+      await open();
+      report = {
+        ok: false,
+        errors: [{ path: 'roles[1].title', message: 'No title.' }],
+        warnings: [],
+      };
+      button('Use for this team').click();
+      await settle();
+      expect(drafts).toEqual([]);
+      expect(text(el())).toContain('No title.');
+      button('Cancel').click();
+      expect(closed).toBe(1);
+    });
+
+    it('gives a role to ChatGPT or Claude alone, without what was chosen for the other', async () => {
+      serveAccounts(backend, buildAccounts(0, true));
+      await open({
+        chosen: { writer: { model: 'opus', effort: 'max' } },
+        accounts: { writer: MOCK_ACCOUNT_WORK },
+      });
+      await pick('writer');
+      expect(select('role-account').value).toBe(MOCK_ACCOUNT_WORK);
+      expect([...select('role-runner').options].map((o) => o.value)).toEqual(['claude', 'chatgpt']);
+      await choose(select('role-runner'), 'chatgpt');
+      expect(ed().chosen()['writer']).toEqual({});
+      expect(ed().accounts()['writer']).toBe('');
+      expect(select('role-account')).toBeNull();
+    });
+
+    it('is changed on the Visual tab: the JSON is there to read', async () => {
+      await open();
+      button('JSON').click();
+      await settle();
+      const json = el().querySelector('textarea[name="json"]') as HTMLTextAreaElement;
+      expect(json.readOnly).toBe(true);
+      expect(text(el())).toContain('A team is changed on the Visual tab');
+      // A click beside it loses nothing.
+      (el().querySelector('dialog') as HTMLElement).click();
+      expect(closed).toBe(0);
     });
   });
 });

@@ -2,6 +2,7 @@ import { Component, computed, effect, inject, input, output, signal } from '@ang
 import { FormsModule } from '@angular/forms';
 
 import { ApiService, describeError } from '../../core/api.service';
+import { choiceLabel } from '../../core/capacity';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { HOME_FOLDER, REQUEST_REASON_MAX, RoleRequest, TeamView } from '../../core/teams';
@@ -189,15 +190,17 @@ export class RoleRequestSheetComponent {
   protected readonly runs = computed(() => {
     const r = this.request()?.role;
     if (!r) return '';
-    const model = r.model
-      ? r.effort
-        ? `${r.model} @ ${r.effort}`
-        : r.model
-      : tr('the model Mother Claude chooses');
-    return tr('It runs on {model}, in the {mode} permission mode, on this computer.', {
-      model,
-      mode: r.permissionMode || 'default',
-    });
+    const mode = r.permissionMode || 'default';
+    // (What the lead names is a default: only you choose a role's model.)
+    return r.model
+      ? tr(
+          'Your model rules choose what it runs with; where they say nothing, {model}. It works in the {mode} permission mode, on this computer.',
+          { model: choiceLabel({ model: r.model, effort: r.effort }), mode },
+        )
+      : tr(
+          'Your model rules choose what it runs with. It works in the {mode} permission mode, on this computer.',
+          { mode },
+        );
   });
 
   constructor() {

@@ -201,8 +201,8 @@ import type {
   NewProject,
   NewProjectBody,
   ObservedEvent,
+  RoleAdded,
   RoleChangeBody,
-  RoleDef,
   RoleRequest,
   RoleRequestAnswer,
   RoleRunner,
@@ -230,6 +230,7 @@ import type {
   TeamSource,
 } from './teams';
 import type { ChecksAnswer } from './team-checks';
+import type { RoleModels } from './role-models';
 import type { TeamTool } from './team-tools';
 import type { CopyBody, CopyPreview, LinkPlans, ProjectCopy, TeamRequest } from './team-links';
 import {
@@ -1975,7 +1976,7 @@ export class ApiService {
   /** Who would run each role that is ChatGPT's where a computer has it, for
    * a team started so. */
   async teamAssistants(
-    body: Pick<StartTeamBody, 'template' | 'project' | 'folders' | 'overrides'>,
+    body: Pick<StartTeamBody, 'template' | 'adapted' | 'project' | 'folders' | 'overrides'>,
   ): Promise<Record<string, RoleRunner>> {
     const v = await this.post<{ assistants?: Record<string, RoleRunner> }>(
       '/teams/assistants',
@@ -2001,10 +2002,22 @@ export class ApiService {
   async toolsBefore(
     body: Pick<
       StartTeamBody,
-      'template' | 'project' | 'account' | 'folders' | 'overrides' | 'spread'
+      'template' | 'adapted' | 'project' | 'account' | 'folders' | 'overrides' | 'spread'
     >,
   ): Promise<TeamTool[]> {
     return (await this.post<{ tools?: TeamTool[] }>('/teams/tools', body))?.tools ?? [];
+  }
+
+  /** What each role of a team started so would run with, by role. */
+  async modelsBefore(
+    body: Pick<
+      StartTeamBody,
+      'template' | 'adapted' | 'project' | 'account' | 'folders' | 'overrides' | 'quick'
+    >,
+  ): Promise<Record<string, RoleModels>> {
+    return (
+      (await this.post<{ roles?: Record<string, RoleModels> }>('/teams/models', body))?.roles ?? {}
+    );
   }
 
   /** The tools of other apps a team's roles use, and which run without a
@@ -2215,12 +2228,13 @@ export class ApiService {
 
   /** Add a role to a running team; `account`: its own (absent: the
    * team's). */
-  addTeamRole(id: string, role: RoleDef, account?: string): Promise<TeamView> {
-    return this.post<TeamView>(`/teams/${enc(id)}/roles`, account ? { role, account } : { role });
+  addTeamRole(id: string, added: RoleAdded): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/roles`, added);
   }
 
   /** Change a role of a running team: `role`, a merge patch on it (`null`
-   * takes a field back); `account`, its own (`null`: the team's). */
+   * takes a field back); `account`, its own (`null`: the team's); `chosen`,
+   * whether its model and effort are the person's choice for it. */
   changeTeamRole(id: string, role: string, change: RoleChangeBody): Promise<TeamView> {
     return this.req<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}`, {
       method: 'PATCH',

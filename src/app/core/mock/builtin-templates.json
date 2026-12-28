@@ -2,12 +2,12 @@
   {
     "id": "software-delivery",
     "name": "Software delivery",
-    "description": "A lead with frontend and backend workers in their own worktrees, a read-only scout, and a reviewer who reads the workers' changes before the lead does. Adjust the paths to your project's layout (duplicate it first).",
+    "description": "A lead with frontend and backend workers in their own worktrees, a read-only scout, and a reviewer who reads the workers' changes before the lead does. Adjust the paths to your project's layout as you start a team (Change more for this team).",
     "category": "software",
     "examples": [
       {
         "title": "Saved filters, from the API to the page",
-        "setup": "A web project with a frontend and an API whose tests run with npm test. The frontend and backend roles change only the folders their paths name: duplicate the template and adjust them to your project's layout first.",
+        "setup": "A web project with a frontend and an API whose tests run with npm test. The frontend and backend roles change only the folders their paths name: adjust them to your project's layout under Change more for this team.",
         "brief": "Add saved filters to the orders page.\n\nToday the orders page (the list with its status, date and customer filters) forgets the filters on every visit. Users want to save a combination under a name and apply it again later in one click.\n\nWhat to build:\n1. API: GET, POST and DELETE /api/saved-filters, for the signed-in user only. A saved filter has a name (1–40 characters, unique per user) and the filter values exactly as the orders page sends them today. At most 20 per user: the 21st is a 422 with a clear message, and so is a duplicate name.\n2. Storage: a new table with its migration. Deleting a user deletes their saved filters.\n3. Interface: on the orders page, a \"Save filters\" button beside the filters that asks for a name, and a \"Saved\" menu that applies one in a click and deletes one after a confirmation. Usable with the keyboard and a screen reader.\n4. Tests: API tests for each route, the limit and the duplicate name; a component test for saving and applying a filter; everything that passes today still passes with npm test.\n\nBefore you plan, have the scout find where the orders page builds its query and how the API checks who is signed in, so that each task names the real files. Split the work so that the backend task lands first and the frontend task depends on it.\n\nDon't change the orders query itself, the sign-in or the design system's components.\n\nAsk me to approve the plan. When the final review approves the goal, close it with a short report: what changed, how to try it, and anything you decided without me.",
         "outcome": "Three API routes with their migration, Save and Saved on the orders page, and tests for both; each task reviewed on its diff by the reviewer, then by the lead; your verdict on the whole change. The work stays on main."
       }
@@ -274,7 +274,7 @@
   {
     "id": "end-to-end-delivery",
     "name": "End-to-end delivery",
-    "description": "From a brief to a merged change: a spec and a plan you approve, two implementers who work test first in their own worktrees, the gate Mother Claude runs on every finished task, a reviewer on each diff, a final review of the whole change, then a merge into main. The gate is npm test: duplicate the template to change it.",
+    "description": "From a brief to a merged change: a spec and a plan you approve, two implementers who work test first in their own worktrees, the gate Mother Claude runs on every finished task, a reviewer on each diff, a final review of the whole change, then a merge into main. The gate is npm test: change it as you start a team (Change more for this team).",
     "category": "software",
     "examples": [
       {
@@ -386,7 +386,7 @@
     "examples": [
       {
         "title": "Fix the bugs listed in BUGS.md",
-        "setup": "Start it on the project with the bugs; its tests run with npm test (duplicate the template to change the gate). List the bugs in BUGS.md at its root: for each, what happens, what should happen, and how to see it.",
+        "setup": "Start it on the project with the bugs; its tests run with npm test (Change more for this team changes the gate). List the bugs in BUGS.md at its root: for each, what happens, what should happen, and how to see it.",
         "brief": "Fix the bugs listed in BUGS.md at the root of this project.\n\nFor each bug:\n1. Reproduce it first. If you cannot, say what you tried and leave it to me: don't fix what you could not see.\n2. Find its cause, and name it in the task (the file and the line).\n3. Write one task for the fixers (kind \"fixer\"): the steps to reproduce it, what should happen instead, and the test that must fail before the fix and pass after it.\n\nRank the tasks: data loss and security first, then what most users run into. Two fixes in the same file never run at the same time: make the second depend on the first.\n\nA fix changes only what its bug needs: no refactoring, renaming or dependency upgrades on the way. If a fix needs a bigger change, propose it as a task of its own and ask me.\n\nAsk me to approve the plan (the ranked tasks). When every fix is accepted and the final review approves the goal, close it with a report: for each bug its cause, the fix and its test, and the bugs you could not reproduce.",
         "outcome": "A ranked list of the bugs, each fixed in a worktree with a test that failed before the fix and reviewed; a report with each bug's cause, and the bugs that could not be reproduced."
       }
@@ -798,7 +798,7 @@
       },
       {
         "title": "Your own application: a brief to fill in",
-        "setup": "The project on both computers, with what it needs to build installed on each. Replace everything between < and >. The checks run npm install-test, so commit the package-lock.json; if your project does not use npm, duplicate the template and change their command. Name the installers in the two checks on the whole if you want them back.",
+        "setup": "The project on both computers, with what it needs to build installed on each. Replace everything between < and >. The checks run npm install-test, so commit the package-lock.json; if your project does not use npm, change their command under Change more for this team. Name the installers in the two checks on the whole if you want them back.",
         "brief": "The application: <its name, what it does, who uses it>.\n\nThis goal: <what is true once it is done, as a user would say it>.\n\nOn both systems: <the features>.\nOnly on macOS: <for example the menu bar or the Keychain; or nothing>.\nOnly on Windows: <for example the tray or the registry; or nothing>.\n\nHow to build, test and start it: <the commands, on each system>.\nWhat each computer needs installed: <the tools and their versions>.\n\nDone means, on each system:\n1. <something a user can do and see>\n2. <the next one>\n\nDeliver: <the merge alone, or an installer for each system>. Sign, publish and upload nothing without asking me.\nLeave alone: <what this goal must not touch>.\n\nAsk me what is unclear, then ask me to approve the plan. Close the goal with a report that says what was checked and tried on each system, and what nobody could check.",
         "outcome": "The goal's work on main, checked and tried on both systems, with a report for each and the installers its checks made."
       }

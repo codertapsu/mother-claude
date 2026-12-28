@@ -849,6 +849,7 @@ export class TemplateCanvasComponent {
     };
     const none = { errors: [] as string[], warnings: [] as string[] };
     const roles = rolesOf(t);
+    const [forTeam, chosen] = [this.ed.forTeam(), this.ed.chosen()];
     const views: NodeView[] = roles.map((r, i) => {
       const p = problems.get(r.id) ?? none;
       const mode = str(r.permissionMode) || 'default';
@@ -857,7 +858,14 @@ export class TemplateCanvasComponent {
       const either = prefersChatGpt(r);
       const who = chatgpt ? 'ChatGPT' : either ? tr('ChatGPT, else Claude') : '';
       const usual = chatgpt ? tr('ChatGPT’s own model') : tr('default model');
-      const model = [str(r.model) || usual, effortLabel(str(r.effort))].filter(Boolean).join(' · ');
+      const runs = (m: string, effort: string) => [m, effortLabel(effort)].filter(Boolean);
+      // In one team a role of Claude's runs with what is chosen for it, else
+      // as the person's model rules say: the template's own is a default.
+      const { model: own = '', effort = '' } = chosen[r.id] ?? {};
+      const model =
+        forTeam && !chatgpt
+          ? runs(own, effort).join(' · ') || tr('By your rules')
+          : runs(own || str(r.model) || usual, effort || str(r.effort)).join(' · ');
       const lead = r.lead === true;
       return {
         key: r.id,

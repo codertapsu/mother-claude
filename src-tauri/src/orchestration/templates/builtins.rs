@@ -247,14 +247,15 @@ fn software_delivery() -> Template {
         name: "Software delivery".into(),
         description: "A lead with frontend and backend workers in their own worktrees, a \
                       read-only scout, and a reviewer who reads the workers' changes before the \
-                      lead does. Adjust the paths to your project's layout (duplicate it first)."
+                      lead does. Adjust the paths to your project's layout as you start a team \
+                      (Change more for this team)."
             .into(),
         category: category("software"),
         examples: vec![example(
             "Saved filters, from the API to the page",
             "A web project with a frontend and an API whose tests run with npm test. The \
-             frontend and backend roles change only the folders their paths name: duplicate the \
-             template and adjust them to your project's layout first.",
+             frontend and backend roles change only the folders their paths name: adjust them \
+             to your project's layout under Change more for this team.",
             include_str!("briefs/software-delivery.md"),
             "Three API routes with their migration, Save and Saved on the orders page, and tests \
              for both; each task reviewed on its diff by the reviewer, then by the lead; your \
@@ -818,7 +819,7 @@ fn end_to_end_delivery() -> Template {
                       implementers who work test first in their own worktrees, the gate Mother \
                       Claude runs on every finished task, a reviewer on each diff, a final \
                       review of the whole change, then a merge into main. The gate is npm test: \
-                      duplicate the template to change it."
+                      change it as you start a team (Change more for this team)."
             .into(),
         category: category("software"),
         examples: vec![example(
@@ -910,8 +911,8 @@ fn bug_fixing() -> Template {
         category: category("software"),
         examples: vec![example(
             "Fix the bugs listed in BUGS.md",
-            "Start it on the project with the bugs; its tests run with npm test (duplicate the \
-             template to change the gate). List the bugs in BUGS.md at its root: for each, what \
+            "Start it on the project with the bugs; its tests run with npm test (Change more for \
+             this team changes the gate). List the bugs in BUGS.md at its root: for each, what \
              happens, what should happen, and how to see it.",
             include_str!("briefs/bug-fixing.md"),
             "A ranked list of the bugs, each fixed in a worktree with a test that failed before \
@@ -1273,8 +1274,8 @@ fn mac_windows_delivery() -> Template {
                 "Your own application: a brief to fill in",
                 "The project on both computers, with what it needs to build installed on each. \
                  Replace everything between < and >. The checks run npm install-test, so commit \
-                 the package-lock.json; if your project does not use npm, duplicate the template \
-                 and change their command. Name the installers in the two checks on the whole if \
+                 the package-lock.json; if your project does not use npm, change their command \
+                 under Change more for this team. Name the installers in the two checks on the whole if \
                  you want them back.",
                 include_str!("briefs/mac-windows-delivery-2.md"),
                 "The goal's work on main, checked and tried on both systems, with a report for \

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } from '@angular/core';
 
 import { AccountsService } from '../../core/accounts.service';
-import { taskClassLabel, validModel } from '../../core/capacity';
+import { choiceLabel, taskClassLabel, validModel } from '../../core/capacity';
 import { effortsFor } from '../../core/chatgpt';
 import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { needsOf, openChoices } from '../../core/computers';
@@ -35,7 +35,6 @@ import {
   folderTitleOf,
   foldersOf,
   choiceOf,
-  giveRole,
   roleIdProblem,
   roleOf,
   rolesOf,
@@ -249,9 +248,11 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             >
               <option value="claude" [selected]="runner() === 'claude'">Claude</option>
               <option value="chatgpt" [selected]="runner() === 'chatgpt'">ChatGPT</option>
-              <option value="either" [selected]="runner() === 'either'">
-                {{ 'ChatGPT where a computer has it, else Claude' | t }}
-              </option>
+              @if (!ed.starting()) {
+                <option value="either" [selected]="runner() === 'either'">
+                  {{ 'ChatGPT where a computer has it, else Claude' | t }}
+                </option>
+              }
             </select>
             <span class="field-hint">{{ runnerHint() }}</span>
           </label>
@@ -261,8 +262,8 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
           <mc-model-select
             name="role-model"
             [assistant]="chatgpt() ? 'chatgpt' : 'claude'"
-            [value]="str(r.model)"
-            [none]="chatgpt() ? ('ChatGPT’s own' | t) : ('default' | t)"
+            [value]="shownModel()"
+            [none]="noModel()"
             [account]="modelAccount()"
             [chatGpt]="codex()"
             [disabled]="!ed.editable()"
@@ -277,16 +278,19 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
           <select
             name="role-effort"
             [disabled]="!ed.editable()"
-            (change)="update({ effort: value($event) || undefined })"
+            (change)="ed.choose(id(), 'effort', value($event))"
           >
-            <option value="" [selected]="!str(r.effort)">{{ 'default' | t }}</option>
+            <option value="" [selected]="!shownEffort()">{{ noEffort() }}</option>
             @for (e of efforts(); track e) {
-              <option [value]="e" [selected]="r.effort === e">{{ effortName(e) }}</option>
+              <option [value]="e" [selected]="shownEffort() === e">{{ effortName(e) }}</option>
             }
-            @if (str(r.effort) && !known(efforts(), r.effort)) {
-              <option [value]="r.effort" selected>{{ r.effort }}</option>
+            @if (shownEffort() && !known(efforts(), shownEffort())) {
+              <option [value]="shownEffort()" selected>{{ shownEffort() }}</option>
             }
           </select>
+          @if (!chatgpt()) {
+            <span class="field-hint" data-role="rules">{{ rulesHint() }}</span>
+          }
         </label>
         @if (!chatgpt()) {
           <label class="field">
@@ -530,7 +534,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             'The lead runs on the computer that runs the team.' | t
           }}</span>
         }
-        @if (ed.running() && accounts.multi() && !chatgpt()) {
+        @if (ed.forTeam() && accounts.multi() && !chatgpt()) {
           <label class="field">
             <span class="lbl">{{ 'Account' | t }}</span>
             <select
@@ -547,8 +551,10 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
               }
             </select>
             <span class="field-hint">{{
-              'Its conversations and its usage are that account’s: another account starts a new conversation.'
-                | t
+              ed.running()
+                ? ('Its conversations and its usage are that account’s: another account starts a new conversation.'
+                  | t)
+                : ('Its conversations and its usage are that account’s.' | t)
             }}</span>
           </label>
         }
@@ -693,23 +699,60 @@ export class RolePanelComponent {
   });
   /** The ChatGPT that would run it: this computer's, else a paired one's. */
   protected readonly codex = computed(() => this.places.at(this.places.forRole()));
-  /** Whose Claude models: the role's account, else its running team's, else
-   * the Default's. */
+  /** Whose Claude models: the role's account, else its team's, else the
+   * Default's. */
   protected readonly modelAccount = computed(
-    () => this.account() || (this.ed.running()?.account ?? ''),
+    () => this.account() || (this.ed.running()?.account ?? this.ed.starting()?.account ?? ''),
   );
+  /** Its model and effort as the fields have them: in one team what is chosen
+   * for it there, in a template its default. */
+  protected readonly shownModel = computed(() => this.shown('model'));
+  protected readonly shownEffort = computed(() => this.shown('effort'));
+  /** What the fields say while nothing is chosen. */
+  protected readonly noModel = computed(() => {
+    const own = this.ed.starting() ? str(this.role()?.model) : '';
+    if (this.chatgpt()) {
+      return own ? tr('{model} (template)', { model: own }) : tr('ChatGPT’s own');
+    }
+    return this.ed.forTeam() ? tr('By your rules') : tr('default');
+  });
+  protected readonly noEffort = computed(() => {
+    if (!this.ed.forTeam()) return tr('default');
+    if (!this.chatgpt()) return tr('By your rules');
+    const own = this.ed.starting() ? str(this.role()?.effort) : '';
+    return effortLabel(own) || tr('default');
+  });
+  /** What is chosen here comes to: a template's is a default. */
+  protected readonly rulesHint = computed(() => {
+    if (!this.ed.forTeam()) {
+      return tr(
+        'A default, for where your model rules (Teams › Capacity › Models) say nothing: they choose by the kind of each task. What you choose for a role as you start a team holds in it.',
+      );
+    }
+    const [model, effort] = [this.shownModel(), this.shownEffort()];
+    if (model && effort) return tr('Your choice: every task of this role runs with it.');
+    if (model || effort) return tr('Your choice holds; your model rules choose the rest.');
+    const own = str(this.role()?.model);
+    return own
+      ? tr(
+          'Your model rules (Teams › Capacity › Models) choose by the kind of each task; where they say nothing, {choice}.',
+          { choice: choiceLabel({ model: own, effort: str(this.role()?.effort) || undefined }) },
+        )
+      : tr('Your model rules (Teams › Capacity › Models) choose by the kind of each task.');
+  });
   /** The efforts its model takes: all of them while the task decides. */
   protected readonly efforts = computed<readonly string[]>(() => {
-    const model = str(this.role()?.model);
-    return this.chatgpt()
-      ? effortsFor(this.codex().models(), model || undefined)
-      : claudeEfforts(this.launchDefaults.of(this.modelAccount())(), model);
+    const model = this.shownModel();
+    if (!this.chatgpt()) {
+      return claudeEfforts(this.launchDefaults.of(this.modelAccount())(), model);
+    }
+    return effortsFor(this.codex().models(), model || str(this.role()?.model) || undefined);
   });
   protected readonly title = computed(() => titleOf(this.ed.template(), this.id()));
   protected readonly removable = computed(() => canRemove(this.ed.template(), this.id()));
   /** A running team's role keeps its id. */
   protected readonly idFixed = computed(() => !!this.ed.running()?.roles.has(this.id()));
-  /** Its own account while a running team is changed ('': the team's). */
+  /** Its own account in one team ('': the team's). */
   protected readonly account = computed(() => this.ed.accounts()[this.id()] ?? '');
   protected readonly issues = computed(() =>
     this.ed.issues().filter((i) => i.target.kind === 'role' && i.target.id === this.id()),
@@ -766,7 +809,7 @@ export class RolePanelComponent {
   });
   /** A template from before, or from a file, may name one nobody offers. */
   protected readonly modelProblem = computed(() => {
-    const m = str(this.role()?.model);
+    const m = this.shownModel() || str(this.role()?.model);
     if (this.chatgpt()) return chatGptModelProblem(this.codex().models(), m);
     if (m && !validModel(m)) return tr('{model} is not a model.', { model: m });
     return claudeModelProblem(this.launchDefaults.of(this.modelAccount())(), m);
@@ -790,8 +833,10 @@ export class RolePanelComponent {
   protected readonly machine = computed(() => str(this.role()?.machine));
   /** The choice that keeps it here, also in a team that spreads. */
   protected readonly HERE = '\u0000here';
-  /** The running team whose role it is spreads its workers. */
-  protected readonly spreads = computed(() => !!this.ed.running()?.spread);
+  /** The team whose role it is spreads its workers. */
+  protected readonly spreads = computed(
+    () => !!(this.ed.running()?.spread ?? this.ed.starting()?.spread),
+  );
   protected readonly unknownMachine = computed(() => {
     const m = this.machine();
     const offered = OSES.includes(m) || this.open().some((o) => o.spec === m);
@@ -805,9 +850,14 @@ export class RolePanelComponent {
 
   /** Another model may not take the effort chosen. */
   protected pickModel(model: string): void {
-    this.update({ model: model || undefined });
-    const effort = str(this.role()?.effort);
-    if (effort && !this.efforts().includes(effort)) this.update({ effort: undefined });
+    this.ed.choose(this.id(), 'model', model);
+    const effort = this.shownEffort();
+    if (effort && !this.efforts().includes(effort)) this.ed.choose(this.id(), 'effort', '');
+  }
+
+  private shown(key: 'model' | 'effort'): string {
+    const r = this.role();
+    return r ? this.ed.choice(r, key) : '';
   }
 
   protected setMachine(to: string): void {
@@ -817,7 +867,7 @@ export class RolePanelComponent {
 
   protected give(to: string): void {
     const who = to === 'chatgpt' || to === 'either' ? to : 'claude';
-    this.ed.apply(giveRole(this.ed.template(), this.id(), who));
+    this.ed.giveRole(this.id(), who);
   }
 
   protected folderTitle(id: string): string {

@@ -544,7 +544,14 @@ const KIND = 'kind:';
               ></textarea>
             </label>
           }
-          @if (t.status === 'review' && !verdictHere() && !t.team) {
+          @if (t.status === 'review' && !verdictHere() && !t.team && setByYou()) {
+            <p class="small muted" data-role="set-by-you">
+              {{
+                'You chose this role’s model and effort: sent back, the task runs with the same. Change the team to choose others.'
+                  | t
+              }}
+            </p>
+          } @else if (t.status === 'review' && !verdictHere() && !t.team) {
             <label class="check small">
               <input
                 type="checkbox"
@@ -813,6 +820,12 @@ export class TaskSheetComponent {
   protected readonly priorities = PRIORITY_LABELS;
   protected readonly note = signal('');
   protected readonly escalate = signal(false);
+  /** The person chose its role's model and effort in this team: a stronger one
+   * is theirs to choose. */
+  protected readonly setByYou = computed(() => {
+    const role = this.team().roles.find((r) => r.id === this.task()?.role);
+    return !!role?.chosen?.model && !!role.chosen.effort;
+  });
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   /** What cancelling it asks first when another team works on it. */

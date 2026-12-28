@@ -15,6 +15,7 @@ import {
   TeamsFrame,
   TemplateEntry,
 } from '../teams';
+import { defaultPolicy } from './mock-capacity';
 import { MockTeams, templateWarnings, validateTemplate } from './mock-teams';
 
 describe('MockTeams', () => {
@@ -36,6 +37,7 @@ describe('MockTeams', () => {
       broadcast: (f) => frames.push(f),
       projects: () => projects,
       sessions: () => [] as SessionSummary[],
+      policy: defaultPolicy,
     });
   });
 
@@ -45,6 +47,64 @@ describe('MockTeams', () => {
     const res = r as Response;
     return { status: res.status, body: res.status === 204 ? null : await res.json() };
   };
+
+  it('runs a role with what is chosen for it, else by the model rules', async () => {
+    const runs = async (body: object) =>
+      (await call('/teams/models', 'POST', { template: 'software-delivery', ...body })).body.roles;
+    const before = await runs({});
+    expect(before.lead.runs).toEqual([
+      expect.objectContaining({ classes: ['plan'], model: 'opus', effort: 'high', ruled: true }),
+    ]);
+    expect(before.backend.runs[0]).toMatchObject({ model: 'sonnet', effort: 'medium' });
+    const overrides = { backend: { model: 'opus', effort: 'max' }, scout: { effort: 'max' } };
+    const chosen = await runs({ overrides, quick: true });
+    expect(chosen.backend).toMatchObject({ runs: [overrides.backend], chosen: overrides.backend });
+    // An effort of yours holds in a team that aims for a first version soon.
+    expect(chosen.scout).toMatchObject({ runs: [{ model: 'haiku', effort: 'max' }] });
+
+    // A start keeps it, and an edit gives it back or chooses anew.
+    const adapted = structuredClone(
+      (await call('/team-templates')).body.templates.find(
+        (t: TemplateEntry) => t.id === 'software-delivery',
+      ),
+    );
+    adapted.roles = adapted.roles.filter((r: { id: string }) => r.id !== 'scout');
+    adapted.flow = [];
+    const start = { project: '/Users/marcus/dev/shop', template: 'software-delivery', adapted };
+    const { status, body } = await call('/teams', 'POST', {
+      ...start,
+      overrides: { backend: overrides.backend },
+    });
+    expect(status).toBe(201);
+    const role = (t: TeamView, id: string) => t.roles.find((r) => r.id === id);
+    expect(role(body, 'scout')).toBeUndefined();
+    expect(role(body, 'backend')).toMatchObject({
+      ...overrides.backend,
+      chosen: overrides.backend,
+    });
+    // One that never ran has no model unless you chose it.
+    expect(role(body, 'reviewer')?.model).toBeUndefined();
+    await call(`/teams/${body.id}/roles/reviewer/start`, 'POST');
+    const ran = await call(`/teams/${body.id}`);
+    expect(role(ran.body, 'reviewer')).toMatchObject({ model: 'opus', effort: 'high' });
+    const at = `/teams/${body.id}/roles/backend`;
+    const back = await call(at, 'PATCH', { chosen: { model: false } });
+    expect(role(back.body, 'backend')?.chosen).toEqual({ effort: 'max' });
+    const anew = await call(at, 'PATCH', { role: { model: 'haiku' } });
+    expect(role(anew.body, 'backend')).toMatchObject({
+      model: 'haiku',
+      chosen: { model: 'haiku', effort: 'max' },
+    });
+    // What was chosen then comes back with the settings then.
+    const versions = await call(`/teams/${body.id}/revisions/2`);
+    expect(versions.body.chosen).toEqual({ backend: { effort: 'max' } });
+
+    adapted.roles[0].title = '';
+    adapted.roles[0].id = 'Not an id';
+    expect(
+      (await call('/teams', 'POST', { ...start, project: '/Users/marcus/dev/other' })).status,
+    ).toBe(422);
+  });
 
   it('lists the built-in templates, two of yours, and a demo team in every state', async () => {
     const { body } = await call('/team-templates');

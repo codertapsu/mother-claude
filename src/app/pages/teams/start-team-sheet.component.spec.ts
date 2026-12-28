@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 
 import { FolderPickerService } from '../../core/folder-picker.service';
@@ -13,7 +14,8 @@ import {
 import { MOCK_ACCOUNT_WORK, MOCK_MODELS, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { MachinesService } from '../../core/machines.service';
-import { TeamView, TemplateEntry } from '../../core/teams';
+import { RoleModels } from '../../core/role-models';
+import { StartTeamBody, TeamView, TemplateEntry } from '../../core/teams';
 import { pairedMachines, remoteSession } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
 import { RemoteSessionsService } from '../../core/remote-sessions.service';
@@ -21,6 +23,8 @@ import { ViewportService } from '../../core/viewport.service';
 import { PEER2_ID } from '../../core/mock/remote.testing';
 import { PEER_ID, machinesView, peer } from '../machines/machines.testing';
 import { StartTeamSheetComponent } from './start-team-sheet.component';
+import { TemplateEditor } from './template-editor';
+import { TemplateSheetComponent } from './template-sheet.component';
 
 const ok = { errors: [], warnings: [] };
 
@@ -869,6 +873,253 @@ describe('StartTeamSheetComponent', () => {
     });
   });
 
+  describe('what a role runs with', () => {
+    const delivery: TemplateEntry = {
+      ...plain,
+      id: 'delivery',
+      name: 'Delivery',
+      roles: [
+        { id: 'lead', title: 'Lead', lead: true, model: 'opus', effort: 'high' },
+        { id: 'dev', title: 'Developer', model: 'opus', effort: 'high', classes: ['implement'] },
+        { id: 'writer', title: 'Writer', model: 'sonnet', effort: 'low', classes: ['docs'] },
+      ],
+      routines: [{ repeat: { kind: 'daily', time: '09:00' }, task: { title: 'Triage' } }],
+    };
+    /** What the server is asked, the newest last. */
+    let asked: StartTeamBody[];
+    /** Its rules know planning and implementation tasks only. */
+    const serveModels = () => {
+      asked = [];
+      backend.routes.set('/teams/models', (_m, body) => {
+        const b = body as StartTeamBody;
+        asked.push(b);
+        const roles = (b.adapted ?? delivery).roles.map((r) => {
+          const kind = r.lead ? 'plan' : (r.classes ?? [])[0];
+          const rules: Record<string, object> = {
+            plan: { model: 'opus', effort: 'high' },
+            implement: { model: 'sonnet', effort: 'medium' },
+          };
+          const { model, effort } = b.overrides?.[r.id] ?? {};
+          const chosen = { ...(model && { model }), ...(effort && { effort }) };
+          const rule = rules[kind ?? ''];
+          const run = {
+            classes: kind ? [kind] : [],
+            reason: '',
+            ...(rule ?? { model: r.model ?? 'sonnet', effort: r.effort ?? 'medium' }),
+            ...chosen,
+            ...(rule ? { ruled: true } : {}),
+          };
+          return [r.id, { runs: [run], ...(Object.keys(chosen).length ? { chosen } : {}) }];
+        });
+        return { status: 200, body: { roles: Object.fromEntries(roles) as RoleModels } };
+      });
+    };
+    const says = (role: string) =>
+      text(el().querySelector(`[data-role="${role}"] [data-role="runs-with"]`));
+    const none = (name: string) =>
+      text((el().querySelector(`[name="${name}"]`) as HTMLSelectElement).options[0]);
+    /** Until the pause after typing is over. */
+    const answered = async () => {
+      await new Promise((r) => setTimeout(r, 350));
+      await settle();
+    };
+    const editor = () => {
+      const sheet = fixture.debugElement.query(By.directive(TemplateSheetComponent));
+      return {
+        ed: sheet.injector.get(TemplateEditor),
+        press: async (label: string) => {
+          const all = [...(sheet.nativeElement as HTMLElement).querySelectorAll('button')];
+          (all.find((b) => text(b) === label) as HTMLButtonElement).click();
+          await settle();
+        },
+      };
+    };
+
+    beforeEach(() => {
+      serveModels();
+      backend.routes.set('/team-templates/validate', () => ({
+        status: 200,
+        body: { ok: true, errors: [], warnings: [] },
+      }));
+    });
+
+    it('says it, and who says so, as the choices are made', async () => {
+      await render([delivery]);
+      await answered();
+      // Not what the template names: the person's model rules come first.
+      expect(none('model-dev')).toBe('By your rules');
+      expect(none('effort-dev')).toBe('By your rules');
+      expect(says('dev')).toBe(
+        'Runs with claude-sonnet-5-6 · medium: what your model rules say for implementation tasks.',
+      );
+      // They say nothing for this one's tasks.
+      expect(none('model-writer')).toBe('claude-sonnet-5-6 (template)');
+      expect(none('effort-writer')).toBe('low');
+      expect(says('writer')).toBe('Runs with claude-sonnet-5-6 · low: the template’s choice.');
+      await choose('model-dev', 'claude-opus-5-6');
+      await choose('effort-dev', 'max');
+      await answered();
+      expect(says('dev')).toBe('Runs with claude-opus-5-6 · max, as you chose.');
+      expect(asked.at(-1)).toMatchObject({
+        template: 'delivery',
+        overrides: { dev: { model: 'claude-opus-5-6', effort: 'max' } },
+        quick: false,
+      });
+    });
+
+    it('says nothing where the server does not, as an older one', async () => {
+      backend.routes.set('/teams/models', () => ({ status: 404, body: {} }));
+      await render([delivery]);
+      await answered();
+      expect(says('dev')).toBe('');
+      expect(none('model-dev')).toBe('By your rules');
+    });
+
+    it('changes the whole template for this team alone, and takes it back', async () => {
+      asDesktop();
+      await render([delivery, plain]);
+      await choose('project', 'shop');
+      await choose('model-dev', 'claude-opus-5-6');
+      await choose('mode-dev', 'plan');
+      await choose('mode-writer', 'plan');
+      (el().querySelector('input[name="routine"]') as HTMLInputElement).click();
+      (el().querySelector('input[name="care"][value="quick"]') as HTMLInputElement).click();
+      await settle();
+      button('Change more for this team…').click();
+      await settle();
+      const { ed, press } = editor();
+      // As the sheet has it: its settings in the template, the model beside.
+      expect(ed.template().roles[1]).toMatchObject({ model: 'opus', permissionMode: 'plan' });
+      expect(ed.chosen()['dev']).toEqual({ model: 'claude-opus-5-6' });
+      ed.choose('dev', 'effort', 'max');
+      ed.addRole({ x: 500, y: 300 });
+      const added = ed.template().roles[3].id;
+      ed.choose(added, 'model', 'haiku');
+      ed.apply({ ...ed.template(), idleStopMinutes: 5 });
+      await press('Use for this team');
+      expect(fixture.debugElement.query(By.directive(TemplateSheetComponent))).toBeNull();
+      expect(text(el().querySelector('.adapt'))).toContain('Changed for this team');
+      expect(el().querySelector(`[data-role="${added}"]`)).not.toBeNull();
+      await answered();
+      expect(says('dev')).toBe('Runs with claude-opus-5-6 · max, as you chose.');
+      // (A new role takes any kind of task.)
+      expect(says(added)).toContain('your model; your model rules choose the effort');
+      submit().click();
+      await settle();
+      const sent = backend.bodyOf('POST /teams') as StartTeamBody;
+      expect(sent.template).toBe('delivery');
+      expect(sent.overrides).toEqual({
+        dev: { model: 'claude-opus-5-6', effort: 'max' },
+        [added]: { model: 'haiku' },
+      });
+      expect(sent.adapted).toMatchObject({ id: 'delivery', idleStopMinutes: 5 });
+      expect(sent.adapted?.roles[1]).toMatchObject({ model: 'opus', permissionMode: 'plan' });
+      expect(sent.adapted).not.toHaveProperty('builtin');
+      // What is chosen beside the template stays chosen.
+      expect(sent).toMatchObject({ routines: [0], quick: true });
+      // That start is over: the next team has the template as it is saved.
+      expect(button('Undo the changes')).toBeUndefined();
+      expect(el().querySelector(`[data-role="${added}"]`)).toBeNull();
+    });
+
+    it('says what a routine of the template runs with, unless you chose for its role', async () => {
+      const own = structuredClone(delivery);
+      own.routines![0].task = {
+        title: 'Triage',
+        role: 'dev',
+        model: { model: 'haiku', effort: 'low' },
+      };
+      await render([own]);
+      const line = () => text(el().querySelector('.routine-offer'));
+      expect(line()).toContain('Developer · runs with Haiku · low');
+      await choose('effort-dev', 'max');
+      expect(line()).not.toContain('runs with');
+      // How the team works shows what is chosen, never a default as if it held.
+      const walk = () => text(el().querySelector('mc-team-journey'));
+      expect(walk()).not.toContain('opus');
+      await choose('model-dev', 'claude-haiku-5-5');
+      expect(walk()).toContain('claude-haiku-5-5');
+    });
+
+    it('starts without a tool its editor took out, though it was ticked', async () => {
+      asDesktop();
+      const uses: TemplateEntry = {
+        ...delivery,
+        id: 'uses',
+        name: 'Uses',
+        outsideTools: [{ tool: 'mcp__tracker__list', description: 'The issues' }],
+      };
+      const tool = {
+        tool: 'mcp__tracker__list',
+        description: 'The issues',
+        server: 'tracker',
+        roles: [],
+        allowed: false,
+      };
+      backend.routes.set('/teams/tools', () => ({ status: 200, body: { tools: [tool] } }));
+      await render([uses]);
+      await choose('project', 'shop');
+      await answered();
+      const tick = el().querySelector('mc-tool-choice input[type="checkbox"]') as HTMLInputElement;
+      tick.click();
+      await settle();
+      button('Change more for this team…').click();
+      await settle();
+      const { ed, press } = editor();
+      ed.apply({ ...ed.template(), outsideTools: [] });
+      await press('Use for this team');
+      expect(el().querySelector('mc-tool-choice')).toBeNull();
+      submit().click();
+      await settle();
+      expect(backend.bodyOf('POST /teams')).not.toHaveProperty('allowTools');
+    });
+
+    it('goes back to the template, with what was chosen before it was changed', async () => {
+      await render([delivery, plain]);
+      await choose('mode-dev', 'plan');
+      button('Change more for this team…').click();
+      await settle();
+      const { ed, press } = editor();
+      ed.deleteRole('writer');
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      ed.deleteRole('writer');
+      ed.apply({ ...ed.template(), routines: [] });
+      await press('Use for this team');
+      expect(el().querySelector('[data-role="writer"]')).toBeNull();
+      expect(el().querySelector('input[name="routine"]')).toBeNull();
+      button('Undo the changes').click();
+      await settle();
+      expect(el().querySelector('[data-role="writer"]')).not.toBeNull();
+      expect((el().querySelector('[name="mode-dev"]') as HTMLSelectElement).value).toBe('plan');
+      // The templates read again: the same one keeps what was chosen for it.
+      await choose('model-dev', 'claude-haiku-5-5');
+      button('Change more for this team…').click();
+      await settle();
+      await editor().press('Use for this team');
+      fixture.componentRef.setInput('templates', structuredClone([delivery, plain]));
+      await settle();
+      expect(button('Undo the changes')).toBeDefined();
+      expect((el().querySelector('[name="model-dev"]') as HTMLSelectElement).value).toBe(
+        'claude-haiku-5-5',
+      );
+      button('Undo the changes').click();
+      await choose('model-dev', 'By your rules');
+      // Left without using it: nothing changes.
+      button('Change more for this team…').click();
+      await settle();
+      editor().ed.choose('dev', 'model', 'haiku');
+      await editor().press('Cancel');
+      expect((el().querySelector('[name="model-dev"]') as HTMLSelectElement).value).toBe('');
+      // Another template starts over.
+      button('Change more for this team…').click();
+      await settle();
+      await editor().press('Use for this team');
+      expect(button('Undo the changes')).toBeDefined();
+      await choose('template', 'Research');
+      expect(button('Undo the changes')).toBeUndefined();
+    });
+  });
+
   describe('ChatGPT', () => {
     const posts: TemplateEntry = {
       ...plain,
@@ -929,7 +1180,7 @@ describe('StartTeamSheetComponent', () => {
       // Claude's again, as the template has it.
       await choose('runner-writer', 'Claude');
       expect(says()).toBe('');
-      expect(first('model-writer')).toBe('claude-sonnet-5-6 (template)');
+      expect(first('model-writer')).toBe('By your rules');
       submit().click();
       await settle();
       const sent = backend.bodyOf('POST /teams') as { overrides?: Record<string, object> };
@@ -977,7 +1228,7 @@ describe('StartTeamSheetComponent', () => {
       // Claude's instead: as the template sets it.
       await choose('runner-writer', 'Claude');
       expect(says()).toBe('');
-      expect(first('model-writer')).toBe('claude-sonnet-5-6 (template)');
+      expect(first('model-writer')).toBe('By your rules');
       expect(await sent()).toEqual({ writer: { assistant: 'claude' } });
     });
 

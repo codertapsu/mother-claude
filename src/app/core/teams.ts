@@ -8,6 +8,7 @@ import { needsOf, needsWords, osWords } from './computers';
 import { tr } from './i18n/i18n';
 import type { ReportRow } from './capacity';
 import type { SessionSummary } from './models';
+import { ChosenMarks, RoleChosen, marksOf } from './role-models';
 import type { RoutineView, TemplateRoutine } from './routines';
 import type {
   ForTeam,
@@ -523,6 +524,9 @@ export interface TeamRevisionRow {
 export interface TeamRevision extends TeamRevisionRow {
   template: TeamTemplate;
   accounts?: Record<string, string>;
+  /** What the person had chosen for its roles then; absent: from before that
+   * was kept. */
+  chosen?: Record<string, RoleChosen>;
 }
 
 export interface ModelChoice {
@@ -1107,7 +1111,7 @@ export interface ReviewState {
   /** The review task open at this stage. */
   child?: number;
   /** Sent back past its role's rounds: a new session of the role takes it,
-   * on a stronger model. */
+   * on a stronger model unless the person chose the role's. */
   fresh?: boolean;
   /** Sent back past those rounds too: it waits for a ruling. */
   needsRuling?: boolean;
@@ -1552,6 +1556,8 @@ export interface RoleView {
   model?: string;
   effort?: string;
   modelReason?: string;
+  /** What the person chose for it in this team. */
+  chosen?: RoleChosen;
   permissionMode: string;
   worktree: boolean;
   worktreePath?: string;
@@ -1873,6 +1879,9 @@ export interface FolderBinding {
 export interface StartTeamBody {
   project: string;
   template: string;
+  /** The template as it is changed for this team alone, in place of the saved
+   * one. What is chosen for a role goes in `overrides`. */
+  adapted?: TeamTemplate;
   account?: string;
   overrides?: Record<string, RoleOverride>;
   /** By the template's folder ids; an optional one may be left out. */
@@ -2998,6 +3007,17 @@ export function applyOverrides(
   });
 }
 
+/** A team's template as its pages walk a task through it: a role of Claude's
+ * with what is chosen for it, and nothing where the person's model rules
+ * choose (what it names itself is a default). */
+export function asChosen(
+  t: TeamTemplate,
+  chosen: Readonly<Record<string, RoleOverride>>,
+): TeamTemplate {
+  const bare = (r: RoleDef) => (byChatGpt(r) ? r : { ...r, model: undefined, effort: undefined });
+  return { ...t, roles: applyOverrides(t.roles.map(bare), chosen) };
+}
+
 /** Where a role's `machine` runs it, in words: the computer's name, "any
  * Windows computer" for `os:windows`, "any computer with Docker" for
  * `has:docker`. Empty for this computer. */
@@ -3208,6 +3228,8 @@ export interface RoleAdded {
   role: RoleDef;
   /** Its own account; absent: the team's. */
   account?: string;
+  /** Which of its model and effort the person chose for it. */
+  chosen: ChosenMarks;
 }
 
 /** A role of a running team changed (`PATCH …/roles/{role}`): a merge patch
@@ -3216,6 +3238,9 @@ export interface RoleChanged {
   id: string;
   role?: Fields;
   account?: string | null;
+  /** What the person chose for it now (`true`), or gave back to their model
+   * rules (`false`). */
+  chosen?: ChosenMarks;
 }
 
 /** The body of `PATCH /api/teams/{id}/roles/{role}`. */
@@ -3249,33 +3274,48 @@ function settingsOf(t: TeamTemplate): Fields {
 /**
  * The changes from a running team's template as it runs (`before`) to the
  * one edited (`after`); `accounts`: each role's own account before and
- * after ('' or absent: the team's). The template's name, folders, branch
- * and layout are not a running team's to change, and are left out.
+ * after ('' or absent: the team's); `chosen`: what the person chose for each
+ * role, before and after: it goes in place of its model and effort. The
+ * template's name, folders, branch and layout are not a running team's to
+ * change, and are left out.
  */
 export function teamEdits(
   before: TeamTemplate,
   after: TeamTemplate,
   accounts: { before: Readonly<Record<string, string>>; after: Readonly<Record<string, string>> },
+  chosen: {
+    before: Readonly<Record<string, RoleChosen>>;
+    after: Readonly<Record<string, RoleChosen>>;
+  } = { before: {}, after: {} },
 ): TeamEdits {
   const was = new Map(before.roles.map((r) => [r.id, r]));
   const now = new Map(after.roles.map((r) => [r.id, r]));
   const own = (m: Readonly<Record<string, string>>, id: string) => (m[id] ?? '').trim();
   const add: RoleAdded[] = [];
   const change: RoleChanged[] = [];
-  for (const r of after.roles) {
+  for (const r of applyOverrides(after.roles, chosen.after)) {
     const old = was.get(r.id);
     const account = own(accounts.after, r.id);
+    const theirs = marksOf(chosen.after[r.id]);
     if (!old) {
-      add.push(account ? { role: r, account } : { role: r });
+      add.push({ role: r, ...(account ? { account } : {}), chosen: theirs });
       continue;
     }
     const role = mergePatchOf(old, r) as Fields | undefined;
     const moved = account !== own(accounts.before, r.id);
-    if (!role && !moved) continue;
+    // (Said with a new value too: one that is no choice of the person's is a
+    // default.)
+    const theirsBefore = marksOf(chosen.before[r.id]);
+    const says: ChosenMarks = {};
+    for (const key of ['model', 'effort'] as const) {
+      if (theirs[key] !== theirsBefore[key] || (role && key in role)) says[key] = theirs[key];
+    }
+    if (!role && !moved && !Object.keys(says).length) continue;
     change.push({
       id: r.id,
       ...(role ? { role } : {}),
       ...(moved ? { account: account || null } : {}),
+      ...(Object.keys(says).length ? { chosen: says } : {}),
     });
   }
   const remove = before.roles.filter((r) => !now.has(r.id)).map((r) => r.id);

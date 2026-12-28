@@ -18,26 +18,38 @@ import {
   TeamTemplate,
   TeamView,
   TemplateEntry,
+  asChosen,
   teamEditCount,
   teamEdits,
   templateJson,
 } from '../../core/teams';
+import { RoleChosen, marksOf } from '../../core/role-models';
 import { ChecksAsk } from '../../core/team-checks';
 import { IconComponent } from '../../shared/icon.component';
 import { SheetComponent } from '../../shared/sheet.component';
 import { ChecksAskComponent } from './checks-ask.component';
-import { StartPreset } from './start-team-sheet.component';
+import type { StartPreset } from './start-team-sheet.component';
 import { TeamJourneyComponent } from './team-journey.component';
 import { TemplateCanvasComponent } from './template-canvas.component';
-import { EditorIssue, TemplateEditor } from './template-editor';
+import { EditorIssue, StartingTeam, TemplateEditor } from './template-editor';
 import { TemplateExamplesComponent } from './template-examples.component';
 import { selectionOf, titleOf } from './template-graph';
 import { TemplatePanelComponent } from './template-panel.component';
 import { TemplateVersionsComponent, VersionsOf } from './template-versions.component';
 
 /** `team`: a running team's template, changed in place (docs/TEAMS.md
- * "Changing a running team"). */
-export type TemplateSheetMode = 'view' | 'edit' | 'new' | 'team';
+ * "Changing a running team"); `start`: a template as one team starts from it
+ * ("Changing more for one team"). */
+export type TemplateSheetMode = 'view' | 'edit' | 'new' | 'team' | 'start';
+
+/** A template as it is changed for the one team that starts from it. */
+export interface TeamDraft {
+  template: TeamTemplate;
+  /** What is chosen for its roles: a model, an effort. */
+  chosen: Readonly<Record<string, RoleChosen>>;
+  /** Its roles' own accounts (absent: the team's). */
+  accounts: Readonly<Record<string, string>>;
+}
 
 type View = 'how' | 'visual' | 'json' | 'versions';
 
@@ -82,6 +94,11 @@ function ownAccounts(team: TeamView): Record<string, string> {
   );
 }
 
+/** What was chosen for each of a team's roles. */
+function chosenIn(team: TeamView): Record<string, RoleChosen> {
+  return Object.fromEntries(team.roles.map((r) => [r.id, r.chosen ?? {}]));
+}
+
 /**
  * View a template, or edit one of the user's (docs/TEAMS.md "Templates"):
  * **How it works** — a task's way through its team, animated, and the
@@ -92,9 +109,12 @@ function ownAccounts(team: TeamView): Record<string, string> {
  * every problem shows on its node or edge and in the list below.
  *
  * In `team` mode it changes a running team: its roles added, changed and
- * removed, its settings, each role's account. Saving sends what changed, in
- * the order the server takes it (`teamEdits`); what a failure left unsent
- * is sent by the next save.
+ * removed, its settings, each role's account and what is chosen for it.
+ * Saving sends what changed, in the order the server takes it (`teamEdits`);
+ * what a failure left unsent is sent by the next save.
+ *
+ * In `start` mode it changes a template for the one team about to start from
+ * it, and gives it back to the start sheet: nothing is saved.
  */
 @Component({
   selector: 'mc-template-sheet',
@@ -112,7 +132,13 @@ function ownAccounts(team: TeamView): Record<string, string> {
   ],
   providers: [TemplateEditor],
   template: `
-    <mc-sheet [open]="open()" [title]="title()" size="editor" (closed)="closed.emit()">
+    <mc-sheet
+      [open]="open()"
+      [title]="title()"
+      size="editor"
+      [keeps]="!readOnly()"
+      (closed)="closed.emit()"
+    >
       <div class="shell">
         <div class="bar">
           <div class="tabs" role="tablist" [attr.aria-label]="'Template views' | t">
@@ -147,9 +173,13 @@ function ownAccounts(team: TeamView): Record<string, string> {
           } @else if (isTeam()) {
             <span class="muted small">
               {{
-                'A role whose session runs takes a change at its next start. One moves to another folder, computer or account, or goes, once its session stopped and its work is over.'
+                'A role whose session runs takes another model or effort at once, and any other change at its next start. One moves to another folder, computer or account, or goes, once its session stopped and its work is over.'
                   | t
               }}
+            </span>
+          } @else if (isStart()) {
+            <span class="muted small">
+              {{ 'What you change here is for this one team: the template stays as it is.' | t }}
             </span>
           }
         </div>
@@ -166,7 +196,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
                       | t
                   }}
                 </p>
-                <mc-team-journey [template]="ed.template()" />
+                <mc-team-journey [template]="walked()" />
               </section>
               @if (examples().length) {
                 <section class="examples" [attr.aria-label]="'Examples' | t">
@@ -204,9 +234,14 @@ function ownAccounts(team: TeamView): Record<string, string> {
               <mc-template-panel class="side" />
             </div>
           } @else {
-            @if (isTeam()) {
+            @if (ed.forTeam()) {
               <p class="muted small">
-                {{ 'A running team is changed on the Visual tab: this is its template now.' | t }}
+                {{
+                  isTeam()
+                    ? ('A running team is changed on the Visual tab: this is its template now.' | t)
+                    : ('A team is changed on the Visual tab: this is its template now.' | t)
+                }}
+                {{ 'A model or effort you chose for a role is kept beside it.' | t }}
               </p>
             } @else if (!readOnly()) {
               <p class="muted small">
@@ -229,7 +264,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
               name="json"
               spellcheck="false"
               [attr.aria-label]="'Template (JSON)' | t"
-              [readOnly]="readOnly() || isTeam()"
+              [readOnly]="readOnly() || ed.forTeam()"
               [value]="ed.text()"
               (input)="ed.setText(value($event))"
             ></textarea>
@@ -296,6 +331,14 @@ function ownAccounts(team: TeamView): Record<string, string> {
               (click)="saveTeam()"
             >
               {{ busy() ? ('Saving…' | t) : ('Save changes' | t) }}
+            </button>
+          } @else if (isStart()) {
+            <button class="btn" type="button" (click)="closed.emit()">{{ 'Cancel' | t }}</button>
+            <button class="btn" type="button" [disabled]="busy()" (click)="check()">
+              {{ 'Check' | t }}
+            </button>
+            <button class="btn primary" type="button" [disabled]="busy()" (click)="useForTeam()">
+              {{ busy() ? ('Checking…' | t) : ('Use for this team' | t) }}
             </button>
           } @else {
             <button class="btn" type="button" [disabled]="busy()" (click)="check()">
@@ -472,11 +515,15 @@ export class TemplateSheetComponent {
   /** `team` mode: the running team, and the role to show first. */
   readonly team = input<TeamView | null>(null);
   readonly role = input<string | null>(null);
+  /** `start` mode: the template as the start sheet has it for its team. */
+  readonly draft = input<(TeamDraft & StartingTeam) | null>(null);
   readonly closed = output<void>();
   readonly saved = output<void>();
   readonly duplicated = output<void>();
   /** `team` mode: the team as a change left it. */
   readonly teamChanged = output<TeamView>();
+  /** `start` mode: the template as the team is to have it. */
+  readonly drafted = output<TeamDraft>();
   /** *Start a team with it*: the template, and the example's brief. */
   readonly startWith = output<StartPreset>();
 
@@ -490,7 +537,8 @@ export class TemplateSheetComponent {
       return team ? { team: team.id } : null;
     }
     const e = this.entry();
-    if (this.mode() === 'new' || !e || e.builtin || !e.revisions) return null;
+    if (this.mode() === 'new' || this.isStart()) return null;
+    if (!e || e.builtin || !e.revisions) return null;
     return { template: e.id, restore: true };
   });
   protected readonly views = computed<readonly View[]>(() =>
@@ -508,12 +556,19 @@ export class TemplateSheetComponent {
   /** `team` mode: what a change asks first about the checks Mother Claude
    * runs. */
   protected readonly asks = new ChecksAsk();
-  /** `team` mode: the team's template as it was last read, and each role's
-   * own account then — what a save changes from. */
+  /** `team` mode: the team's template as it was last read, each role's own
+   * account then and what was chosen for it — what a save changes from. */
   private baseline: TeamTemplate | null = null;
   private accountsBefore: Record<string, string> = {};
+  private chosenBefore: Record<string, RoleChosen> = {};
 
+  /** The template as *How it works* shows it. */
+  protected readonly walked = computed(() => {
+    const t = this.ed.template();
+    return this.ed.forTeam() ? asChosen(t, this.ed.chosen()) : t;
+  });
   protected readonly isTeam = computed(() => this.mode() === 'team');
+  protected readonly isStart = computed(() => this.mode() === 'start');
   /** The template's examples, as the editor has it now. */
   protected readonly examples = computed(() => {
     const x = this.ed.template().examples;
@@ -524,10 +579,16 @@ export class TemplateSheetComponent {
   protected readonly canStartFrom = computed(
     () => this.mode() === 'view' || this.mode() === 'edit',
   );
-  protected readonly readOnly = computed(() => this.mode() === 'view' || !!this.entry()?.builtin);
+  protected readonly readOnly = computed(
+    () => this.mode() === 'view' || (!this.isStart() && !!this.entry()?.builtin),
+  );
   protected readonly title = computed(() => {
     const team = this.team();
     if (this.isTeam() && team) return tr('Change the team on {project}', { project: team.label });
+    const draft = this.draft();
+    if (this.isStart() && draft) {
+      return tr('{name}, for this team', { name: draft.template.name });
+    }
     const e = this.entry();
     if (this.mode() === 'new' || !e) return tr('New template');
     return this.readOnly() ? e.name : tr('Edit {name}', { name: e.name });
@@ -549,6 +610,11 @@ export class TemplateSheetComponent {
         untracked(() => void this.loadTeam());
         return;
       }
+      if (mode === 'start') {
+        const draft = this.draft();
+        if (draft) untracked(() => this.loadDraft(draft));
+        return;
+      }
       untracked(() => {
         const fresh = mode === 'new' || !e;
         const t: TeamTemplate = fresh
@@ -567,6 +633,38 @@ export class TemplateSheetComponent {
     });
   }
 
+  /** `start` mode: the template as the team would start with it. */
+  private loadDraft(d: TeamDraft & StartingTeam): void {
+    this.ed.load(structuredClone(d.template), {
+      readOnly: false,
+      isNew: false,
+      starting: { account: d.account, spread: d.spread },
+      accounts: d.accounts,
+      chosen: d.chosen,
+    });
+    this.view.set('visual');
+    this.error.set('');
+    this.note.set('');
+    this.checkedAt.set(-1);
+    void this.loadPeers();
+  }
+
+  /** `start` mode: give it back, once the server finds nothing wrong. */
+  protected async useForTeam(): Promise<void> {
+    this.busy.set(true);
+    try {
+      if (!(await this.check())) return;
+      const [template, chosen, accounts] = [
+        this.ed.template(),
+        this.ed.chosen(),
+        this.ed.accounts(),
+      ];
+      this.drafted.emit({ template, chosen, accounts });
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
   /** `team` mode: the team's template as it runs, to change. */
   private async loadTeam(): Promise<void> {
     const team = this.team();
@@ -579,9 +677,10 @@ export class TemplateSheetComponent {
     this.loading.set(true);
     try {
       const t = await this.api.getTeamTemplate(team.id);
-      const accounts = ownAccounts(team);
+      const [accounts, chosen] = [ownAccounts(team), chosenIn(team)];
       this.baseline = structuredClone(t);
       this.accountsBefore = accounts;
+      this.chosenBefore = chosen;
       this.ed.load(t, {
         readOnly: false,
         isNew: false,
@@ -591,6 +690,7 @@ export class TemplateSheetComponent {
           account: team.account,
         },
         accounts,
+        chosen,
       });
       const role = this.role();
       if (role && t.roles.some((r) => r.id === role)) this.ed.select({ kind: 'role', id: role });
@@ -614,7 +714,12 @@ export class TemplateSheetComponent {
       ]);
       this.baseline = t;
       this.accountsBefore = ownAccounts(view);
-      this.ed.running.set({ roles: new Set(t.roles.map((r) => r.id)), spread: view.spread });
+      this.chosenBefore = chosenIn(view);
+      this.ed.running.set({
+        roles: new Set(t.roles.map((r) => r.id)),
+        spread: view.spread,
+        account: view.account,
+      });
       this.teamChanged.emit(view);
     } catch {
       // The next save says what is wrong.
@@ -734,17 +839,19 @@ export class TemplateSheetComponent {
     let made = false;
     try {
       if (!(await this.check())) return;
-      const edits = teamEdits(before, this.ed.template(), {
-        before: this.accountsBefore,
-        after: this.ed.accounts(),
-      });
+      const edits = teamEdits(
+        before,
+        this.ed.template(),
+        { before: this.accountsBefore, after: this.ed.accounts() },
+        { before: this.chosenBefore, after: this.ed.chosen() },
+      );
       if (!teamEditCount(edits)) {
         this.closed.emit();
         return;
       }
       let view: TeamView | undefined;
       for (const a of edits.add) {
-        view = await this.api.addTeamRole(team.id, a.role, a.account);
+        view = await this.api.addTeamRole(team.id, a);
         made = true;
       }
       for (const { id, ...change } of edits.change) {
@@ -791,6 +898,7 @@ export class TemplateSheetComponent {
         account: this.ed.running()?.account,
       },
       accounts: v.accounts ?? {},
+      chosen: v.chosen ?? this.chosenThen(v.template),
     });
     this.checkedAt.set(-1);
     this.view.set('visual');
@@ -798,6 +906,18 @@ export class TemplateSheetComponent {
       tr(
         'The settings from before that change are in the editor. Nothing has changed yet: saving makes the edits that bring the team back to them.',
       ),
+    );
+  }
+
+  /** What was chosen in a version from before that was kept: what is chosen
+   * now, as that version had it. */
+  private chosenThen(t: TeamTemplate): Record<string, RoleChosen> {
+    const now = this.ed.chosen();
+    return Object.fromEntries(
+      t.roles.map(({ id, model, effort }) => {
+        const is = marksOf(now[id]);
+        return [id, { ...(is.model && { model }), ...(is.effort && { effort }) }];
+      }),
     );
   }
 

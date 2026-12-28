@@ -279,7 +279,7 @@ const STAGE_CLASSES = TASK_CLASSES.filter((c) => c !== 'review');
         (change)="setRounds(value($event))"
       />
       <span class="field-hint">{{
-        'Sent back this many times, a task goes to a new session of its role on a stronger model; sent back twice more, the lead rules on it.'
+        'Sent back this many times, a task goes to a new session of its role, on a stronger model unless you chose the role’s; sent back twice more, the lead rules on it.'
           | t
       }}</span>
     </label>

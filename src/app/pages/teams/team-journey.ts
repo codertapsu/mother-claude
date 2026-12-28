@@ -590,7 +590,7 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
   }
 
   const backText = tr(
-    'Sent back, a task returns to its role with the findings. After {n} rounds a new session takes it over, on a stronger model; after that the lead rules.',
+    'Sent back, a task returns to its role with the findings. After {n} rounds a new session takes it over; after that the lead rules.',
     { n: rounds },
   );
   if (stages.length) {
