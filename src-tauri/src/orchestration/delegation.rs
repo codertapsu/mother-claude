@@ -94,8 +94,10 @@ pub use notices::*;
 
 /// Notices kept for a lead that is not running.
 const PENDING_NOTICES_MAX: usize = 20;
-/// The longest summary a notice quotes.
-const QUOTE_MAX: usize = 600;
+/// The longest text a notice quotes whole.
+const QUOTE_MAX: usize = 2_000;
+/// The longest one a line on the screen does.
+const LINE_MAX: usize = 600;
 
 fn now_ms() -> i64 {
     crate::claude::registry::now_ms()
@@ -158,26 +160,29 @@ pub fn publish_templates(state: &AppState) {
 /// What a relayed message may take (the hooks relay takes 8,000 bytes).
 pub(super) const RELAY_FIT_BYTES: usize = 7_600;
 
-/// `text` cut to `max` bytes at a character boundary, saying so.
-pub fn fit(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
+/// `s` as a notice to a role quotes it, on one line: whole up to
+/// [`QUOTE_MAX`] characters, else its beginning and what reads the whole
+/// (`tool`, of the task or goal the notice names).
+fn quote(s: &str, tool: &str) -> String {
+    match super::board::one_line(s, QUOTE_MAX) {
+        (said, false) => format!("«{said}»"),
+        (said, true) => format!("«{said}» ({tool} has the whole)"),
     }
-    let note = " … (cut short: task_get has the whole task)";
-    let mut end = max.saturating_sub(note.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{note}", &text[..end])
 }
 
-fn quote(s: &str) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = one.chars().take(QUOTE_MAX).collect();
-    if one.chars().count() > QUOTE_MAX {
-        out.push('…');
-    }
-    out
+/// [`quote`], of a task.
+fn of_task(s: &str) -> String {
+    quote(s, "task_get")
+}
+
+/// [`quote`], of a goal.
+fn of_goal(s: &str) -> String {
+    quote(s, "team_goal with its id")
+}
+
+/// `s` as a line on the screen says it (its task or goal has the whole).
+fn line_of(s: &str) -> String {
+    super::board::one_line(s, LINE_MAX).0
 }
 
 /// `text` in pieces a relay takes whole: one when it fits `max` bytes, else
@@ -235,12 +240,9 @@ pub(super) fn pieces(text: &str, room: usize) -> Vec<&str> {
 /// What goes into a role's session.
 #[derive(Debug, Clone, Copy)]
 enum Carry<'a> {
-    /// Mother Claude's own notice: cut to fit one relay (its task has the
-    /// rest).
-    Notice,
-    /// Mother Claude's own text that goes whole (a goal: in parts where one
-    /// relay is too small).
-    Whole,
+    /// Mother Claude's own text: whole, in parts where one relay is too small
+    /// (what to do with a long notice stands at its end).
+    Own,
     /// A message somebody wrote: whole (in parts where one relay is too
     /// small), and with its sender's right to write to a session that runs
     /// without permission prompts, as the composer's messages go — one
@@ -272,7 +274,7 @@ async fn deliver_live(
         if super::teams::liveness(state, &slot).await.0 {
             use crate::machines::work::roles::lead;
             return Some(match carry {
-                Carry::Notice | Carry::Whole => lead::message(state, team, role, text).await,
+                Carry::Own => lead::message(state, team, role, text).await,
                 Carry::Message {
                     from,
                     may_dangerous,
@@ -282,7 +284,7 @@ async fn deliver_live(
     } else if slot.foreign {
         if crate::server::hooks::is_active(state, sid) {
             match carry {
-                Carry::Whole => {
+                Carry::Own => {
                     for part in parts(text, RELAY_FIT_BYTES) {
                         if crate::server::hooks::enqueue_relay(state, sid, &part)
                             .await
@@ -292,14 +294,6 @@ async fn deliver_live(
                         }
                     }
                     return Some(true);
-                }
-                Carry::Notice => {
-                    let text = fit(text, RELAY_FIT_BYTES);
-                    return Some(
-                        crate::server::hooks::enqueue_relay(state, sid, &text)
-                            .await
-                            .is_ok(),
-                    );
                 }
                 Carry::Message {
                     from,
@@ -324,7 +318,7 @@ async fn deliver_live(
         }
     } else if runner::is_up(state, sid) {
         let sender = match carry {
-            Carry::Notice | Carry::Whole => None,
+            Carry::Own => None,
             Carry::Message { may_dangerous, .. } => Some(may_dangerous),
         };
         return Some(runner::tell(state, sid, text, sender).await);
@@ -350,7 +344,7 @@ pub async fn tell_live(state: &AppState, team: &Team, role: &str, text: &str) ->
 /// [`tell_live`] whatever the team's state: what its pause and its going
 /// on tell the sessions Mother Claude can't pause ([`super::pause`]).
 pub(crate) async fn tell_now(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
-    deliver_live(state, team, role, text, Carry::Notice)
+    deliver_live(state, team, role, text, Carry::Own)
         .await
         .unwrap_or(false)
 }
@@ -365,7 +359,7 @@ pub async fn deliver(state: &AppState, team: &Team, role: &str, text: &str) -> b
         keep_notice(state, &team.id, role, text);
         return true;
     }
-    if let Some(took) = deliver_live(state, team, role, text, Carry::Notice).await {
+    if let Some(took) = deliver_live(state, team, role, text, Carry::Own).await {
         return took;
     }
     let lead = team.role(role).is_some_and(|r| r.lead);
@@ -400,7 +394,7 @@ pub(crate) async fn hand_over_notices(state: &AppState, team: &Team) {
             continue;
         }
         let text = notices.join("\n\n");
-        if deliver_live(state, team, &role.id, &text, Carry::Whole).await == Some(true) {
+        if deliver_live(state, team, &role.id, &text, Carry::Own).await == Some(true) {
             state.teams.with_runtime(&team.id, &role.id, |r| {
                 // Only what went: a notice kept meanwhile stays.
                 let n = notices.len().min(r.pending_notices.len());
@@ -573,7 +567,7 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     }
     if let (Some(text), Some(lead)) = (to_lead, team.lead()) {
         if lead_may_sleep(&change) {
-            deliver_live(state, &team, &lead.id, &text, Carry::Notice).await;
+            deliver_live(state, &team, &lead.id, &text, Carry::Own).await;
         } else {
             deliver(state, &team, &lead.id, &text).await;
         }
@@ -612,12 +606,12 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
                 "Task {} of {} ({role}) needs your answer: {}",
                 t.id,
                 team.label,
-                quote(t.blocked.as_deref().unwrap_or(&t.title))
+                line_of(t.blocked.as_deref().unwrap_or(&t.title))
             ),
             None,
         );
     }
-    let elsewhere = t.told_user.as_ref().map(|told| quote(&told.line));
+    let elsewhere = t.told_user.as_ref().map(|told| line_of(&told.line));
     if let Some(line) = elsewhere.filter(|_| change.is(ChangeKind::ForUser)) {
         crate::server::ws::publish_notice(
             state,

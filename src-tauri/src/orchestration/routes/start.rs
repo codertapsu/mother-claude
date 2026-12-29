@@ -783,6 +783,8 @@ pub async fn start_team(
         }
         false => computers::CheckComputers::new(),
     };
+    super::super::board::brief_fits(body.brief.as_deref().unwrap_or_default())
+        .map_err(board_error)?;
     // Last, once nothing else is refused: what its gate runs, confirmed.
     let gate_sha256 = confirm_gate(
         &ctx,

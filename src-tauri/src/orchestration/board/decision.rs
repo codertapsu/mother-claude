@@ -51,6 +51,13 @@ pub struct Ruling {
 impl Ruling {
     /// As the board keeps it; refused when a part is missing.
     pub(super) fn cleaned(&self) -> Result<Self, BoardError> {
+        fits("What was decided (decided)", &self.decided, ITEM_MAX)?;
+        fits("The ruling's why", &self.why, NOTE_MAX)?;
+        fits(
+            "What it costs if it is wrong (costIfWrong)",
+            &self.cost_if_wrong,
+            ITEM_MAX,
+        )?;
         let r = Self {
             decided: clean(&self.decided, ITEM_MAX),
             why: clean(&self.why, NOTE_MAX),

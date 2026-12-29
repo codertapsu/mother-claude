@@ -43,6 +43,7 @@ pub const CAPABILITIES: &[&str] = &[
     super::work::roles::DELIVERABLES,
     super::work::roles::DELIVERABLE_BYTES,
     super::work::roles::LATER,
+    super::work::roles::WHOLE_TEXTS,
     super::work::roles::FRESH_CODE,
     super::work::roles::OWNS,
     super::work::roles::CHATGPT,

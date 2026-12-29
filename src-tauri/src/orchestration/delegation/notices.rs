@@ -25,8 +25,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     let summary = t
         .result
         .as_ref()
-        .map(|r| quote(&r.summary))
-        .unwrap_or_default();
+        .map_or_else(|| of_task(""), |r| of_task(&r.summary));
     // Who did not get it through its review, and what else the lead may do.
     let (tried, instead) = match &t.team {
         Some(team) => (team.named(), "cancel it"),
@@ -139,11 +138,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                 ));
             }
             if !r.concerns.is_empty() {
-                let list: Vec<String> = r
-                    .concerns
-                    .iter()
-                    .map(|c| format!("«{}»", quote(c)))
-                    .collect();
+                let list: Vec<String> = r.concerns.iter().map(|c| of_task(c)).collect();
                 concerns = format!(" With concerns: {}.", list.join("; "));
             }
         }
@@ -161,40 +156,40 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         let id = t.id;
         to_lead = Some(match t.stage() {
             None => format!(
-                "{head} is ready for review{extra}: «{summary}».{concerns} Review it, then \
+                "{head} is ready for review{extra}: {summary}.{concerns} Review it, then \
                  task_update {{\"id\": {id}, \"status\": \"done\"}} — or send it back with \
                  status \"todo\" and a note."
             ),
             Some(st) if st.reviewer == Reviewer::Lead => format!(
-                "{head} is ready for your review{extra}: «{summary}».{concerns} {}",
+                "{head} is ready for your review{extra}: {summary}.{concerns} {}",
                 your_review(t, st)
             ),
             Some(st) if st.reviewer == Reviewer::User => format!(
-                "{head} is finished{extra}: «{summary}».{concerns} It waits for your user's \
+                "{head} is finished{extra}: {summary}.{concerns} It waits for your user's \
                  review (stage {}); you hear when it is done.",
                 st.stage
             ),
             Some(st) => format!(
-                "{head} is finished{extra}: «{summary}».{concerns} It is reviewed first (stage \
+                "{head} is finished{extra}: {summary}.{concerns} It is reviewed first (stage \
                  {}); you hear when it needs you or is done.",
                 stage_line(st)
             ),
         });
     }
     if change.is(ChangeKind::Done) && by_worker {
-        to_lead = Some(format!("{head} is done: «{summary}»."));
+        to_lead = Some(format!("{head} is done: {summary}."));
     }
     if change.is(ChangeKind::Done) && by_user && !by_lead {
         to_lead = Some(format!("{head} was accepted by {who}."));
     }
     if change.is(ChangeKind::Failed) && by_worker {
-        to_lead = Some(format!("{head} failed: «{summary}»."));
+        to_lead = Some(format!("{head} failed: {summary}."));
     }
     // Mother Claude's gate on a worker's finished task: done once it
     // passed, or back to its role (or the lead's ruling) when it failed.
     if change.is(ChangeKind::GatePassed) && change.is(ChangeKind::Done) {
         to_lead = Some(format!(
-            "{head} is done: «{summary}». Mother Claude ran the gate on it: it passed."
+            "{head} is done: {summary}. Mother Claude ran the gate on it: it passed."
         ));
     }
     if let Some(g) = t
@@ -245,14 +240,14 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     {
         let said = match v.summary.as_str() {
             "" => String::new(),
-            s => format!(": «{}»", quote(s)),
+            s => format!(": {}", of_task(s)),
         };
         let at = match v.stage.as_str() {
             "" => String::new(),
             s => format!(" at stage {s}"),
         };
         to_lead = Some(if change.is(ChangeKind::Done) {
-            format!("{head} was approved{at} by {who}{said}. It is done: «{summary}».")
+            format!("{head} was approved{at} by {who}{said}. It is done: {summary}.")
         } else if change.is(ChangeKind::RulingDue) {
             format!(
                 "{head}: {who} gave {}{said}. Its review is in round {}: {tried} did not get it \
@@ -297,7 +292,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         });
     }
     if change.is(ChangeKind::Blocked) && by_worker {
-        let question = quote(t.blocked.as_deref().unwrap_or_default());
+        let question = of_task(t.blocked.as_deref().unwrap_or_default());
         let need = t.wait.as_ref().filter(|w| w.kind == WaitKind::Need);
         let what = match need {
             Some(w) => format!("needs {}", need_words(w.need.as_deref())),
@@ -306,11 +301,11 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         to_lead = Some(match need {
             // Access only the user gives: asked at once.
             Some(w) if w.ask_user => format!(
-                "{head} {what}: «{question}». Mother Claude asked your user, who answers it on \
+                "{head} {what}: {question}. Mother Claude asked your user, who answers it on \
                  the board; you hear the answer."
             ),
             _ => format!(
-                "{head} {what}: «{question}». Answer with task_update (blocked: \"\" and a note) \
+                "{head} {what}: {question}. Answer with task_update (blocked: \"\" and a note) \
                  or team_send — or, when only your user can answer, pass it on with task_update \
                  {{\"id\": {}, \"askUser\": true}}.",
                 t.id
@@ -327,12 +322,12 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             "a result"
         };
         to_lead = Some(format!(
-            "{head} «{}»: its session stopped twice without {what} or saying what it needs; \
+            "{head} {}: its session stopped twice without {what} or saying what it needs; \
              Mother Claude asked for it once in between. Decide what happens to it: answer it \
              with task_update {{\"id\": {id}, \"blocked\": \"\", \"note\": \"what to do\"}} \
              (it reaches the session), give it to another role, cancel it — or, when only your \
              user can decide, pass it on with task_update {{\"id\": {id}, \"askUser\": true}}.",
-            quote(&t.title)
+            of_task(&t.title)
         ));
     }
     // What it needed, answered by the user (the lead passed it on).
@@ -341,7 +336,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             .progress
             .last()
             .filter(|_| change.is(ChangeKind::Note))
-            .map(|n| format!(": «{}»", quote(&n.text)))
+            .map(|n| format!(": {}", of_task(&n.text)))
             .unwrap_or_default();
         to_lead = Some(format!("{head}: {who} answered what it needed{answer}."));
     }
@@ -392,7 +387,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             ));
         } else if change.is(ChangeKind::LooksAgain) && !change.is(ChangeKind::Reassigned) {
             let note = t.progress.last().filter(|_| change.is(ChangeKind::Note));
-            let note = note.map(|n| format!(" {who} says: «{}».", quote(&n.text)));
+            let note = note.map(|n| format!(" {who} says: {}.", of_task(&n.text)));
             to_holder = super::super::launcher::look_again(t)
                 .map(|text| format!("{text}{}", note.unwrap_or_default()));
         } else if change.is(ChangeKind::Cancelled) {
@@ -417,7 +412,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                 .progress
                 .last()
                 .filter(|_| change.is(ChangeKind::Note))
-                .map(|n| format!(" {who} says: «{}».", quote(&n.text)))
+                .map(|n| format!(" {who} says: {}.", of_task(&n.text)))
                 .unwrap_or_default();
             let unblocked = if change.is(ChangeKind::Unblocked) {
                 " is no longer blocked."
@@ -432,7 +427,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     }
     // A ruling: the lead hears the user's, the holder anybody's.
     if let Some(line) = ruling_of(change.is(ChangeKind::Ruled), &t.history) {
-        let said = format!("{who} ruled: «{line}».");
+        let said = format!("{who} ruled: {}.", of_task(line));
         if by_user {
             to_lead = Some(match to_lead.take() {
                 Some(n) => format!("{n} {said}"),
@@ -507,7 +502,7 @@ pub fn lead_may_sleep(change: &Change) -> bool {
 pub(super) fn ruling_of(
     ruled: bool,
     history: &[super::super::board::HistoryEntry],
-) -> Option<String> {
+) -> Option<&str> {
     if !ruled {
         return None;
     }
@@ -516,7 +511,6 @@ pub(super) fn ruling_of(
         .rev()
         .find(|h| h.action == "ruling")
         .and_then(|h| h.detail.as_deref())
-        .map(quote)
 }
 
 /// What the role that proposed a task hears when the lead or the user
@@ -535,7 +529,7 @@ pub fn proposer_notice(change: &Change) -> Option<(String, String)> {
             .progress
             .last()
             .filter(|_| change.is(ChangeKind::Note))
-            .map(|n| format!(": «{}»", quote(&n.text)))
+            .map(|n| format!(": {}", of_task(&n.text)))
             .unwrap_or_default();
         format!(
             "[Mother Claude · board] Task {} that you proposed ({}) was declined by {who}{why}.",

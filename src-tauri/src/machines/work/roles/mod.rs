@@ -140,6 +140,10 @@ pub const DELIVERABLE_BYTES: &str = "teamDeliverableBytes";
 /// told so in its charter; on a computer without it the role says what it
 /// waits for, as before.
 pub const LATER: &str = "teamLater";
+/// The capability a computer lists when its boards keep what is written on
+/// them whole, or refuse it. A board of one without it cuts a text past its
+/// limits and says nothing: a role here asks there with no longer one.
+pub const WHOLE_TEXTS: &str = "teamWholeTexts";
 /// The capability a computer lists when it checks, for its lead's board,
 /// the files a task of a role that works in place there names to deliver
 /// (`POST /peer/teams/roles/{binding}/deliverables`). Without it such a
@@ -487,6 +491,15 @@ pub fn sets_aside(state: &AppState, machine: &str) -> bool {
     state.machines.store_read(|f| {
         let peer = f.peer(machine);
         peer.is_some_and(|p| p.capabilities.iter().any(|c| c == LATER))
+    })
+}
+
+/// Whether the boards of the paired computer `machine` keep a text whole or
+/// refuse it: it lists [`WHOLE_TEXTS`]. Never assumed.
+pub fn keeps_whole(state: &AppState, machine: &str) -> bool {
+    state.machines.store_read(|f| {
+        let peer = f.peer(machine);
+        peer.is_some_and(|p| p.capabilities.iter().any(|c| c == WHOLE_TEXTS))
     })
 }
 

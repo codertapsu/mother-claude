@@ -234,7 +234,14 @@ long as it takes, `ManageData`; `PendingItem.declinesAt`), then the role
 hears no with Claude Code's reason and goes on — never a question, a plan,
 what Mother Claude asks itself, or a card of a role with prompts; it hears yes
 at once where its user never wants to be asked (`Team.unasked`, *Never ask* in
-"Permissions"). **A task's acceptance criteria are answered
+"Permissions"). **What somebody writes on a board is kept whole or refused**
+(`board::fits`: by its name, its length and the most it may be, which the
+tools' schemas name as `maxLength`), a list with too many items too: never
+cut one without a word. What Mother Claude files itself (`Actor::System`,
+`Actor::Led`) is never refused; only its own quotes, in a packet or a notice,
+are shortened, with a "…" and what reads the whole, and what a role acts on is
+quoted whole. A board on an older computer still cuts: `host::cut_there`
+refuses it here. **A task's acceptance criteria are answered
 one by one** (`task_done` `acceptance`: passed, failed, blocked, notRun,
 the finisher's claim): `done` needs each passed, but only from a finisher
 whose conversation was told (`charter::knows_acceptance`, its slot's

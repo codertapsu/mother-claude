@@ -1441,7 +1441,8 @@ team's: *An account per role*), exactly as for any owned launch
 the git commands that bring its worktree to the code it starts from, when
 it is not there; what to do; the goal on the board it is for, with its
 plan's file and the start of its brief; the result of each task it builds
-on, in short — task_get has the rest; and that the packet is the approved
+on, in short — where one is cut it says which `task_get` has the whole; what
+sent it back from its review, whole; and that the packet is the approved
 plan for the task, which also keeps a planning skill from sending the
 worker back to plan it again),
 or, the lead's, the goals its conversation has not heard of and its pending
@@ -2021,7 +2022,7 @@ A worker reports on the board as before, with four more things to say:
   criteria, and `task_done` answers each by its number: `"acceptance":
   [{"item": 1, "status": "passed", "note": "npm test: 13 passed"}]`, the
   status `passed`, `failed`, `blocked` or `notRun`, the note what showed it
-  (at most 500 characters). Each criterion is answered once; a number the
+  (at most 2,000 characters). Each criterion is answered once; a number the
   task does not have, or answers on a task without criteria, are refused.
   `outcome: "done"` on a task with criteria needs every one answered as
   passed, or the refusal says which did not and that the honest outcome is
@@ -3139,7 +3140,7 @@ out of the audit log.
 | Tool | Who | What |
 |---|---|---|
 | `task_create` | lead; a worker proposes | write a packet for one role (`role`), for any role of a kind (`kind`), or for a team that works for this one (`team`, the lead's: *Teams that work for a team*), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
-| `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
+| `task_list`, `task_get` | everyone | the board (by status, role, kind or goal); one task whole and, for a worker, the brief of its goal |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, set aside until `later` and what you do elsewhere meanwhile (`forUser`), give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, have one that was set aside looked at `now`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
@@ -3153,6 +3154,25 @@ out of the audit log.
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
 | `team_send` | everyone (`to: "all"`, `"<team>/lead"`: the lead) | write to another role, to the lead or to every role (*Team messages*); to the lead of another team of the application (*The leads of an application*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
+
+**What somebody writes is kept whole, or refused** (`board::fits`). Each text
+on the board has a length it may have, which the tools name (`maxLength`): a
+title 200 characters, a task's goal, a summary and a report 8,000, a goal's
+brief 20,000, a note, what a task needs and an answer 4,000, and a criterion,
+a constraint, a concern, a finding or a criterion's note 2,000. A longer one
+is refused by its name, with how long it is and the most it may be, and
+nothing is saved — for a role as for you: whoever builds on half a finding
+does not know that it is half. The same goes for a list with too many items.
+(Evidence is a record: of a command its first 2,000 characters are kept, of
+its output the last; of the files a role says it changed the first 500, as
+Mother Claude reads itself what changed.) Only what Mother Claude puts
+together itself is ever shortened: it then ends in "…", and says what reads
+the whole. A verdict that sends work back reaches its role whole (of its
+findings the first 20,000 characters), a goal's final review quotes the brief
+it is judged by (up to 8,000), and a notice to the lead quotes up to 2,000 of
+each text; to a session started elsewhere a long one goes in parts. A board on
+a computer whose Mother Claude is older (no `teamWholeTexts`) still cuts: a
+role here is refused what it would cut there.
 
 `team_template_propose` is any session's tool, not a team tool: a role
 session's `--allowedTools` does not name it, so a role that calls it is
@@ -3181,7 +3201,7 @@ asked as for any other tool (*A session proposes a template*).
   annotated or ruled on, when what it needs went to the user, and what
   became of its proposals. To an owned session through the owned-session
   message path (queued behind a running turn); to a foreign one through the
-  hooks relay (at most 8,000 bytes). A lead that is not running keeps its
+  hooks relay (in parts, as one takes 8,000 bytes). A lead that is not running keeps its
   notices for its next start, which they bring about.
 * **Every end of a task** — done, failed, cancelled, sent back from review or
   by the gate Mother Claude runs (a failed gate) or escalated — is recorded

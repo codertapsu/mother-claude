@@ -944,18 +944,22 @@ fn a_task_finishes_with_concerns_and_evidence() {
         .unwrap();
     assert_eq!(c.task.status, TaskStatus::Done);
     assert!(logged(&c.task, "status", "todo → done (with concerns)"));
-    // Failed stays failed, with what it said; five concerns at most.
+    // Failed stays failed, with what it said; five concerns at most, and one
+    // too many is refused, never dropped.
     let w5 = worker("w5", "frontend");
     b.claim(5, &w5, &roles(), 10).unwrap();
     let many: Vec<String> = (0..8).map(|i| format!("concern {i}")).collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    let c = b
+    let e = b
         .finish(5, report(&many), Outcome::Failed, true, &w5, 11)
+        .unwrap_err();
+    assert_eq!(e.code(), "invalid_arguments", "{e}");
+    let most = &many[..MAX_CONCERNS];
+    let c = b
+        .finish(5, report(most), Outcome::Failed, true, &w5, 11)
         .unwrap();
     assert_eq!(c.task.status, TaskStatus::Failed);
-    let concerns = &c.task.result.as_ref().unwrap().concerns;
-    assert_eq!(concerns.len(), MAX_CONCERNS);
-    assert_eq!(concerns[0], "concern 0");
+    assert_eq!(c.task.result.as_ref().unwrap().concerns, most);
     // A report without them is written as before.
     let plain = serde_json::to_value(report(&[])).unwrap();
     assert_eq!(plain, serde_json::json!({"summary": "Built it"}));
@@ -1103,7 +1107,8 @@ fn a_finisher_answers_each_acceptance_criterion() {
     // Done with concerns is always honest: kept with the answers, in
     // order, each note cleaned, nothing else a caller sent.
     let mut slow = answer(3, Failed);
-    slow.note = format!("  Took {} s\n", "9".repeat(800));
+    let took = format!("Took {} s", "9".repeat(800));
+    slow.note = format!("  {took}\n");
     slow.extra = [("by".to_string(), json!("w1"))].into();
     let c = b
         .finish_as(
@@ -1125,8 +1130,7 @@ fn a_finisher_answers_each_acceptance_criterion() {
         kept.iter().map(|a| (a.item, a.status)).collect::<Vec<_>>(),
         [(1, Passed), (2, Passed), (3, Failed)]
     );
-    assert!(kept[2].note.starts_with("Took 999"), "{}", kept[2].note);
-    assert_eq!(kept[2].note.chars().count(), ITEM_MAX);
+    assert_eq!(kept[2].note, took, "whole");
     assert!(kept.iter().all(|a| a.extra.is_empty()));
     // So is failed.
     let w2 = worker("w2", "frontend");

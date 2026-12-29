@@ -28,8 +28,10 @@ use super::board::{
     goals_named, it_them, questions_named, suggestions_of, tasks_named, AcceptanceResult,
     AcceptanceStatus, Actor, BoardError, Evidence, FinalState, GoalChangeKind, GoalDraft,
     GoalPatch, GoalStatus, Outcome, QuestionDraft, RemoteWork, Ruling, SuggestionDraft, Task,
-    TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS,
-    MAX_CRITERIA, MAX_DELIVERABLES, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
+    TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, ANSWER_MAX, BRIEF_MAX, FILES_MAX,
+    FILE_REF_MAX, GOAL_MAX, ITEM_MAX, MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA,
+    MAX_DELIVERABLES, MAX_EVIDENCE, MAX_FINDINGS, NEEDS, NOTE_MAX, OPTION_MAX, PLAN_REF_MAX,
+    QUESTION_MAX, REPORT_MAX, SUMMARY_MAX, TITLE_MAX, WHY_MAX,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -476,12 +478,39 @@ async fn task_list(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
 
 async fn task_get(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
     let id = task_id(&args)?;
-    let task = state
+    let (task, goal) = state
         .teams
         .boards
-        .read(&m.team.project, |board| board.get(id).cloned())
+        .read(&m.team.project, |board| {
+            let task = board.get(id)?;
+            // (The lead reads its goals with team_goal.)
+            let mine = task.claimed_by.as_deref() == Some(m.session.as_str());
+            let goal = task.review_of_goal.or(task.goal_id);
+            let goal = goal.filter(|_| mine || !m.binding.lead);
+            Some((task.clone(), goal.and_then(|g| goal_of(board, task, g))))
+        })
         .ok_or_else(|| board_error(BoardError::NotFound(id)))?;
-    Ok(ToolOutput::json(json!({ "task": task })))
+    let mut out = json!({ "task": task });
+    if let Some(goal) = goal {
+        out["goal"] = goal;
+    }
+    Ok(ToolOutput::json(out))
+}
+
+/// Goal `g` as `task_get` gives it with a task of it, whose packet quotes it
+/// in short: its brief whole and, with the review of its whole change, the
+/// verdicts that one has had.
+fn goal_of(board: &super::board::Board, task: &Task, g: u64) -> Option<Value> {
+    let g = board.goal(g)?;
+    let mut out = json!({ "id": g.id, "title": g.title, "status": g.status, "brief": g.brief });
+    if let Some(p) = &g.plan_ref {
+        out["planRef"] = json!(p);
+    }
+    let verdicts = g.review.as_ref().map(|r| &r.verdicts);
+    if let Some(v) = verdicts.filter(|v| task.review_of_goal.is_some() && !v.is_empty()) {
+        out["verdicts"] = json!(v);
+    }
+    Some(out)
 }
 
 async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
@@ -1674,9 +1703,6 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     Ok(ToolOutput::json(out))
 }
 
-/// What of a task's text the leading lead reads with another team's plan.
-const PLAN_TASK_TEXT: usize = 2_000;
-
 /// `team_goal {team, id}`: the leading lead reads a goal of a team that
 /// works for its own, or answers what it waits for — its plan's approval,
 /// its questions — or passes that on to the user (`links::answer`).
@@ -1764,7 +1790,7 @@ async fn led_goal(
             let packets = tasks.map(|t| {
                 json!({ "id": t.id, "title": t.title, "status": t.status, "for": t.for_whom(),
                         "class": t.class, "priority": t.priority,
-                        "goal": clipped(&t.goal, PLAN_TASK_TEXT), "acceptance": t.acceptance,
+                        "goal": t.goal, "acceptance": t.acceptance,
                         "files": t.files, "constraints": t.constraints,
                         "dependsOn": t.depends_on })
             });
@@ -1790,14 +1816,6 @@ async fn led_goal(
     Ok(ToolOutput::json(
         json!({ "team": team.label, "goal": goal }),
     ))
-}
-
-/// `text`, cut to `max` characters.
-fn clipped(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_string(),
-    }
 }
 
 async fn team_request_role(

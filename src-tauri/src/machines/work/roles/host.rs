@@ -1354,6 +1354,43 @@ pub async fn stop_unattended(state: &AppState, now: i64) -> Vec<String> {
 
 // ─── the role's board calls, through the lead ──────────────────────────────────
 
+/// What of a call a board from before [`super::WHOLE_TEXTS`] would cut: the
+/// first text longer than it keeps, by its name, with the most it may be there.
+fn cut_there(tool: &str, args: &Value) -> Option<String> {
+    let long = |v: &Value, max: usize| v.as_str().is_some_and(|s| s.chars().count() > max);
+    let says = |what: String, max: usize| format!("{what} (at most {max} characters there)");
+    let one = |key: &str, what: &str, max: usize| {
+        long(&args[key], max).then(|| says(what.to_string(), max))
+    };
+    let item = |key: &str, text: Option<&str>, what: &str| {
+        let items = args[key].as_array()?;
+        let at = items
+            .iter()
+            .position(|v| long(text.map_or(v, |t| &v[t]), 500))?;
+        Some(says(format!("{what} {}", at + 1), 500))
+    };
+    match tool {
+        "task_create" => one("title", "the title", 200)
+            .or_else(|| one("goal", "the goal", 8_000))
+            .or_else(|| item("acceptance", None, "acceptance criterion"))
+            .or_else(|| item("constraints", None, "constraint")),
+        "task_update" => {
+            // (A set-aside task's note was a line beside its time.)
+            let note = if args["later"].is_null() { 2_000 } else { 500 };
+            one("note", "the note", note)
+                .or_else(|| one("blocked", "what it is blocked on", 2_000))
+                .or_else(|| one("forUser", "what your user does", 500))
+        }
+        "task_done" => one("summary", "the summary", 8_000)
+            .or_else(|| item("concerns", None, "concern"))
+            .or_else(|| item("acceptance", Some("note"), "the note of answer")),
+        "task_review" => one("summary", "the summary", 2_000)
+            .or_else(|| item("findings", Some("text"), "finding"))
+            .or_else(|| item("cannotVerify", None, "what you could not check, item")),
+        _ => None,
+    }
+}
+
 /// A team tool the role session here called: done on the lead's board, on
 /// the lead's computer, with the binding — and for `task_done`, what it did
 /// taken first, so the lead can make it the role's branch (in place: where
@@ -1382,6 +1419,16 @@ pub async fn relay(
                 "The board is on {lead}, whose Mother Claude is older and sets no task aside. Say \
                  what it waits for with task_update (blocked, need: decision): your lead decides \
                  when you go on."
+            ),
+        ));
+    }
+    let cut = cut_there(tool, &args).filter(|_| !super::keeps_whole(state, &r.lead));
+    if let Some(what) = cut {
+        return Err(ToolError::new(
+            "too_long",
+            format!(
+                "The board is on {lead}, whose Mother Claude is older and would cut {what} without \
+                 a word. Nothing was saved. Say it shorter, or split it."
             ),
         ));
     }
@@ -1519,6 +1566,52 @@ fn relayed(v: Value) -> Result<ToolOutput, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A board on a computer from before texts were kept whole cut them: what
+    /// it would cut is named, and nothing it keeps.
+    #[test]
+    fn what_an_older_board_would_cut_is_named() {
+        let text = |n: usize| "é".repeat(n);
+        let cut = |tool: &str, args: Value| cut_there(tool, &args);
+        for (tool, short, long, what) in [
+            (
+                "task_update",
+                json!({ "id": 1, "note": text(2_000), "later": null }),
+                json!({ "id": 1, "note": text(2_001) }),
+                "the note (at most 2000 characters there)",
+            ),
+            (
+                "task_update",
+                json!({ "id": 1, "note": text(500), "later": "1h", "forUser": text(500) }),
+                json!({ "id": 1, "note": text(501), "later": "1h" }),
+                "the note (at most 500 characters there)",
+            ),
+            (
+                "task_done",
+                json!({ "id": 1, "summary": text(8_000), "concerns": [text(500)],
+                        "acceptance": [{ "item": 1, "status": "passed" }] }),
+                json!({ "id": 1, "summary": "In.",
+                        "acceptance": [{ "item": 1, "note": "ok" }, { "item": 2, "note": text(501) }] }),
+                "the note of answer 2 (at most 500 characters there)",
+            ),
+            (
+                "task_review",
+                json!({ "id": 1, "summary": text(2_000), "findings": [{ "text": text(500) }] }),
+                json!({ "id": 1, "findings": [{ "text": "a" }, { "text": text(501) }] }),
+                "finding 2 (at most 500 characters there)",
+            ),
+            (
+                "task_create",
+                json!({ "title": text(200), "goal": text(8_000), "acceptance": [text(500)] }),
+                json!({ "title": "x", "goal": "y", "constraints": [text(501)] }),
+                "constraint 1 (at most 500 characters there)",
+            ),
+        ] {
+            assert_eq!(cut(tool, short), None, "{tool}");
+            assert_eq!(cut(tool, long).as_deref(), Some(what), "{tool}");
+        }
+        assert_eq!(cut("team_send", json!({ "message": text(9_000) })), None);
+    }
 
     fn spec() -> RoleSpec {
         RoleSpec {

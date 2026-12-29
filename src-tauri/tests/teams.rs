@@ -4538,7 +4538,38 @@ async fn a_session_started_elsewhere_hears_a_long_charter_in_relays_that_fit() {
         rest.push('\n');
     }
     assert_eq!(rest, own);
-    assert!(!relayed.iter().any(|m| m.contains("cut short")));
+
+    // So does a long task: every line of it, and how to report at its end.
+    let lines: Vec<String> = (1..=160)
+        .map(|i| format!("{i}. Read what the customer wrote, and say why."))
+        .collect();
+    let (s, t) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &desk,
+            Some(
+                json!({ "title": "Read the tickets", "goal": lines.join("\n"),
+                         "role": "researcher" }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    launcher::tick(&f.st).await;
+    let packet: Vec<String> = hooks::queued(&f.st, terminal)
+        .into_iter()
+        .skip(relayed.len())
+        .map(|m| m.text)
+        .collect();
+    assert!(packet.len() > 1, "{packet:?}");
+    assert!(packet.iter().all(|m| m.len() <= 7_600));
+    assert!(packet[0].starts_with("[Mother Claude · assignment] Task 1: Read the tickets"));
+    assert!(packet[1].starts_with("[Mother Claude · message] Part 2 of "));
+    for line in &lines {
+        assert!(packet.iter().any(|m| m.contains(line)), "{line}");
+    }
+    let last = packet.last().unwrap();
+    assert!(last.contains("finish with task_done"), "{last}");
 }
 
 /// A role may run under an account of its own (docs/TEAMS.md "An account
@@ -6251,7 +6282,8 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     );
 
     // ── its plan ──
-    let task = json!({ "title": "The form", "goal": "A card form.", "role": "dev", "goalId": 1 });
+    let packet = format!("A card form. {}The end.", "It says why. ".repeat(400));
+    let task = json!({ "title": "The form", "goal": packet, "role": "dev", "goalId": 1 });
     let out = json_of(&there("task_create", task).await);
     assert!(
         out["waits"]
@@ -6290,7 +6322,7 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     let read = json!({ "team": "shop-pay", "id": 1 });
     let plan = json_of(&here("team_goal", read.clone()).await);
     assert_eq!(plan["yoursToAnswer"], true);
-    assert_eq!(plan["tasks"][0]["goal"], "A card form.");
+    assert_eq!(plan["tasks"][0]["goal"], packet, "a plan is read whole");
     let state = json_of(&here("team_status", json!({ "team": "shop-pay" })).await);
     assert_eq!(state["goals"][0]["title"], "Pay", "{state}");
     assert_eq!(state["moves"][0]["who"], "team", "{state}");
@@ -7767,6 +7799,18 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
         f.role_session(&team_id, "frontend").is_some()
     })
     .await;
+    // It reads its task whole, with the brief of the goal it is for, which its
+    // packet quotes in short; the lead has its goals from team_goal.
+    let fe = f.role_session(&team_id, "frontend").unwrap();
+    let get = json!({ "id": task_id });
+    let whole = json_of(&f.tool(Some(&fe), "task_get", get.clone()).await);
+    assert_eq!(whole["task"]["goal"], "A form that signs in.", "{whole}");
+    assert_eq!(
+        whole["goal"]["brief"],
+        "Build the login page.\n\nWith a reset link."
+    );
+    let whole = json_of(&f.tool(Some(&lead), "task_get", get).await);
+    assert!(whole.get("goal").is_none(), "{whole}");
 
     // ── a goal the user adds while it runs reaches it once, whole ──
     let (s, g2) = f

@@ -91,16 +91,24 @@ pub const MAX_TASKS: usize = 2000;
 pub const MAX_NOTES: usize = 50;
 /// History entries kept per task (the newest).
 pub const MAX_HISTORY: usize = 100;
-const TITLE_MAX: usize = 200;
-const GOAL_MAX: usize = 8000;
-const ITEM_MAX: usize = 500;
+/// The longest title of a task or a goal.
+pub const TITLE_MAX: usize = 200;
+/// The longest goal of a task: what and why.
+pub const GOAL_MAX: usize = 8000;
+/// The longest item of a list (a criterion, a constraint, a concern, a finding)
+/// and the longest line said beside something else. What is longer is refused
+/// ([`fits`]), never cut.
+pub const ITEM_MAX: usize = 2000;
 const ITEMS_MAX: usize = 50;
 /// A task's acceptance criteria, at most: as many answers as a finisher
 /// may give.
 pub const MAX_CRITERIA: usize = ITEMS_MAX;
-const FILES_MAX: usize = 500;
-const NOTE_MAX: usize = 2000;
-const SUMMARY_MAX: usize = 8000;
+/// The files a packet names, at most.
+pub const FILES_MAX: usize = 500;
+/// The longest note, and the longest question of a task.
+pub const NOTE_MAX: usize = 4000;
+/// The longest summary of a result or a verdict.
+pub const SUMMARY_MAX: usize = 8000;
 /// The longest brief of a goal (the team's brief is its first).
 pub const BRIEF_MAX: usize = 20_000;
 /// Goals kept per board; beyond it the oldest ended ones that no task names
@@ -111,8 +119,10 @@ pub const MAX_GOALS: usize = 200;
 pub const MAX_OPEN_GOALS: usize = 50;
 /// The longest title a goal made from a brief gets (its first line).
 const GOAL_TITLE_FROM_BRIEF: usize = 120;
-const REPORT_MAX: usize = 8000;
-const PLAN_REF_MAX: usize = 500;
+/// The longest report of a goal.
+pub const REPORT_MAX: usize = 8000;
+/// The longest place of a plan (a path in the repository).
+pub const PLAN_REF_MAX: usize = 500;
 /// The longest pull request address a goal keeps.
 const PULL_REQUEST_MAX: usize = 500;
 /// The most tasks one task may depend on.
@@ -134,8 +144,10 @@ pub const MAX_FINDINGS: usize = 30;
 /// What a reviewer could not verify, at most (items).
 pub const MAX_CANNOT_VERIFY: usize = 10;
 /// The longest file a finding names.
-const FILE_REF_MAX: usize = 300;
-const CMD_MAX: usize = 500;
+pub const FILE_REF_MAX: usize = 300;
+/// The longest branch a result names.
+const BRANCH_MAX: usize = 500;
+const CMD_MAX: usize = 2000;
 /// The rounds of fix tasks a goal's final review asks for before the lead
 /// rules: its second request for changes waits for the lead's ruling.
 pub const FINAL_FIX_ROUNDS: u8 = 1;
@@ -146,15 +158,15 @@ const SYSTEM: &str = "Mother Claude";
 /// A role's proposals waiting for the lead or the user at once, at most.
 pub const MAX_OPEN_PROPOSALS: usize = 5;
 /// The longest question the lead asks on a goal.
-const QUESTION_MAX: usize = 1000;
+pub const QUESTION_MAX: usize = 1000;
 /// The longest option a question offers.
-const OPTION_MAX: usize = 200;
+pub const OPTION_MAX: usize = 200;
 /// The options one question offers, at most.
 pub const MAX_OPTIONS: usize = 6;
 /// The longest reason a question gives: what its answer changes.
-const WHY_MAX: usize = 1000;
+pub const WHY_MAX: usize = 1000;
 /// The longest answer in words.
-const ANSWER_MAX: usize = 4000;
+pub const ANSWER_MAX: usize = 4000;
 /// The questions of a goal that wait for the user at once, at most.
 pub const MAX_OPEN_QUESTIONS: usize = 12;
 /// The questions a goal keeps, answered or not.

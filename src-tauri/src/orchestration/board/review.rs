@@ -267,8 +267,16 @@ impl VerdictDraft {
                 "At most {MAX_FINDINGS} findings: give the ones that matter most."
             )));
         }
+        fits("The summary", &self.summary, SUMMARY_MAX)?;
         let mut findings = Vec::new();
-        for f in &self.findings {
+        for (n, f) in self.findings.iter().enumerate() {
+            fits(&format!("Finding {}", n + 1), &f.text, ITEM_MAX)?;
+            let file = f.file.as_deref().unwrap_or_default();
+            fits(
+                &format!("The file of finding {}", n + 1),
+                file,
+                FILE_REF_MAX,
+            )?;
             let severity = match f.severity.trim() {
                 "critical" => Severity::Critical,
                 "important" => Severity::Important,
@@ -308,7 +316,14 @@ impl VerdictDraft {
                 "Say what you could not check in at most {MAX_CANNOT_VERIFY} items."
             )));
         }
-        let cannot_verify = clean_list(&self.cannot_verify, MAX_CANNOT_VERIFY, ITEM_MAX);
+        let open = &self.cannot_verify;
+        all_fit(
+            "What you could not check, item",
+            open,
+            MAX_CANNOT_VERIFY,
+            ITEM_MAX,
+        )?;
+        let cannot_verify = clean_list(open, MAX_CANNOT_VERIFY, ITEM_MAX);
         let critical = findings.iter().any(|f| f.severity == Severity::Critical);
         let important = findings.iter().any(|f| f.severity == Severity::Important);
         match verdict {
@@ -1068,7 +1083,7 @@ impl Board {
             round: state.as_ref().map_or(0, |s| s.round),
             verdict,
             spec,
-            summary: clean(&draft.summary, NOTE_MAX),
+            summary: clean(&draft.summary, SUMMARY_MAX),
             findings,
             cannot_verify,
             head: work.work.as_ref().and_then(|w| w.head.clone()),

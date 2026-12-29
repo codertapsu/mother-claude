@@ -618,8 +618,10 @@ fn task_fields(task: &RoutineTask) -> Option<String> {
 /// scratch board checks it as the real one would.
 fn task_takes(roster: &[RoleRef], task: &RoutineTask) -> Result<(), super::board::BoardError> {
     let mut scratch = super::board::Board::default();
+    let draft = task.draft();
+    draft.fits()?;
     scratch
-        .create(task.draft(), &super::board::Actor::System, roster, now_ms())
+        .create(draft, &super::board::Actor::System, roster, now_ms())
         .map(|_| ())
 }
 

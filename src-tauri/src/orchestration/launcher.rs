@@ -2974,12 +2974,20 @@ mod tests {
         );
         let quoted = p.split('«').nth(1).unwrap().split('»').next().unwrap();
         assert!(quoted.ends_with('…') && quoted.chars().count() <= PACKET_BRIEF_MAX + 1);
+        // (Where it is cut, it says what reads the whole.)
+        assert!(
+            p.contains("…» (task_get {\"id\": 2} has the whole)\n"),
+            "{p}"
+        );
         // What it builds on, each result in short with its branch.
         assert!(
             p.contains("\nIt builds on:\n- Task 1, The API (backend, done): «The API is in: POST /login. Detail."),
             "{p}"
         );
-        assert!(p.contains("…» Branch: worktree-backend.\n"), "{p}");
+        assert!(
+            p.contains("…» (task_get {\"id\": 1} has the whole) Branch: worktree-backend.\n"),
+            "{p}"
+        );
         assert!(
             p.ends_with(
                 "\nThis packet is the approved plan for this task. Priority P2. It is claimed for \
@@ -3171,6 +3179,65 @@ mod tests {
         let bytes = serde_json::to_vec(&long).unwrap().len();
         assert!(bytes <= MAX_AGENTS_BYTES && bytes > MAX_AGENTS_BYTES - 41_000);
         assert_eq!(ids(&long).len(), 6);
+    }
+
+    /// What a role acts on reaches it whole: the verdict that sent its work
+    /// back, and the brief a whole change is judged by. Past what a message
+    /// can take, it says where the rest is.
+    #[test]
+    fn what_a_role_acts_on_reaches_it_whole() {
+        use super::super::board::{Finding, Goal, Severity, Verdict, VerdictKind};
+        let finding = |n: usize| Finding {
+            severity: Severity::Important,
+            text: format!("{n}: {}", "It waits. ".repeat(150).trim_end()),
+            ..Default::default()
+        };
+        let verdict = |summary: usize, findings: usize| Verdict {
+            verdict: VerdictKind::Changes,
+            by: "checker".into(),
+            summary: "Too slow. ".repeat(summary / 10).trim_end().into(),
+            findings: (1..=findings).map(finding).collect(),
+            ..Default::default()
+        };
+        let v = verdict(3_500, 12);
+        let back = packet::sent_back(&v, 7);
+        assert!(back.contains(&format!("by checker: «{}».\n", v.summary)));
+        assert!(v.findings.iter().all(|f| back.contains(&f.text)));
+        assert!(!back.contains("task_get"), "nothing is missing");
+
+        let v = verdict(7_900, 20);
+        let back = packet::sent_back(&v, 7);
+        assert!(back.contains(&format!("«{}».", v.summary)));
+        assert!(back.contains("… and 7 more (task_get has every finding)."));
+        // Another team's lead reads no board but its own: every one.
+        let all = packet::every_finding(&v);
+        assert!(v.findings.iter().all(|f| all.contains(&f.text)));
+        assert!(!all.contains("more"), "{all}");
+
+        let mut b = Board::new("/p");
+        let brief = format!("Pages:\n- {}The end.", "Users sign in. ".repeat(400));
+        b.goals.push(Goal {
+            id: 1,
+            title: "Login".into(),
+            brief: brief.clone(),
+            ..Default::default()
+        });
+        let review = Task {
+            id: 9,
+            review_of_goal: Some(1),
+            ..Default::default()
+        };
+        let p = packet(&review, &b);
+        assert!(
+            p.contains(&format!("\n«{brief}»\n")),
+            "in its own lines: {p}"
+        );
+        b.goals[0].brief = "Users sign in. ".repeat(600);
+        let p = packet(&review, &b);
+        assert!(
+            p.contains("…» (task_get {\"id\": 9} has the whole)\n"),
+            "{p}"
+        );
     }
 
     #[test]

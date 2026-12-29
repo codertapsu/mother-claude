@@ -432,7 +432,7 @@ impl Board {
             f.handed = None;
             f.asked = Some(Asked {
                 at: now,
-                text: clean(text, BRIEF_MAX),
+                text: clean(text, usize::MAX),
             });
         }
         change.goal = goal.clone();

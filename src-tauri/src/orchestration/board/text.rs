@@ -1,5 +1,7 @@
 //! Text as the board keeps and says it.
 
+use super::BoardError;
+
 /// The last `max` characters of `s`, cleaned as the board keeps text
 /// ([`clean`] keeps the first ones).
 pub(super) fn tail_of(s: &str, max: usize) -> String {
@@ -83,13 +85,64 @@ pub fn unmarked(text: &str) -> String {
 }
 
 /// Text as the board keeps it: control characters out (line breaks and
-/// tabs stay), trimmed, at most `max` characters.
+/// tabs stay), trimmed, at most `max` characters, the last a "…" where it is
+/// cut. Only what Mother Claude puts together itself is ever cut: what a role
+/// or a person wrote [`fits`] first.
 pub fn clean(s: &str, max: usize) -> String {
     let kept: String = s
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect();
-    kept.trim().chars().take(max).collect()
+    let kept = kept.trim();
+    if kept.chars().count() <= max {
+        return kept.to_string();
+    }
+    let cut: String = kept.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Refuses a text longer than the board keeps, by its name (`what`, as a
+/// sentence begins), rather than drop its end unsaid: whoever builds on half a
+/// finding does not know that it is half.
+pub fn fits(what: &str, s: &str, max: usize) -> Result<(), BoardError> {
+    let n = clean(s, usize::MAX).chars().count();
+    if n <= max {
+        return Ok(());
+    }
+    Err(BoardError::Invalid(format!(
+        "{what} is {n} characters: at most {max}. Nothing was saved. Say it shorter, split it, \
+         or name a file its reader has for the rest."
+    )))
+}
+
+/// [`fits`], for each of a list (`one`: what an item is called), which has at
+/// most `most`.
+pub(super) fn all_fit(
+    one: &str,
+    items: &[String],
+    most: usize,
+    max: usize,
+) -> Result<(), BoardError> {
+    let n = items.iter().filter(|s| !s.trim().is_empty()).count();
+    if n > most {
+        return Err(BoardError::Invalid(format!(
+            "{one}: {n} are given, and the board keeps {most}. Nothing was saved. Give the ones \
+             that matter most, or put several in one."
+        )));
+    }
+    let mut each = items.iter().enumerate();
+    each.try_for_each(|(i, s)| fits(&format!("{one} {}", i + 1), s, max))
+}
+
+/// `text` on one line, and whether it was longer than `max` characters: then
+/// it is its beginning, with a "…".
+pub fn one_line(text: &str, max: usize) -> (String, bool) {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return (one, false);
+    }
+    let cut: String = one.chars().take(max).collect();
+    (format!("{}…", cut.trim_end()), true)
 }
 
 pub(super) fn clean_list(items: &[String], max_items: usize, max_len: usize) -> Vec<String> {

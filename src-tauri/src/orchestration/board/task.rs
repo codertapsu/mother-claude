@@ -225,6 +225,7 @@ fn answers_of(
                 "Criterion {item} is answered twice: answer each one once."
             )));
         }
+        fits(&format!("The note on criterion {item}"), &a.note, ITEM_MAX)?;
         out.push(AcceptanceResult {
             item,
             status: a.status,
@@ -1188,6 +1189,22 @@ pub struct TaskDraft {
     pub parent: Option<u64>,
 }
 
+impl TaskDraft {
+    /// Refused when a text of it is longer than the board keeps ([`fits`]).
+    pub fn fits(&self) -> Result<(), BoardError> {
+        fits("The title", &self.title, TITLE_MAX)?;
+        fits("The goal", &self.goal, GOAL_MAX)?;
+        all_fit(
+            "Acceptance criterion",
+            &self.acceptance,
+            ITEMS_MAX,
+            ITEM_MAX,
+        )?;
+        all_fit("Constraint", &self.constraints, ITEMS_MAX, ITEM_MAX)?;
+        all_fit("File", &self.files, FILES_MAX, ITEM_MAX)
+    }
+}
+
 /// A draft without a class gets one from the scheduler's classifier (its
 /// keyword rules, or Claude Haiku when you switched that on), when it finds
 /// one: the router then gives the task its class's model (docs/ROUTING.md).
@@ -1256,6 +1273,26 @@ pub struct TaskPatch {
 }
 
 impl TaskPatch {
+    /// Refused when a text of it is longer than the board keeps ([`fits`]).
+    fn fits(&self) -> Result<(), BoardError> {
+        let text = |what: &str, s: &Option<String>, max: usize| match s {
+            Some(s) => fits(what, s, max),
+            None => Ok(()),
+        };
+        text("The title", &self.title, TITLE_MAX)?;
+        text("The goal", &self.goal, GOAL_MAX)?;
+        text("The note", &self.note, NOTE_MAX)?;
+        text("What it is blocked on (blocked)", &self.blocked, NOTE_MAX)?;
+        text("What your user does (forUser)", &self.for_user, ITEM_MAX)?;
+        let list = |one: &str, items: &Option<Vec<String>>, most: usize| match items {
+            Some(items) => all_fit(one, items, most, ITEM_MAX),
+            None => Ok(()),
+        };
+        list("Acceptance criterion", &self.acceptance, ITEMS_MAX)?;
+        list("Constraint", &self.constraints, ITEMS_MAX)?;
+        list("File", &self.files, FILES_MAX)
+    }
+
     /// It clears the task's blocked text (`blocked: ""`): from the lead or
     /// the user, a worker's proposal accepted.
     pub fn unblocks(&self) -> bool {
@@ -1347,6 +1384,13 @@ impl Board {
             _ => None,
         };
         check_team_draft(&draft, proposer.is_some())?;
+        // (A routine's is checked as it is saved; one saved before that was so
+        // is filed as it stands.)
+        let filed = *actor == Actor::System;
+        if !filed {
+            draft.fits()?;
+        }
+        let most = |max: usize| if filed { usize::MAX } else { max };
         let title = clean(&draft.title, TITLE_MAX);
         if title.is_empty() {
             return Err(BoardError::Invalid("A task needs a title.".into()));
@@ -1401,8 +1445,8 @@ impl Board {
         let mut task = Task {
             id,
             title,
-            goal: clean(&draft.goal, GOAL_MAX),
-            acceptance: clean_list(&draft.acceptance, ITEMS_MAX, ITEM_MAX),
+            goal: clean(&draft.goal, most(GOAL_MAX)),
+            acceptance: clean_list(&draft.acceptance, most(ITEMS_MAX), most(ITEM_MAX)),
             role: role.map(str::to_string),
             kind: kind.map(str::to_string),
             team: draft.for_team,
@@ -1415,7 +1459,7 @@ impl Board {
             status: TaskStatus::Todo,
             files: clean_list(&draft.files, FILES_MAX, ITEM_MAX),
             deliverables,
-            constraints: clean_list(&draft.constraints, ITEMS_MAX, ITEM_MAX),
+            constraints: clean_list(&draft.constraints, most(ITEMS_MAX), most(ITEM_MAX)),
             model_override: draft.model,
             created_at: now,
             updated_at: now,
@@ -2001,6 +2045,10 @@ impl Board {
         rule: &ReviewRule,
         now: i64,
     ) -> Result<Change, BoardError> {
+        // (What Mother Claude says itself is cut where it must be.)
+        if !matches!(actor, Actor::System | Actor::Led(_)) {
+            patch.fits()?;
+        }
         let manages = actor.manages();
         let unblock = patch.unblocks();
         // A worker's proposal: the lead's or the user's unblock accepts it.
@@ -2529,7 +2577,7 @@ impl Board {
                 // the note, and what its user does for it.
                 let kept = task.aside().and_then(|w| w.note.clone());
                 let kept = kept.or(looked.map(|l| l.note));
-                let note = patch.note.as_deref().map(|t| clean(t, ITEM_MAX));
+                let note = patch.note.as_deref().map(|t| clean(t, NOTE_MAX));
                 let note = note.filter(|t| !t.is_empty()).or(kept).unwrap_or_default();
                 let line = line.filter(|l| !l.is_empty());
                 let told = task.told_user.as_ref().map(|t| &t.line);
@@ -2772,13 +2820,25 @@ impl Board {
                 task.status.as_str()
             )));
         }
-        let summary = clean(&report.summary, SUMMARY_MAX);
+        if !team {
+            fits("The summary", &report.summary, SUMMARY_MAX)?;
+            all_fit("Concern", &report.concerns, MAX_CONCERNS, ITEM_MAX)?;
+            fits(
+                "The branch",
+                report.branch.as_deref().unwrap_or_default(),
+                BRANCH_MAX,
+            )?;
+        }
+        // (Another team's work: its report as it was given there, and what
+        // Mother Claude says with it.)
+        let most = |max: usize| if team { usize::MAX } else { max };
+        let summary = clean(&report.summary, most(SUMMARY_MAX));
         if summary.is_empty() {
             return Err(BoardError::Invalid(
                 "Say what was done (or why it failed) in the summary.".into(),
             ));
         }
-        let concerns = clean_list(&report.concerns, MAX_CONCERNS, ITEM_MAX);
+        let concerns = clean_list(&report.concerns, most(MAX_CONCERNS), most(ITEM_MAX));
         // Concerns said are concerns reviewed.
         let outcome = match outcome {
             Outcome::Done if !concerns.is_empty() => Outcome::DoneWithConcerns,
@@ -2863,7 +2923,7 @@ impl Board {
             summary,
             branch: report
                 .branch
-                .map(|b| clean(&b, 200))
+                .map(|b| clean(&b, BRANCH_MAX))
                 .filter(|b| !b.is_empty()),
             changed_files: clean_list(&report.changed_files, FILES_MAX, ITEM_MAX),
             // Its own claim, unless Mother Claude's run decides.

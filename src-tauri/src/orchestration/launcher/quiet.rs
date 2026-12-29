@@ -34,7 +34,7 @@ pub fn result_asked(t: &Task) -> String {
         format!(
             "while it still waits for what it was set aside for («{}»), set it aside again with \
              task_update {{\"id\": {id}, \"later\": \"30m\", \"note\": …}}{}; ",
-            super::packet::excerpt(&l.note, 300),
+            super::packet::whole(&l.note),
             super::packet::theirs(t)
         )
     });

@@ -33,9 +33,9 @@ pub(super) fn ruling_property() -> Value {
         "type": "object",
         "description": "Lead: what you decided rather than let the work stall, recorded on the board for your user (a goal's rulings are listed with its report).",
         "properties": {
-            "decided": { "type": "string", "description": "What you decided." },
-            "why": { "type": "string", "description": "Why: what you weighed." },
-            "costIfWrong": { "type": "string", "description": "What it costs if it is wrong, and how it would be undone." }
+            "decided": { "type": "string", "maxLength": ITEM_MAX, "description": "What you decided." },
+            "why": { "type": "string", "maxLength": NOTE_MAX, "description": "Why: what you weighed." },
+            "costIfWrong": { "type": "string", "maxLength": ITEM_MAX, "description": "What it costs if it is wrong, and how it would be undone." }
         },
         "required": ["decided", "why", "costIfWrong"],
         "additionalProperties": false
@@ -72,17 +72,17 @@ pub fn definitions() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "One line: what to do." },
-                    "goal": { "type": "string", "description": "What and why, and what done looks like." },
-                    "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Checks the result must pass." },
+                    "title": { "type": "string", "maxLength": TITLE_MAX, "description": "One line: what to do." },
+                    "goal": { "type": "string", "maxLength": GOAL_MAX, "description": "What and why, and what done looks like." },
+                    "acceptance": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CRITERIA, "description": "Checks the result must pass." },
                     "role": { "type": "string", "description": "The role that does it (a role id from team_roles)." },
                     "kind": { "type": "string", "description": "Instead of role: any role of this kind (team_roles lists each role's kind)." },
                     "team": { "type": "string", "description": "Instead of role, the lead's: a team that works for this one, by its label (team_roles lists them). The task becomes a goal on that team's board: it plans, does and reviews the work itself, then hands it over." },
                     "class": { "type": "string", "enum": classes, "description": "What kind of work it is (picks the model)." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
-                    "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
+                    "files": { "type": "array", "items": { "type": "string" }, "maxItems": FILES_MAX, "description": "Files to read or change, relative to the project." },
                     "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, relative to its role's checkout (its worktree, else its folder), with / between folders: at its task_done Mother Claude checks that each is there, not empty and changed by the task, and outcome \"done\" is refused while one is not." },
-                    "constraints": { "type": "array", "items": { "type": "string" } },
+                    "constraints": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CRITERIA },
                     "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
                     "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done and its work merged." },
                     "parent": { "type": "integer", "minimum": 1, "description": "A worker's proposal: the task you hold that it comes from (by default the one you hold)." }
@@ -120,7 +120,8 @@ pub fn definitions() -> Vec<ToolDef> {
             name: "task_get".into(),
             title: Some("Read a task".into()),
             description: "One task's whole packet (goal, acceptance criteria, files, \
-                constraints), its progress notes, result and history."
+                constraints), its progress notes, result, verdicts and history, and the brief \
+                of the goal it is for."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -176,19 +177,19 @@ pub fn definitions() -> Vec<ToolDef> {
                 "properties": {
                     "id": id_property(),
                     "status": { "type": "string", "enum": ["todo", "in_progress", "done", "failed", "cancelled"] },
-                    "note": { "type": "string" },
-                    "blocked": { "type": "string" },
+                    "note": { "type": "string", "maxLength": NOTE_MAX },
+                    "blocked": { "type": "string", "maxLength": NOTE_MAX },
                     "later": { "type": "string", "description": "With note: how long until it is looked at again, \"5m\" to \"7d\" (\"30m\", \"2h\", \"1h30m\"). \"now\" ends it early: your own, or as the lead a worker's." },
-                    "forUser": { "type": "string", "description": "With later, when it waits for your user to do something elsewhere: what, in one line, with the address when there is one. They read it under What needs you, are told once, and have nothing to answer. It stays there while you set the task aside again, until you send another, or \"\" once it is done." },
+                    "forUser": { "type": "string", "maxLength": ITEM_MAX, "description": "With later, when it waits for your user to do something elsewhere: what, in one line, with the address when there is one. They read it under What needs you, are told once, and have nothing to answer. It stays there while you set the task aside again, until you send another, or \"\" once it is done." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "role": { "type": "string" },
                     "kind": { "type": "string", "description": "For any role of this kind instead of one role (nobody holds it then)." },
-                    "title": { "type": "string" },
-                    "goal": { "type": "string" },
-                    "acceptance": { "type": "array", "items": { "type": "string" } },
-                    "files": { "type": "array", "items": { "type": "string" } },
+                    "title": { "type": "string", "maxLength": TITLE_MAX },
+                    "goal": { "type": "string", "maxLength": GOAL_MAX },
+                    "acceptance": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CRITERIA },
+                    "files": { "type": "array", "items": { "type": "string" }, "maxItems": FILES_MAX },
                     "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, the whole list ([] for none)." },
-                    "constraints": { "type": "array", "items": { "type": "string" } },
+                    "constraints": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CRITERIA },
                     "class": { "type": "string", "enum": classes },
                     "escalate": { "type": "boolean" },
                     "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },
@@ -226,9 +227,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "id": id_property(),
-                    "summary": { "type": "string" },
+                    "summary": { "type": "string", "maxLength": SUMMARY_MAX },
                     "outcome": { "type": "string", "enum": ["done", "doneWithConcerns", "failed"] },
-                    "concerns": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CONCERNS, "description": "What is not right, or what you are not sure of: a sentence each." },
+                    "concerns": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CONCERNS, "description": "What is not right, or what you are not sure of: a sentence each." },
                     "evidence": {
                         "type": "array",
                         "maxItems": MAX_EVIDENCE,
@@ -252,7 +253,7 @@ pub fn definitions() -> Vec<ToolDef> {
                             "properties": {
                                 "item": { "type": "integer", "minimum": 1, "description": "The criterion's number in the task's list, 1 first." },
                                 "status": { "type": "string", "enum": ["passed", "failed", "blocked", "notRun"] },
-                                "note": { "type": "string", "description": "What showed it: the command and what it printed, or where you looked." }
+                                "note": { "type": "string", "maxLength": ITEM_MAX, "description": "What showed it: the command and what it printed, or where you looked." }
                             },
                             "required": ["item", "status"],
                             "additionalProperties": false
@@ -340,7 +341,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "team": { "type": "string", "description": "With goal: the team whose goal it is, one that works for yours (its label)." },
                     "verdict": { "type": "string", "enum": ["approve", "changes"] },
                     "spec": { "type": "string", "enum": ["ok", "missing", "extra"], "description": "Does it do what its packet asks (ok when left out)." },
-                    "summary": { "type": "string", "description": "Your verdict in a few sentences." },
+                    "summary": { "type": "string", "maxLength": SUMMARY_MAX, "description": "Your verdict in a few sentences." },
                     "findings": {
                         "type": "array",
                         "maxItems": MAX_FINDINGS,
@@ -348,15 +349,15 @@ pub fn definitions() -> Vec<ToolDef> {
                             "type": "object",
                             "properties": {
                                 "severity": { "type": "string", "enum": ["critical", "important", "minor"] },
-                                "file": { "type": "string", "description": "The file, relative to its role's folder." },
+                                "file": { "type": "string", "maxLength": FILE_REF_MAX, "description": "The file, relative to its role's folder." },
                                 "line": { "type": "integer", "minimum": 1 },
-                                "text": { "type": "string", "description": "What is wrong, and what would fix it." }
+                                "text": { "type": "string", "maxLength": ITEM_MAX, "description": "What is wrong, and what would fix it." }
                             },
                             "required": ["severity", "text"],
                             "additionalProperties": false
                         }
                     },
-                    "cannotVerify": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CANNOT_VERIFY, "description": "What you could not check, and why." },
+                    "cannotVerify": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CANNOT_VERIFY, "description": "What you could not check, and why." },
                     "ruling": ruling_property(),
                     "head": { "type": "string", "description": "The commit you read: the head task_diff gave you." }
                 },
@@ -452,14 +453,14 @@ pub fn definitions() -> Vec<ToolDef> {
                     "id": { "type": ["integer", "string"], "description": "The goal's number; leave it out to set a new goal." },
                     "team": { "type": "string", "description": "With id: a goal of this team, one that works for yours (its label). Only status active, planRev, note, answers and askUser go with it." },
                     "planRev": { "type": "string", "description": "With team and status active: the plan's revision as you read it (planRev): the approval is refused once the plan has changed since." },
-                    "note": { "type": "string", "description": "With team: its plan goes back with what to change." },
-                    "answers": { "type": "array", "maxItems": 12, "description": "With team: your answers to its questions, each by its number: the options picked (from 1), and your words.", "items": { "type": "object", "properties": { "question": { "type": "integer", "minimum": 1 }, "picked": { "type": "array", "items": { "type": "integer", "minimum": 1 } }, "text": { "type": "string" } }, "required": ["question"], "additionalProperties": false } },
+                    "note": { "type": "string", "maxLength": NOTE_MAX, "description": "With team: its plan goes back with what to change." },
+                    "answers": { "type": "array", "maxItems": 12, "description": "With team: your answers to its questions, each by its number: the options picked (from 1), and your words.", "items": { "type": "object", "properties": { "question": { "type": "integer", "minimum": 1 }, "picked": { "type": "array", "items": { "type": "integer", "minimum": 1 } }, "text": { "type": "string", "maxLength": ANSWER_MAX } }, "required": ["question"], "additionalProperties": false } },
                     "askUser": { "type": "boolean", "description": "With team: true passes what the goal waits for on to your user." },
-                    "title": { "type": "string", "description": "One line: what the goal is." },
-                    "brief": { "type": "string", "description": "What it is for, and what done looks like." },
+                    "title": { "type": "string", "maxLength": TITLE_MAX, "description": "One line: what the goal is." },
+                    "brief": { "type": "string", "maxLength": BRIEF_MAX, "description": "What it is for, and what done looks like." },
                     "status": { "type": "string", "enum": ["planning", "active", "done", "cancelled"] },
-                    "planRef": { "type": "string", "description": "Where its plan is written: a path in the repository." },
-                    "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." },
+                    "planRef": { "type": "string", "maxLength": PLAN_REF_MAX, "description": "Where its plan is written: a path in the repository." },
+                    "report": { "type": "string", "maxLength": REPORT_MAX, "description": "What came of it: a goal is closed as done with one." },
                     "pullRequest": { "type": "string", "description": "With status done, when the team's work goes to a pull request: its address (https://…)." },
                     "ruling": ruling_property(),
                     "ask": {
@@ -469,11 +470,11 @@ pub fn definitions() -> Vec<ToolDef> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "text": { "type": "string" },
-                                "options": { "type": "array", "items": { "type": "string" }, "maxItems": 6 },
+                                "text": { "type": "string", "maxLength": QUESTION_MAX },
+                                "options": { "type": "array", "items": { "type": "string", "maxLength": OPTION_MAX }, "maxItems": 6 },
                                 "multi": { "type": "boolean" },
                                 "freeText": { "type": "boolean" },
-                                "why": { "type": "string" },
+                                "why": { "type": "string", "maxLength": WHY_MAX },
                                 "recommended": { "type": "integer", "minimum": 1 }
                             },
                             "required": ["text", "why"],

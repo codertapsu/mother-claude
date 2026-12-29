@@ -357,17 +357,18 @@ pub fn title_of(brief: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or_default();
-    let title = clean(line, GOAL_TITLE_FROM_BRIEF);
-    if line.chars().count() > GOAL_TITLE_FROM_BRIEF {
-        format!("{}…", title.trim_end())
-    } else {
-        title
-    }
+    clean(line, GOAL_TITLE_FROM_BRIEF)
+}
+
+/// Whether the board keeps `brief` whole, as somebody wrote it.
+pub fn brief_fits(brief: &str) -> Result<(), BoardError> {
+    fits("The brief", brief, BRIEF_MAX)
 }
 
 /// A plan's place as a goal keeps it: one line, at most [`PLAN_REF_MAX`]
 /// characters; empty: none.
 pub(super) fn plan_ref(raw: &str) -> Result<Option<String>, BoardError> {
+    fits("The plan's place (planRef)", raw, PLAN_REF_MAX)?;
     let p = clean(raw, PLAN_REF_MAX);
     if p.contains(['\n', '\t']) {
         return Err(BoardError::Invalid(
@@ -1231,7 +1232,7 @@ impl Board {
             round: st.round,
             verdict,
             spec,
-            summary: clean(&draft.summary, NOTE_MAX),
+            summary: clean(&draft.summary, SUMMARY_MAX),
             findings,
             cannot_verify,
             head: read.clone(),
@@ -1583,6 +1584,15 @@ impl Board {
                     .into(),
             ));
         }
+        // Another team's task as it stands there, or a brief somebody wrote.
+        let most = match draft.from.is_some() {
+            true => usize::MAX,
+            false => BRIEF_MAX,
+        };
+        if draft.from.is_none() && *actor != Actor::System {
+            fits("The title", &draft.title, TITLE_MAX)?;
+            brief_fits(&draft.brief)?;
+        }
         let title = clean(&draft.title, TITLE_MAX);
         if title.is_empty() {
             return Err(BoardError::Invalid("A goal needs a title.".into()));
@@ -1622,7 +1632,7 @@ impl Board {
         let mut goal = Goal {
             id,
             title,
-            brief: clean(&draft.brief, BRIEF_MAX),
+            brief: clean(&draft.brief, most),
             status,
             plan_ref,
             base: (status == GoalStatus::Active && free)
@@ -1687,6 +1697,28 @@ impl Board {
         }
         let goal = self.goal(id).ok_or(BoardError::NoGoal(id))?;
         let before = goal.status;
+        // Another team's task as it stands there, or a brief somebody wrote.
+        let most = match actor {
+            Actor::Leading(_) => usize::MAX,
+            _ => BRIEF_MAX,
+        };
+        if *actor != Actor::System {
+            fits(
+                "The title",
+                patch.title.as_deref().unwrap_or_default(),
+                TITLE_MAX,
+            )?;
+            fits(
+                "The brief",
+                patch.brief.as_deref().unwrap_or_default(),
+                most,
+            )?;
+            fits(
+                "The report",
+                patch.report.as_deref().unwrap_or_default(),
+                REPORT_MAX,
+            )?;
+        }
         let title = match &patch.title {
             Some(t) => {
                 let t = clean(t, TITLE_MAX);
@@ -1913,7 +1945,7 @@ impl Board {
             goal.title = t;
             edited = true;
         }
-        if let Some(b) = patch.brief.as_deref().map(|b| clean(b, BRIEF_MAX)) {
+        if let Some(b) = patch.brief.as_deref().map(|b| clean(b, most)) {
             if b != goal.brief {
                 goal.brief = b;
                 edited = true;
@@ -2036,6 +2068,7 @@ impl Board {
                 "Only the one who approves a plan sends it back.".into(),
             ));
         }
+        fits("The note", note, NOTE_MAX)?;
         let note = clean(note, NOTE_MAX);
         let goal = self.goal_mut(id)?;
         if goal.asked_at.is_none() {

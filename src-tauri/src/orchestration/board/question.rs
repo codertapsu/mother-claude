@@ -107,6 +107,8 @@ pub struct AnswerDraft {
 /// number, time and asker left to the caller).
 fn question_of(draft: QuestionDraft, n: usize) -> Result<Question, BoardError> {
     let invalid = |m: String| Err(BoardError::Invalid(m));
+    fits(&format!("Question {n}"), &draft.text, QUESTION_MAX)?;
+    fits(&format!("Question {n}'s why"), &draft.why, WHY_MAX)?;
     let text = clean(&draft.text, QUESTION_MAX);
     if text.is_empty() {
         return invalid(format!("Question {n} needs its text."));
@@ -125,6 +127,7 @@ fn question_of(draft: QuestionDraft, n: usize) -> Result<Question, BoardError> {
     }
     let mut options: Vec<String> = Vec::new();
     for (k, raw) in draft.options.iter().enumerate() {
+        fits(&format!("Question {n}'s option {}", k + 1), raw, OPTION_MAX)?;
         let o = clean(raw, OPTION_MAX).replace(['\n', '\t'], " ");
         if o.is_empty() {
             return invalid(format!("Question {n}'s option {} is empty.", k + 1));
@@ -386,6 +389,7 @@ impl Board {
                 "Question {q} takes one option."
             )));
         }
+        fits("The answer", &draft.text, ANSWER_MAX)?;
         let text = clean(&draft.text, ANSWER_MAX);
         if picked.is_empty() && text.is_empty() {
             return Err(BoardError::Invalid(if question.options.is_empty() {

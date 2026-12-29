@@ -214,7 +214,7 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
     } else if let Some(v) = verdict {
         let said = match v.summary.as_str() {
             "" => String::new(),
-            s => format!(": «{}»", quote(s)),
+            s => format!(": {}", of_goal(s)),
         };
         let gave = format!("{head}: {who} gave {}{said}.", verdict_line(v));
         if change.is(GoalChangeKind::Approved) {
@@ -245,7 +245,10 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
                      at stage {} once they have ended. Or, when none is needed, rule so: \
                      task_review {{\"goal\": {id}, \"verdict\": \"approve\", \"ruling\": \
                      {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}}}.",
-                    super::super::launcher::verdict_body(v),
+                    super::super::launcher::findings_text(
+                        v,
+                        " (team_goal with its id has every finding)",
+                    ),
                     st.stage
                 ),
                 true,
@@ -342,7 +345,7 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
         .unwrap_or_default();
     let text = format!("{text}{made}");
     let text = match ruling_of(change.is(GoalChangeKind::Ruled), &g.history) {
-        Some(line) => format!("{text} {who} ruled: «{line}»."),
+        Some(line) => format!("{text} {who} ruled: {}.", of_goal(line)),
         None => text,
     };
     Some((text, wakes))
@@ -516,10 +519,10 @@ pub fn goal_notice(change: &GoalChange, order: Option<&str>) -> Option<String> {
             .rev()
             .find(|h| h.action == "sent back")
             .and_then(|h| h.detail.as_deref())
-            .map(quote)
+            .map(of_goal)
             .unwrap_or_default();
         return Some(format!(
-            "{head}: {who} sent its plan back: «{note}». Change the plan as asked (its tasks with \
+            "{head}: {who} sent its plan back: {note}. Change the plan as asked (its tasks with \
              task_update and task_create, its plan's file), then ask again: team_goal {{\"id\": \
              {}, \"status\": \"active\"}}.",
             g.id
@@ -573,8 +576,8 @@ pub fn goal_notice(change: &GoalChange, order: Option<&str>) -> Option<String> {
         text,
         ruling_of(change.is(GoalChangeKind::Ruled), &g.history),
     ) {
-        (Some(t), Some(r)) => Some(format!("{t} {who} ruled: «{r}».")),
-        (None, Some(r)) => Some(format!("{head}: {who} ruled: «{r}».")),
+        (Some(t), Some(r)) => Some(format!("{t} {who} ruled: {}.", of_goal(r))),
+        (None, Some(r)) => Some(format!("{head}: {who} ruled: {}.", of_goal(r))),
         (t, None) => t,
     };
     match (text, order) {
@@ -595,10 +598,10 @@ fn answered_notice(head: &str, who: &str, change: &GoalChange) -> String {
         .filter_map(|q| {
             let words = q.answer_words()?;
             Some(format!(
-                "question {} («{}»): {}",
+                "question {} ({}): {}",
                 q.id,
-                quote(&unmarked(&q.text)),
-                quote(&unmarked(&words))
+                of_goal(&unmarked(&q.text)),
+                super::super::board::one_line(&unmarked(&words), QUOTE_MAX).0
             ))
         })
         .collect();
@@ -686,7 +689,7 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
                 0 => String::new(),
                 n => format!(" (and {n} more)"),
             };
-            let text = format!("{}{more}", quote(&first.text));
+            let text = format!("{}{more}", line_of(&first.text));
             crate::server::push::on_team_event(
                 state,
                 team_id,
@@ -784,7 +787,7 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         if wakes {
             deliver(state, &team, &lead.id, &text).await;
         } else {
-            deliver_live(state, &team, &lead.id, &text, Carry::Notice).await;
+            deliver_live(state, &team, &lead.id, &text, Carry::Own).await;
         }
     }
     // A new goal waits for the lead: the loop tells it, or starts it.
@@ -831,7 +834,7 @@ pub async fn tell_goals(state: &AppState, team_id: &str, told: super::super::lau
     let Some(text) = text else {
         return;
     };
-    if reach(state, &team, lead, &text, Carry::Whole).await.is_ok() {
+    if reach(state, &team, lead, &text, Carry::Own).await.is_ok() {
         let ids: Vec<u64> = goals.iter().map(|g| g.id).collect();
         state.teams.update(&team.id, |t| {
             t.roles

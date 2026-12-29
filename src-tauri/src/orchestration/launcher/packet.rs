@@ -10,7 +10,7 @@ use crate::orchestration::board::{clock, Look};
 fn set_aside(task: &Task, l: &Look) -> String {
     let what = match l.note.as_str() {
         "" => String::new(),
-        note => format!(", for «{}»", excerpt(note, 500)),
+        note => format!(", for «{}»", whole(note)),
     };
     format!(
         "\nIt was set aside until {}{what}. See first how that stands now, then go on from where \
@@ -27,7 +27,7 @@ pub(super) fn theirs(t: &Task) -> String {
         format!(
             " Your user still has this on their list for it: «{}». It stays there while you set \
              the task aside again; once it is done, send forUser \"\" with your next task_update.",
-            excerpt(line, 500)
+            whole(line)
         )
     })
 }
@@ -39,7 +39,7 @@ pub(crate) fn look_again(t: &Task) -> Option<String> {
     let title = t.title.split_whitespace().collect::<Vec<_>>().join(" ");
     let what = match l.note.as_str() {
         "" => String::new(),
-        note => format!(", for «{}»", excerpt(note, 500)),
+        note => format!(", for «{}»", whole(note)),
     };
     let until = clock(l.until);
     let why = match &l.by {
@@ -111,9 +111,9 @@ pub fn packet(task: &Task, board: &Board) -> String {
             "\nPart of goal {} on the board: {}{plan}.\n",
             g.id, g.title
         ));
-        let brief = excerpt(&g.brief, PACKET_BRIEF_MAX);
+        let brief = quoted(&g.brief, PACKET_BRIEF_MAX, task.id);
         if !brief.is_empty() {
-            out.push_str(&format!("«{brief}»\n"));
+            out.push_str(&format!("{brief}\n"));
         }
     }
     let builds_on: Vec<&Task> = task
@@ -132,9 +132,9 @@ pub fn packet(task: &Task, board: &Board) -> String {
                 d.status.as_str()
             ));
             if let Some(r) = &d.result {
-                let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+                let summary = quoted(&r.summary, PACKET_RESULT_MAX, d.id);
                 if !summary.is_empty() {
-                    out.push_str(&format!(": «{summary}»"));
+                    out.push_str(&format!(": {summary}"));
                 }
                 if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
                     out.push_str(&format!(" Branch: {b}."));
@@ -156,7 +156,7 @@ pub fn packet(task: &Task, board: &Board) -> String {
         .last()
         .filter(|v| v.verdict == VerdictKind::Changes && !task.status.ended())
     {
-        out.push_str(&sent_back(v));
+        out.push_str(&sent_back(v, task.id));
     }
     if let Some(r) = task.review.as_ref().filter(|r| r.fresh) {
         out.push_str(&format!(
@@ -278,15 +278,15 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
     let who = work.for_whom().unwrap_or_else(|| "no role".into());
     out.push_str(&format!("\nThe work: task {w}, {} ({who}).", work.title));
     if let Some(r) = &work.result {
-        let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+        let summary = quoted(&r.summary, PACKET_RESULT_MAX, w);
         if !summary.is_empty() {
-            out.push_str(&format!(" Its report: «{summary}»."));
+            out.push_str(&format!(" Its report: {summary}."));
         }
         if !r.concerns.is_empty() {
             let list: Vec<String> = r
                 .concerns
                 .iter()
-                .map(|c| format!("«{}»", excerpt(c, PACKET_RESULT_MAX)))
+                .map(|c| quoted(c, board::ITEM_MAX, w))
                 .collect();
             out.push_str(&format!(" With concerns: {}.", list.join("; ")));
         }
@@ -320,9 +320,10 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
     if let Some((last, earlier)) = work.verdicts.split_last() {
         out.push_str("\nVerdicts on it so far:\n");
         for v in earlier {
-            out.push_str(&format!("- {}\n", verdict_head(v)));
+            out.push_str(&format!("- {}\n", verdict_head(v, PACKET_RESULT_MAX, w)));
         }
-        out.push_str(&format!("- {}\n{}", verdict_head(last), verdict_body(last)));
+        let head = verdict_head(last, PACKET_VERDICT_MAX, w);
+        out.push_str(&format!("- {head}\n{}", verdict_body(last)));
         if last.head.is_some() {
             out.push_str(&format!(
                 "What changed since that verdict: task_diff {{\"id\": {w}, \"from\": \
@@ -365,9 +366,14 @@ pub(super) fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> St
         .map(|p| format!(" Its plan: {p}."))
         .unwrap_or_default();
     out.push_str(&format!("\nGoal {g}: {}.{plan}\n", goal.title));
-    let brief = excerpt(&goal.brief, PACKET_BRIEF_MAX);
+    // What the whole change is judged by: in its own lines.
+    let brief = match goal.brief.trim() {
+        b if b.chars().count() > PACKET_JUDGED_MAX => quoted(b, PACKET_JUDGED_MAX, task.id),
+        "" => String::new(),
+        b => format!("«{b}»"),
+    };
     if !brief.is_empty() {
-        out.push_str(&format!("«{brief}»\n"));
+        out.push_str(&format!("{brief}\n"));
     }
     let work: Vec<&Task> = board
         .tasks
@@ -385,9 +391,9 @@ pub(super) fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> St
                 t.status.as_str()
             ));
             if let Some(r) = &t.result {
-                let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+                let summary = quoted(&r.summary, PACKET_RESULT_MAX, t.id);
                 if !summary.is_empty() {
-                    out.push_str(&format!(": «{summary}»"));
+                    out.push_str(&format!(": {summary}"));
                 }
             }
             out.push('\n');
@@ -409,9 +415,11 @@ pub(super) fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> St
     if let Some((last, earlier)) = goal.review.as_ref().and_then(|r| r.verdicts.split_last()) {
         out.push_str("\nVerdicts in its final review so far:\n");
         for v in earlier {
-            out.push_str(&format!("- {}\n", verdict_head(v)));
+            let head = verdict_head(v, PACKET_RESULT_MAX, task.id);
+            out.push_str(&format!("- {head}\n"));
         }
-        out.push_str(&format!("- {}\n{}", verdict_head(last), verdict_body(last)));
+        let head = verdict_head(last, PACKET_VERDICT_MAX, task.id);
+        out.push_str(&format!("- {head}\n{}", verdict_body(last)));
     }
     out.push_str(&format!(
         "\nGive your verdict with task_review {{\"goal\": {g}, \"verdict\": \"approve\" or \
@@ -426,29 +434,30 @@ pub(super) fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> St
     out
 }
 
-/// A verdict in one line: what it says, who gave it, in which round.
-pub(super) fn verdict_head(v: &Verdict) -> String {
+/// A verdict in one line: what it says, who gave it, in which round; its
+/// summary up to `max` characters (task_get of task `id` has it whole).
+pub(super) fn verdict_head(v: &Verdict, max: usize, id: u64) -> String {
     let round = match v.round {
         0 | 1 => String::new(),
         r => format!(", round {r}"),
     };
-    let said = match excerpt(&v.summary, PACKET_RESULT_MAX) {
-        s if s.is_empty() => String::new(),
-        s => format!(": «{s}»"),
+    let said = match quoted(&v.summary, max, id) {
+        s if s.is_empty() => s,
+        s => format!(": {s}"),
     };
     format!("{}, by {}{round}{said}", verdict_line(v), v.by)
 }
 
-/// What a worker's packet says of the verdict that sent its task back:
+/// What a worker's packet says of the verdict that sent its task `id` back:
 /// who, where, what it found, and what to do.
-pub(super) fn sent_back(v: &Verdict) -> String {
+pub(super) fn sent_back(v: &Verdict, id: u64) -> String {
     let at = match v.stage.as_str() {
         "" => String::new(),
         s => format!(" (stage {s})"),
     };
-    let said = match excerpt(&v.summary, PACKET_RESULT_MAX) {
+    let said = match quoted(&v.summary, PACKET_VERDICT_MAX, id) {
         s if s.is_empty() => ".".to_string(),
-        s => format!(": «{s}»."),
+        s => format!(": {s}."),
     };
     let spec = match v.spec {
         board::Spec::Ok => "",
@@ -499,7 +508,17 @@ pub(crate) fn verdict_body(v: &Verdict) -> String {
 
 /// [`verdict_body`], saying where the rest are (`rest`).
 pub(crate) fn findings_text(v: &Verdict, rest: &str) -> String {
+    findings_up_to(v, PACKET_FINDINGS_MAX, rest)
+}
+
+/// [`verdict_body`], all of it: for a reader that no tool tells the rest.
+pub(crate) fn every_finding(v: &Verdict) -> String {
+    findings_up_to(v, usize::MAX, "")
+}
+
+fn findings_up_to(v: &Verdict, max: usize, rest: &str) -> String {
     let mut out = String::new();
+    let mut chars = 0;
     let mut left = v.findings.len();
     for (i, f) in v.findings.iter().enumerate() {
         let severity = match f.severity {
@@ -513,7 +532,8 @@ pub(crate) fn findings_text(v: &Verdict, rest: &str) -> String {
             _ => String::new(),
         };
         let line = format!("{}. [{severity}]{at} {}\n", i + 1, f.text);
-        if out.len() + line.len() > PACKET_FINDINGS_MAX {
+        chars += line.chars().count();
+        if chars > max {
             break;
         }
         out.push_str(&line);
@@ -632,27 +652,47 @@ pub(super) const PACKET_NAME_MAX: usize = 120;
 /// How much of each answer's note a review packet quotes.
 pub(super) const PACKET_ANSWER_MAX: usize = 200;
 
-/// How much of a verdict's findings a packet gives.
-pub(super) const PACKET_FINDINGS_MAX: usize = 8_000;
+/// How much of a verdict's findings a packet gives, in characters.
+pub(super) const PACKET_FINDINGS_MAX: usize = 20_000;
 
-/// How much of a goal's brief a packet quotes (task_get and task_list
-/// have it whole).
+/// How much of the summary of the verdict its reader acts on a packet gives:
+/// all of it.
+pub(super) const PACKET_VERDICT_MAX: usize = board::SUMMARY_MAX;
+
+/// How much of a goal's brief a task's packet quotes (task_get has it
+/// whole).
 pub(super) const PACKET_BRIEF_MAX: usize = 600;
+
+/// How much of it the packet of its final review quotes, which judges the
+/// whole change by it.
+pub(super) const PACKET_JUDGED_MAX: usize = 8_000;
 
 /// How many of a goal's tasks its final review's packet lists.
 pub(super) const PACKET_GOAL_TASKS: usize = 30;
 
-/// How much of each result a task builds on a packet quotes.
+/// How much of each result a task builds on, and of an earlier verdict, a
+/// packet quotes.
 pub(super) const PACKET_RESULT_MAX: usize = 400;
 
 /// `text` on one line, at most `max` characters ("…" where it is cut).
 pub(super) fn excerpt(text: &str, max: usize) -> String {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= max {
-        return one;
+    board::one_line(text, max).0
+}
+
+/// `text` on one line, all of it.
+pub(super) fn whole(text: &str) -> String {
+    excerpt(text, usize::MAX)
+}
+
+/// `text` quoted on one line: whole up to `max` characters, else its
+/// beginning and that task_get of task `id` has the whole. Nothing for
+/// nothing.
+fn quoted(text: &str, max: usize, id: u64) -> String {
+    match board::one_line(text, max) {
+        (said, _) if said.is_empty() => said,
+        (said, false) => format!("«{said}»"),
+        (said, true) => format!("«{said}» (task_get {{\"id\": {id}}} has the whole)"),
     }
-    let cut: String = one.chars().take(max).collect();
-    format!("{}…", cut.trim_end())
 }
 
 /// The lead's first message: the goals its conversation has not heard of

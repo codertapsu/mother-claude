@@ -1141,7 +1141,7 @@ fn asked_of(leader: &str, task: &Task, since: i64) -> String {
                     "" => String::new(),
                     s => format!("«{s}»\n"),
                 },
-                super::launcher::findings_text(v, "").trim_end()
+                super::launcher::every_finding(v).trim_end()
             )),
             v.at,
         ),
