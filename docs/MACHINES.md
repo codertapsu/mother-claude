@@ -424,7 +424,10 @@ written anywhere until you press **Continue on DESKTOP-PC**:
 **Checks** lists what is fine, what blocks the move (with its fix: *Sign
 Work in on DESKTOP-PC*, *Update Mother Claude on DESKTOP-PC*…) and what only
 makes it worse (*Claude Code there is older*, line endings, Git LFS,
-submodules). Both computers must have Computers on. A blocker keeps the button from starting — *Fix the checks
+submodules). Both computers must have Computers on. A role of a running team
+stays where its team starts it (change the team to have it on the other
+computer); a copy of its conversation can go on there as a session of its own.
+A blocker keeps the button from starting — *Fix the checks
 first* — and the sheet offers what it can instead: a project folder there
 with changes of its own, or a branch that went on there, offers *Use a
 separate folder (worktree)*. A branch that went on there (commits there

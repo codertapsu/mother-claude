@@ -433,6 +433,22 @@ async fn check(
             .offer("as-copy"),
         );
     }
+    // Its team starts it where the team says, with its charter, its tools and
+    // the guard of its files: a move, and one that did not go ahead, would
+    // leave a session without them.
+    if !plan.as_copy && crate::orchestration::runner::is_role(state, session) {
+        blockers.push(
+            Check::new(
+                "session_role",
+                format!(
+                    "It is a role of a team, which starts it where the team says: change the team \
+                     to have the role on {}. A copy can go on there as a session of its own.",
+                    to.name
+                ),
+            )
+            .offer("as-copy"),
+        );
+    }
     let dangerous_mode = owned::is_dangerous_mode(local.settings.permission_mode.as_deref());
     if dangerous_mode && !ctx.may_dangerous() {
         blockers.push(Check::new(

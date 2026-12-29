@@ -923,6 +923,30 @@ async fn a_session_another_process_runs_moves_only_as_a_copy() {
     assert_eq!(v["error"]["code"], "session_lives_elsewhere");
 }
 
+/// A team starts its roles where the team says, with their charter, tools and
+/// guard: a role's session moves only as a copy, a session of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_of_a_team_moves_only_as_a_copy() {
+    use mother_claude_lib::orchestration::{teams::Team, templates};
+    let w = world().await;
+    let mut templates = templates::builtins().into_iter();
+    let template = templates.find(|t| t.id == "research").unwrap();
+    let team: Team = serde_json::from_value(json!({
+        "id": "tm_0123456789ab", "project": w.s_cwd, "label": "shop",
+        "templateId": "research", "template": template, "account": "default",
+        "createdAt": 1, "stopped": false, "starter": {},
+        "roles": { "lead": { "sessionId": SID } },
+    }))
+    .unwrap();
+    w.s.st.teams.insert(team);
+    let role = "session_role".to_string();
+    let pre = preflight(&w.s, to_t(&w, json!({ "code": "none" }))).await;
+    assert_eq!(pre["ok"], false, "{pre:#}");
+    assert!(codes(&pre["blockers"]).contains(&role), "{pre:#}");
+    let pre = preflight(&w.s, to_t(&w, json!({ "code": "none", "asCopy": true }))).await;
+    assert!(!codes(&pre["blockers"]).contains(&role), "{pre:#}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_blocker_stops_a_move_before_anything_is_frozen() {
     let lookup = MemoryLookup::new();
