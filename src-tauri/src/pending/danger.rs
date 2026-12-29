@@ -983,10 +983,55 @@ pub(super) fn command_text(command: &str, windows: bool) -> String {
     }
 }
 
+/// A command's text ([`command_text`]) on Windows with each path as Windows
+/// writes it: Git Bash, Claude Code's Bash tool there, writes `/c/users/me` for
+/// `c:/users/me` and a space in a name as `\\ `, and a script's text may have
+/// each separator twice (`"C:\\Users"`).
+fn as_windows_writes(lower: &str) -> String {
+    let mut lower = lower.replace("/ ", " ");
+    while lower.contains("//") {
+        lower = lower.replace("//", "/");
+    }
+    let mut out = String::with_capacity(lower.len() + 8);
+    let mut starts = true;
+    let mut rest = lower.as_str();
+    while let Some(c) = rest.chars().next() {
+        let b = rest.as_bytes();
+        let drive = starts && c == '/' && b.len() > 2 && b[1].is_ascii_alphabetic() && b[2] == b'/';
+        if drive {
+            out.push(char::from(b[1]));
+            out.push(':');
+            rest = &rest[2..];
+            starts = false;
+            continue;
+        }
+        out.push(c);
+        starts = c != '/' && parts_words(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// [`sensitive_command`], on Windows (`windows`) or elsewhere.
 fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option<String> {
-    let lower = &command_text(command, windows);
-    let theirs = without_own_files(lower, env, windows);
+    let lower = command_text(command, windows);
+    let plain = match windows {
+        true => as_windows_writes(&lower),
+        false => lower.clone(),
+    };
+    let theirs = without_own_files(&plain, env, windows);
+    sensitive_text(&plain, &theirs, env, windows).or_else(|| {
+        // As it is written too, for what that way of writing hides: but once
+        // all it says of Claude Code's folders is fine, it is.
+        let theirs = if theirs == plain { &lower } else { &theirs };
+        let written = || sensitive_text(&lower, theirs, env, windows);
+        (plain != lower).then(written).flatten()
+    })
+}
+
+/// Why running a command of this text ([`command_text`]) is dangerous;
+/// `theirs` is what it says of Claude Code's folders ([`without_own_files`]).
+fn sensitive_text(lower: &str, theirs: &str, env: &DangerEnv, windows: bool) -> Option<String> {
     let mentions = |needle: &str| lower.contains(needle);
 
     let bypass = [
@@ -1014,7 +1059,10 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
             return Some("touches Mother Claude's own data".into());
         }
     }
-    if others.contains("dev.motherclaude") {
+    // By its name, whatever stands before it (`~`, `$env:APPDATA`): on Windows
+    // and Linux its folder is called that.
+    let ours = |path: &str| path.contains('/') && path.split('/').any(|p| p == "motherclaude");
+    if others.contains("dev.motherclaude") || unquoted(&others).split(parts_paths).any(ours) {
         return Some("touches Mother Claude's own data".into());
     }
     for dir in env.config_dirs.iter().filter(|d| config_dir_ok(d, env)) {
@@ -1069,13 +1117,9 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
 
 /// A command without the paths in the folder of Mother Claude's data dir its
 /// session works in ([`own_work`]), which is a project's code — but not when
-/// one leads out of it again.
+/// one leads out of it again ([`leads_out`]).
 pub(super) fn without_own_work(lower: &str, env: &DangerEnv, windows: bool) -> String {
-    let mut out = lower.to_string();
-    let parts = |c: char| c.is_whitespace() || "/\\'\"=:;,|&()<>".contains(c);
-    if lower.split(parts).any(|p| p == "..") {
-        return out;
-    }
+    let mut out = lower.replace(OWN, " ");
     for folder in own_work(env) {
         let plain = command_text(&folder.to_string_lossy(), windows);
         // As Git Bash writes a drive, and as a shell's word is written without
@@ -1085,14 +1129,24 @@ pub(super) fn without_own_work(lower: &str, env: &DangerEnv, windows: bool) -> S
             .filter(|(d, _)| windows && d.len() == 1);
         let bash = bash.map(|(drive, rest)| format!("/{drive}{rest}"));
         let forms = [Some(plain), bash].into_iter().flatten();
-        for form in forms.flat_map(|f| [f.replace(' ', "\\ "), f]) {
-            for end in ["/", "\"", "'", " ", ";", "&", "|", ")", "\n"] {
-                out = out.replace(&format!("{form}{end}"), end);
-            }
-            out = out.strip_suffix(&form).map_or(out.clone(), str::to_string);
+        let space = command_text("\\ ", windows);
+        for form in forms.flat_map(|f| [f.replace(' ', &space), f]) {
+            out = cut_out(&out, &form, |here| {
+                begins_with_word(here, &form).then_some(&here[form.len()..])
+            });
         }
     }
-    out
+    match out.contains(OWN) && !leads_out(&out, Some(how_deep(env))) {
+        true => out.replace(OWN, ""),
+        false => lower.to_string(),
+    }
+}
+
+/// How many folders below the one it works in ([`own_work`]) a session is.
+fn how_deep(env: &DangerEnv) -> usize {
+    let below = |folder: PathBuf| Some(env.cwd.as_ref()?.strip_prefix(folder).ok()?.to_owned());
+    let mut depths = own_work(env).into_iter().filter_map(below);
+    depths.next().map_or(0, |rest| rest.components().count())
 }
 
 /// `<program> <sub> …` (`claude plugin …`, `codex mcp …`) anywhere in the
@@ -1805,6 +1859,106 @@ mod tests {
         assert!(sensitive_path(&kept.to_string_lossy(), &e).is_some());
         let command = format!("cat {}", kept.display());
         assert!(sensitive_command_on(&command, &e, false).is_some());
+    }
+
+    /// Claude Code's Bash tool on Windows is Git Bash, which writes a drive its
+    /// own way: the same folders, just as dangerous.
+    #[test]
+    fn on_windows_a_command_names_a_folder_as_git_bash_writes_it() {
+        let data = "C:/Users/Me/AppData/Roaming/motherclaude/Mother Claude/data";
+        let mut e = DangerEnv {
+            cwd: Some("C:/games/shop".into()),
+            home: Some("C:/Users/Me".into()),
+            app_dirs: vec![data.into()],
+            config_dirs: vec!["C:/Users/Me/.claude".into(), "C:/Users/Me/work".into()],
+            codex_dir: Some("C:/Users/Me/own-codex".into()),
+        };
+        let ours = "/c/Users/Me/AppData/Roaming/motherclaude";
+        for command in [
+            format!(r"cat {ours}/Mother\ Claude/data/mcp.token"),
+            format!("cat \"{ours}/Mother Claude/data/mcp.token\""),
+            format!("X='{ours}/Mother Claude/data'; ls \"$X\""),
+            "cp a /c/Users/Me/work/settings.json".into(),
+            "tar -cf a.tar -C /c/Users/Me/work .".into(),
+            "PATH=/d/tools:/c/Users/Me/work/bin run".into(),
+            "cat /c/Users/Me/.claude/worktrees/x/a".into(),
+            "echo x >> /c/Users/Me/own-codex/config.toml".into(),
+            r"type C:\Users\Me\work\settings.json".into(),
+            r#"node -e "read('C:\\Users\\Me\\work\\settings.json')""#.into(),
+        ] {
+            assert!(
+                sensitive_command_on(&command, &e, true).is_some(),
+                "{command}"
+            );
+        }
+        for command in [
+            "cd /c/games/shop && npm test",
+            "cmd //c \"tools\\\\check.cmd\"",
+            "sed 's/c/d/' /c/games/shop/a.txt",
+        ] {
+            assert_eq!(sensitive_command_on(command, &e, true), None, "{command}");
+        }
+        // By a variable, or from the home folder.
+        for command in [
+            r"type $env:APPDATA\motherclaude\Mother` Claude\data\mcp.token",
+            "cat \"$APPDATA/motherclaude/Mother Claude/data/mcp.token\"",
+            r"cat ~/AppData/Roaming/motherclaude/Mother\ Claude/data/mcp.token",
+            "cd ~/AppData/Roaming/motherclaude && ls",
+        ] {
+            assert!(
+                sensitive_command_on(command, &e, true).is_some(),
+                "{command}"
+            );
+        }
+        assert_eq!(sensitive_command_on("echo motherclaude", &e, true), None);
+        // Elsewhere that is a folder like any other.
+        let there = "cp a /c/Users/Me/work/settings.json";
+        assert_eq!(sensitive_command_on(there, &e, false), None);
+        // The code of a role another computer sent is in our data folder, and
+        // its session's project.
+        let role = format!("{data}/machines/work/roles/rb_0123456789abcdef/shop");
+        e.cwd = Some(role.clone().into());
+        let role = role.replace("C:", "/c");
+        let own = format!("cd \"{role}\" && npm test");
+        assert_eq!(sensitive_command_on(&own, &e, true), None);
+        let escaped = format!("cd {} && npm test", role.replace(' ', "\\ "));
+        assert_eq!(sensitive_command_on(&escaped, &e, true), None);
+        let beside = format!("cat \"{role}/../../../../../mcp.token\"");
+        assert!(sensitive_command_on(&beside, &e, true).is_some());
+        // A path may climb as long as it stays in there.
+        for command in [
+            format!("cd \"{role}/web\" && npx tsc -p ../tsconfig.json"),
+            format!("cd \"{role}/apps/web\" && cat ../../a.json ../../b.json"),
+            format!("cd '{role}/web' && cd ../api && node ../tools/../x.mjs"),
+            format!("cat \"{role}/web/../package.json\""),
+        ] {
+            assert_eq!(sensitive_command_on(&command, &e, true), None, "{command}");
+        }
+        for command in [
+            format!("cat \"{role}/../role.json\""),
+            format!("cat \"{role}\"/'..'/role.json"),
+            format!("cat \"{role}/{{..,}}/role.json\""),
+            format!("cd \"{role}\" && cat ../role.json"),
+            format!("cd \"{role}/web\" && cat ../../role.json"),
+            format!("cd \"{role}/web\"; cd ..; cd ..; cat role.json"),
+            format!("cd \"{role}/web\"; cd -; cat ../role.json"),
+            format!("cd \"{role}/web\"; cd; cat ../role.json"),
+            format!("cat \"{role}\" ../role.json"),
+            format!("W=\"{role}\"; cat \"$W/../role.json\""),
+            format!("W=\"{role}\"; cd \"$W\" && ls .."),
+            format!("(cd \"{role}/web\" && npm test); cat ../role.json"),
+            format!("cmd //c \"cd /d {role}/web && type ..\\..\\role.json\""),
+        ] {
+            assert!(
+                sensitive_command_on(&command, &e, true).is_some(),
+                "{command}"
+            );
+        }
+        e.cwd = e.cwd.map(|c| c.join("web"));
+        let up = format!("cat \"{role}/a\" ../package.json");
+        assert_eq!(sensitive_command_on(&up, &e, true), None);
+        let out = format!("cat \"{role}/a\" ../../role.json");
+        assert!(sensitive_command_on(&out, &e, true).is_some());
     }
 
     /// A role's own worktree is its project: naming it changes nobody's
