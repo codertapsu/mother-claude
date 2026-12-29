@@ -781,6 +781,7 @@ async fn try_start(
         None => placed.is_ok() && team.runs_elsewhere(&role),
     };
     let req = request(&team, &role, &decision, task.as_ref());
+    let left_over = its_session(&slot).is_some_and(|s| runner::left_over(state, s));
     let waits = |reasons: Vec<String>| {
         state.teams.with_runtime(team_id, role_id, |r| {
             let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now_ms());
@@ -793,6 +794,9 @@ async fn try_start(
         });
         Err(StartError::Waiting(reasons).into())
     };
+    if left_over {
+        return waits(vec![runner::LEFT_OVER.to_string()]);
+    }
     if away && said.is_some() {
         let why = format!(
             "The {} role goes on on another computer: write to it in its team's thread.",

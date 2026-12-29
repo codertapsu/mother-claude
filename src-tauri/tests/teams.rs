@@ -19986,6 +19986,24 @@ async fn a_left_over_role_is_stopped_only_once_it_can_go_on() {
     let s = f.st.find_session(&lead).await.expect("listed");
     assert!(s.live && s.control.take_over, "{:?}", s.control);
 
+    // Nobody starts the role beside it: two would do the same work.
+    for _ in 0..3 {
+        launcher::tick(&f.st).await;
+    }
+    let start = format!("/teams/{team_id}/roles/lead/start");
+    let (s, v) = f.call("POST", &start, &desk, None).await;
+    assert_eq!((s, &v["state"]), (StatusCode::OK, &json!("waiting")), "{v}");
+    let why = v["reasons"][0].as_str().unwrap();
+    assert!(
+        why.starts_with("Its session still works in a process"),
+        "{v}"
+    );
+    assert_eq!(
+        launches_of(&f, &lead).len(),
+        2,
+        "its own start and that one"
+    );
+
     let here = format!("/sessions/{lead}/take-over");
     let refused = |token: String, code: &'static str| {
         let (f, here) = (&f, here.clone());

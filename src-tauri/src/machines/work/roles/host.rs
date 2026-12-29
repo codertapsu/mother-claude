@@ -212,12 +212,18 @@ async fn resumable(state: &AppState, r: &HostedRecord, id: &str) -> bool {
         && !owned::live_elsewhere(state, id).await
 }
 
-/// Why a role waits here now: ChatGPT cannot run it, or there is no room.
+/// Why a role waits here now: its session still works in a process an earlier
+/// run of Mother Claude left, ChatGPT cannot run it, or there is no room.
 async fn room(
     state: &AppState,
+    known: Option<&Arc<Hosted>>,
     req: &StartRequest,
     running: &[RunningWorker],
 ) -> Option<Vec<String>> {
+    let session = known.and_then(|h| h.record().session);
+    if session.is_some_and(|s| runner::left_over(state, &s)) {
+        return Some(vec![runner::LEFT_OVER.to_string()]);
+    }
     if let Some(why) = chatgpt::waits(state, req.assistant).await {
         return Some(vec![why]);
     }
@@ -313,7 +319,7 @@ pub async fn prepare(
         team: Some(super::team_there(from, &b.team)),
         assistant: b.assistant,
     };
-    if let Some(reasons) = room(state, &req, &running).await {
+    if let Some(reasons) = room(state, known.as_ref(), &req, &running).await {
         return Ok(json!({
             "admitted": false,
             "reasons": reasons,
@@ -635,7 +641,7 @@ pub async fn start(
         team: Some(super::team_there(from, &r.team)),
         assistant: theirs,
     };
-    if let Some(reasons) = room(state, &req, &running).await {
+    if let Some(reasons) = room(state, Some(&h), &req, &running).await {
         h.update(|r| {
             if r.state != HostState::Error {
                 r.state = HostState::Stopped;

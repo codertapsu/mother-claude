@@ -13,7 +13,7 @@
 
 use crate::chatgpt::threads;
 use crate::claude::model::PausedSummary;
-use crate::claude::{control, owned, usage_guard};
+use crate::claude::{control, live, owned, usage_guard};
 use crate::orchestration::teams::Team;
 use crate::state::AppState;
 
@@ -32,6 +32,25 @@ pub(crate) fn is_role(state: &AppState, id: &str) -> bool {
 pub(crate) fn is_up(state: &AppState, id: &str) -> bool {
     state.control.controls(id) || state.chatgpt.threads.busy(id).is_some()
 }
+
+/// Whether session `id` runs on in a process an earlier run of Mother Claude
+/// started (an update replaced it in the middle of a turn, a crash): nothing
+/// reaches it, and it ends by itself once what it does is done.
+pub(crate) fn left_over(state: &AppState, id: &str) -> bool {
+    if is_up(state, id) {
+        return false;
+    }
+    let ours = state.live.launch_flags(id).is_some_and(|f| f.mother_claude);
+    // (One that just ended is still on the list for a moment.)
+    let pid = state.live.get(id).and_then(|r| r.pid);
+    ours && pid.is_some_and(live::pid_exists)
+}
+
+/// Why a role waits for the process an earlier run left with its session
+/// ([`left_over`]): a second one would do the same work in the same files.
+pub(crate) const LEFT_OVER: &str = "Its session still works in a process from before Mother \
+                                    Claude restarted. It goes on here once that ends, or now \
+                                    with “Continue here” on its page";
 
 /// Whether session `id` is in a turn; `None` while it is not up.
 pub(crate) fn busy(state: &AppState, id: &str) -> Option<bool> {

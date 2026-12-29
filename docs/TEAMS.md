@@ -1359,7 +1359,10 @@ board change) goes over every running team:
    for in one order, so that they share this computer's places
    ([ROUTING.md](ROUTING.md) "Between teams"). When the answer is *wait*,
    the role shows **waiting** with the reasons, and a push goes out after
-   10 minutes.
+   10 minutes. A role waits, too, while its session still works in a process
+   from before Mother Claude restarted (an update, a crash:
+   `runner::left_over`): a second one would do the same work in the same files.
+   It goes on once that process ends, or with *Continue here* on its page.
 4. **An idle role session with nothing held** is handed the next task: the
    task is claimed for it and its packet sent as a message — on another
    computer once that task's code is there (*Where a task's code comes

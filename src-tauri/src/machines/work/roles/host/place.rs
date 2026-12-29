@@ -212,7 +212,7 @@ pub(super) async fn prepare_in_place(
         team: Some(super::super::team_there(from, &b.team)),
         assistant: b.assistant,
     };
-    if let Some(reasons) = super::room(state, &req, &running).await {
+    if let Some(reasons) = super::room(state, known.as_ref(), &req, &running).await {
         return Ok(json!({
             "admitted": false,
             "reasons": reasons,

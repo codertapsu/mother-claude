@@ -374,7 +374,10 @@ resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and
 `capacity::admit` (with every running role session) whether it may start; a
 foreign session that takes a role is guarded and told about its tasks
-through the hooks relay, never started or stopped. **An owned session that
+through the hooks relay, never started or stopped. Never a second process for
+one: a role waits while its session still works in a process an earlier run of
+Mother Claude left (`runner::left_over`), and while a switch or a restart holds
+it. **An owned session that
 takes a role is restarted as the role's session, never hooked up live**
 (`orchestration::take`: a role session's name, charter, tools, settings and
 guard are fixed at spawn): refused before anything stops (the role's
