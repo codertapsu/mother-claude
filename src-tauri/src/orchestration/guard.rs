@@ -191,8 +191,21 @@ impl Parts {
     }
 }
 
-/// `raw` (absolute, `~/…` or relative to `cwd`) as an absolute path.
+/// `raw` (absolute, `~/…` or relative to `cwd`) as an absolute path. On
+/// Windows, which `cwd` and `home` tell, `/c/Users/me` is `C:\Users\me`: the
+/// Bash tool is Git Bash there, and the file tools take its paths too.
 pub fn resolve(raw: &str, cwd: Option<&Parts>, home: Option<&Parts>) -> Option<Parts> {
+    let windows = [cwd, home].into_iter().flatten().any(|p| p.windows);
+    // (Folded first: `/c/../d` is the drive D. `//c/x` is a share, not one.)
+    let share = raw.trim().starts_with("//");
+    let unix = Parts::absolute(raw).filter(|p| windows && !share && !p.windows);
+    let drive = unix.and_then(|p| crate::claude::paths::from_git_bash(&p.display()));
+    resolve_as_written(drive.as_deref().unwrap_or(raw), cwd, home)
+}
+
+/// [`resolve`], where Git Bash's paths mean nothing: PowerShell takes
+/// `/c/Users/me` for a folder `c` of the drive it is on.
+fn resolve_as_written(raw: &str, cwd: Option<&Parts>, home: Option<&Parts>) -> Option<Parts> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -865,13 +878,20 @@ fn ps_positional(args: &[(String, bool)]) -> Vec<Target> {
     out
 }
 
+/// How a shell reads a path: [`resolve`], or PowerShell's own way.
+type Reads = fn(&str, Option<&Parts>, Option<&Parts>) -> Option<Parts>;
+
 /// One target resolved against the working directory it is relative to;
 /// computed ones are not detectable and are left out.
-fn push_target(target: &Target, cur: Option<&Parts>, home: Option<&Parts>, out: &mut Vec<Parts>) {
+fn push_target(
+    target: &Target,
+    cur: Option<&Parts>,
+    home: Option<&Parts>,
+    reads: Reads,
+    out: &mut Vec<Parts>,
+) {
     if target.1 {
-        if let Some(p) = resolve(&target.0, cur, home) {
-            out.push(p);
-        }
+        out.extend(reads(&target.0, cur, home));
     }
 }
 
@@ -882,6 +902,7 @@ fn finish_command(
     words: &mut Vec<(String, bool)>,
     cur: &mut Option<Parts>,
     home: Option<&Parts>,
+    reads: Reads,
     out: &mut Vec<Parts>,
 ) {
     if words.is_empty() {
@@ -890,7 +911,7 @@ fn finish_command(
     let first = words[0].0.to_lowercase();
     if first == "cd" || first == "set-location" || first == "sl" || first == "chdir" {
         *cur = match words.get(1) {
-            Some((dir, true)) if dir != "-" => resolve(dir, cur.as_ref(), home),
+            Some((dir, true)) if dir != "-" => reads(dir, cur.as_ref(), home),
             Some(_) => None,
             None => home.cloned(),
         };
@@ -898,7 +919,7 @@ fn finish_command(
         *cur = None;
     } else {
         for t in command_targets(words) {
-            push_target(&t, cur.as_ref(), home, out);
+            push_target(&t, cur.as_ref(), home, reads, out);
         }
     }
     words.clear();
@@ -913,11 +934,12 @@ pub fn write_targets(cmd: &str, cwd: Option<&Parts>, home: Option<&Parts>, ps: b
     let mut saved: Vec<Option<Parts>> = Vec::new();
     let mut words: Vec<(String, bool)> = Vec::new();
     let mut pending_write = false;
+    let reads: Reads = if ps { resolve_as_written } else { resolve };
     for tok in tokenize(cmd, ps) {
         match tok {
             Tok::Word(w, lit) => {
                 if pending_write {
-                    push_target(&(w, lit), cur.as_ref(), home, &mut out);
+                    push_target(&(w, lit), cur.as_ref(), home, reads, &mut out);
                     pending_write = false;
                 } else {
                     words.push((w, lit));
@@ -927,21 +949,21 @@ pub fn write_targets(cmd: &str, cwd: Option<&Parts>, home: Option<&Parts>, ps: b
             // The next word is its operand, not an argument.
             Tok::Other | Tok::HereDoc => pending_write = false,
             Tok::Sep => {
-                finish_command(&mut words, &mut cur, home, &mut out);
+                finish_command(&mut words, &mut cur, home, reads, &mut out);
                 pending_write = false;
             }
             Tok::Open => {
-                finish_command(&mut words, &mut cur, home, &mut out);
+                finish_command(&mut words, &mut cur, home, reads, &mut out);
                 saved.push(cur.clone());
             }
             Tok::Close => {
-                finish_command(&mut words, &mut cur, home, &mut out);
+                finish_command(&mut words, &mut cur, home, reads, &mut out);
                 // Unbalanced: whatever it was, the cwd is not known now.
                 cur = saved.pop().unwrap_or(None);
             }
         }
     }
-    finish_command(&mut words, &mut cur, home, &mut out);
+    finish_command(&mut words, &mut cur, home, reads, &mut out);
     out
 }
 
@@ -1587,6 +1609,18 @@ mod tests {
             r"C:\Users\me\notes.md"
         );
         assert!(resolve("~bob/x", Some(&cwd), Some(&home)).is_none());
+        // As Git Bash writes a drive: only where the paths are Windows'.
+        let win = |p: &str| resolve(p, Some(&cwd), None).unwrap().display();
+        assert_eq!(win("/c/Users/me/x.ts"), r"C:\Users\me\x.ts");
+        assert_eq!(win("/D/dev"), r"D:\dev");
+        assert_eq!(win("/d"), r"D:\");
+        assert_eq!(win("/c/../d/dev"), r"D:\dev");
+        assert_eq!(win("/c/../games/x"), "/games/x", "on no drive");
+        assert_eq!(win("//c/games/x"), "/c/games/x", "a share: on no drive");
+        assert_eq!(win("/tmp/x"), "/tmp/x");
+        assert_eq!(win("/usr/bin/x"), "/usr/bin/x");
+        let mac = Parts::absolute("/w/app").unwrap();
+        assert_eq!(resolve("/c/x", Some(&mac), None).unwrap().display(), "/c/x");
         assert!(resolve("x", None, None).is_none());
     }
 
@@ -1907,6 +1941,48 @@ mod tests {
             check(&r, "Bash", &cmd("dir > NUL"), Some(r"C:\w\app"), None),
             None
         );
+    }
+
+    /// A role on Windows whose Bash is Git Bash: its own folder is its own and
+    /// the temp folder nobody's however they are written, and what is another
+    /// role's stays so.
+    #[test]
+    fn paths_as_git_bash_writes_them_are_the_same_files() {
+        let r = rule(r"D:\games\shop", &["design/**"]);
+        let (cwd, home) = (Some(r"D:\games\shop"), Some(r"C:\Users\me"));
+        let bash = |c: &str| check(&r, "Bash", &json!({ "command": c }), cwd, home);
+        let write = |p: &str| check(&r, "Write", &json!({ "file_path": p }), cwd, home);
+        assert_eq!(bash("mkdir -p /d/games/shop/design/try/ios"), None);
+        assert_eq!(bash("cd /d/games/shop/design && echo x > notes.md"), None);
+        assert_eq!(write("/d/games/shop/design/icon.svg"), None);
+        for cmd in [
+            "echo x > /d/games/shop/src/main.gd",
+            "cd /d/games/shop/src && rm main.gd",
+            "rm -rf /d/games/other",
+            "cp a.png /c/Users/me/Desktop/a.png",
+        ] {
+            assert!(bash(cmd).is_some(), "{cmd}");
+        }
+        let d = write("/d/games/shop/src/main.gd").unwrap();
+        assert_eq!(d.target, r"D:\games\shop\src\main.gd");
+        assert!(d.reason.contains("src/main.gd is outside them"), "{d:?}");
+        assert_eq!(bash("rm -rf /tmp/kit && ls > /dev/null"), None);
+        // PowerShell takes the same words for a folder of the drive it is on.
+        let ps = json!({ "command": "Set-Content /d/games/shop/design/a.md 'x'" });
+        assert!(check(&r, "PowerShell", &ps, cwd, home).is_some());
+    }
+
+    /// This computer's temp folder, as Git Bash writes it.
+    #[test]
+    #[cfg(windows)]
+    fn the_temp_folder_as_git_bash_writes_it_is_nobodys() {
+        let r = rule(r"C:\w\app", &["src/**"]);
+        let temp = std::env::temp_dir().join("kit").join("a.png");
+        let temp = temp.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = temp.split_once(':').unwrap();
+        let cmd = format!("rm -rf '/{}{rest}'", drive.to_lowercase());
+        let input = json!({ "command": cmd });
+        assert_eq!(check(&r, "Bash", &input, Some(r"C:\w\app"), None), None);
     }
 
     #[test]

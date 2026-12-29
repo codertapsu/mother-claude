@@ -1224,13 +1224,13 @@ fn packet_glob(file: &str, roots: &[String]) -> Option<String> {
     if file.is_empty() {
         return None;
     }
-    let Some(abs) = Parts::absolute(file) else {
+    if Parts::absolute(file).is_none() {
         return Some(file.to_string());
-    };
+    }
     roots
         .iter()
         .filter_map(|r| Parts::absolute(r))
-        .find_map(|root| abs.below(&root))
+        .find_map(|root| super::guard::resolve(file, Some(&root), None)?.below(&root))
         .map(|below| match below.is_empty() {
             true => "*".to_string(),
             false => below.join("/"),
@@ -1537,6 +1537,14 @@ mod tests {
         assert_eq!(c.outside, ["docs/new.md"]);
         let all = changed_from(&d, &strings(&["/work/shop/"]), &roots, None, false);
         assert_eq!(all.outside_total, 0, "its whole folder");
+        // On Windows, as Git Bash writes its paths.
+        let win = [r"D:\work\shop".to_string()];
+        let docs = |at: &str| {
+            let named = strings(&[&format!("{at}/docs/")]);
+            changed_from(&d, &named, &win, None, true).outside
+        };
+        assert!(!docs(r"D:\work\shop").is_empty());
+        assert_eq!(docs("/d/work/shop"), docs(r"D:\work\shop"));
         // One elsewhere only names nothing here: nothing is said outside.
         let none = changed_from(&d, &strings(&["/elsewhere/x"]), &roots, None, false);
         assert_eq!(none.outside_total, 0);

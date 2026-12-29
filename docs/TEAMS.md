@@ -3411,7 +3411,9 @@ desktop; the team page counts them.
   No globs: no limit.
 * **Paths** are judged by their own form, on either machine: a Windows path
   (`C:\…`, `C:/…`, `\\server\share\…`, `\\?\…`) without regard to case or
-  separator, a Mac's exactly; on this machine's own paths the
+  separator, a Mac's exactly. On Windows one that Git Bash writes
+  (`/d/games/shop`, Claude Code's Bash tool there) is the file on that drive,
+  but in a PowerShell command; on this machine's own paths the
   symlink-resolved form must pass too (a link to something not there yet
   counts as where it leads, up to 64 links).
 * **As long as the role's session runs**: stopping a team ends its sessions

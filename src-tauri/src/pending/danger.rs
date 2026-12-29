@@ -840,7 +840,7 @@ fn contains_word(hay: &str, needle: &str) -> bool {
 /// made absolute against cwd when possible, `.`/`..` folded.
 pub(super) fn lexical_path(raw: &str, env: &DangerEnv) -> PathBuf {
     let raw = raw.trim();
-    let drive = drive_of(raw).filter(|_| cfg!(windows));
+    let drive = crate::claude::paths::from_git_bash(raw).filter(|_| cfg!(windows));
     let raw = drive.as_deref().unwrap_or(raw);
     let in_home = raw
         .strip_prefix("~/")
@@ -869,18 +869,6 @@ pub(super) fn lexical_path(raw: &str, env: &DangerEnv) -> PathBuf {
         }
     }
     out
-}
-
-/// A path on a drive of Windows as Git Bash writes it (`/c/Users/me`), the way
-/// Windows does (`C:/Users/me`): Claude Code takes either there, for a file as
-/// for a command.
-fn drive_of(raw: &str) -> Option<String> {
-    let mut chars = raw.strip_prefix('/')?.chars();
-    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
-    let rest = chars.as_str();
-    let ends = rest.is_empty() || rest.starts_with(['/', '\\']);
-    let rest = if rest.is_empty() { "/" } else { rest };
-    ends.then(|| format!("{}:{rest}", letter.to_ascii_uppercase()))
 }
 
 /// Where a path leads ([`crate::claude::paths::leads_to`]); itself when

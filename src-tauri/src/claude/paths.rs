@@ -71,6 +71,19 @@ pub fn is_windows_absolute(p: &str) -> bool {
     drive || share
 }
 
+/// A path on a drive of Windows as Git Bash writes it (`/c/Users/me`), the way
+/// Windows does (`C:/Users/me`): Claude Code takes either there, for a file as
+/// for a command. Only for a path known to be Windows': elsewhere `/c/…` is a
+/// folder like any other.
+pub fn from_git_bash(p: &str) -> Option<String> {
+    let mut chars = p.strip_prefix('/')?.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let rest = chars.as_str();
+    let ends = rest.is_empty() || rest.starts_with(['/', '\\']);
+    let rest = if rest.is_empty() { "/" } else { rest };
+    ends.then(|| format!("{}:{rest}", letter.to_ascii_uppercase()))
+}
+
 // ─────────────────────────────── names ───────────────────────────────
 
 /// The name a folder (or file) named after `name` gets, the same on every
@@ -733,6 +746,16 @@ pub fn set_local_pairs(owner: &str, pairs: Vec<LocalPair>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_as_git_bash_writes_it() {
+        assert_eq!(from_git_bash("/c/Users/m").as_deref(), Some("C:/Users/m"));
+        assert_eq!(from_git_bash(r"/D\dev").as_deref(), Some(r"D:\dev"));
+        assert_eq!(from_git_bash("/d").as_deref(), Some("D:/"));
+        for p in ["/cc/x", "c/x", "/", "", "/1/x", "/Users/m", "/tmp/x"] {
+            assert_eq!(from_git_bash(p), None, "{p}");
+        }
+    }
 
     #[test]
     fn absolute_on_either_system() {
