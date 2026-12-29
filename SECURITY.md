@@ -167,13 +167,13 @@ notice and is written to the audit log.
 
 ### Never being asked
 
-Even in `bypassPermissions` Claude Code asks about a few commands: one that may
-delete a folder nobody meant (`rm -rf "$DIR"/*`), or one it cannot read for sure. A
-person with the dangerous right may choose that Mother Claude answers
-these with a yes at once: for one session, a project's sessions, a team or every
-session of this computer ([PERMISSIONS.md](docs/PERMISSIONS.md)). It is off
-everywhere until somebody does. **What it takes away is the last check before a
-wrong command runs**, so use it where the work is yours to lose.
+Even in `bypassPermissions` Claude Code asks about a few removals that may take a
+folder nobody meant, such as `rm -rf "$DIR"/*` or `rm -rf ~`. A person with the
+dangerous right may choose that Mother Claude answers these with a yes at once: for
+one session, a project's sessions, a team or every session of this computer
+([PERMISSIONS.md](docs/PERMISSIONS.md)). It is off everywhere until somebody does.
+**What it takes away is the last check before a wrong command runs**, so use it
+where the work is yours to lose.
 
 It is the one yes a dangerous request gets without a person, and it is narrow:
 only for what Claude Code's own safety check stops at, only while the session runs

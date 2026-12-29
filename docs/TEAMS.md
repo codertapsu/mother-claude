@@ -1556,9 +1556,9 @@ life in its turn (from five).
 ### A question nobody answers
 
 Claude Code asks its user about some calls whatever the permission mode:
-its own safety checks. `rm -rf "$S"` is one, since an empty `S` could make
-it delete far more; no saved permission answers those (verified on CLI
-2.1.358). For a role in `bypassPermissions` or `dontAsk` that card is one
+its own safety checks. `rm -rf "$S"/*` is one, since an empty `S` could make
+it delete far more ([PERMISSIONS.md](PERMISSIONS.md) "Never ask" has them all).
+For a role in `bypassPermissions` or `dontAsk` that card is one
 its user chose not to be asked, and may not see for hours: at night it
 would hold the role, and everybody who waits for its work.
 

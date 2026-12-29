@@ -3,7 +3,7 @@
 //! same.
 //!
 //! Claude Code asks its user about some calls whatever the permission mode:
-//! its own safety checks, such as `rm -rf` on a path from a variable. No
+//! its own safety checks, such as `rm -rf "$DIR"/*`. No
 //! saved permission answers those, and the user of such a role chose not to
 //! be asked — they may be asleep. Its card would hold the role, and with it
 //! whoever waits for its work. So once it waited the time they set

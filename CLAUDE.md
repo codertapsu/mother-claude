@@ -228,8 +228,8 @@ or a pause holds it; elsewhere as long as its computer says, `silentMs`,
 a span), told to the phone once (`launcher::note_stall`,
 `PushKind::RoleStalled`). **A question nobody answers**
 (`orchestration::unanswered`): what Claude Code asks a role that runs
-without permission prompts all the same (its safety checks: `rm -rf` on a
-path from a variable) waits `scheduler.json` `unansweredMinutes` (10, 0 as
+without permission prompts all the same (its safety check: an `rm` such as
+`rm -rf "$DIR"/*`) waits `scheduler.json` `unansweredMinutes` (10, 0 as
 long as it takes, `ManageData`; `PendingItem.declinesAt`), then the role
 hears no with Claude Code's reason and goes on — never a question, a plan,
 what Mother Claude asks itself, or a card of a role with prompts; it hears yes
@@ -1253,8 +1253,9 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   permissions; the last three are rules, `RuleKind::Unasked`). All its
   conditions stand in that file, and this is the only yes a dangerous request
   gets without a person: keep it that narrow. Only Claude Code's own safety check
-  goes (`AskedBy::Check`: by its docs a risky `rm`, or a command it cannot read; no
-  longer a change of its settings), never what else asks (an *ask* rule, a hook, a
+  goes (`AskedBy::Check`; on CLI 2.1.358 an `rm` of the home or working folder, of
+  one above, of what stands right behind `"$VAR"/`, of a command's output — nothing
+  else, not a change of its settings), never what else asks (an *ask* rule, a hook, a
   tool that needs a person: its SDK asks hosts to respect a rule), nor a call whose
   words name Mother Claude's own data or a folder that holds it
   (`pending/own_data.rs`); the card then says why (`PendingItem::still_asks`).

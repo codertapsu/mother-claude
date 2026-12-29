@@ -2,11 +2,12 @@
 //! still asks a session that runs in Bypass permissions, answered yes at once
 //! where its user said so.
 //!
-//! Bypass permissions asks nobody about a tool, but for a few commands that
-//! Claude Code's own safety check stops at all the same: one that may delete a
-//! folder nobody meant (`rm -rf "$DIR"/*`), one it cannot read for sure. Mother
-//! Claude marks some of those dangerous too, for what else they touch, and no
-//! other permission ever answers a dangerous request. A user who
+//! Bypass permissions asks nobody about a tool, but for a few removals that
+//! Claude Code's own safety check stops at all the same (CLI 2.1.358): an `rm` of
+//! the home folder, of the one it works in or of one above it, of what stands
+//! right behind a variable (`rm -rf "$DIR"/*`), of what another command names.
+//! Mother Claude marks some of those dangerous too, for what else the command
+//! touches, and no other permission ever answers a dangerous request. A user who
 //! wants to be spared them says so in one of three places: for a team
 //! ([`Team::unasked`](crate::orchestration::teams::Team::unasked)), for a
 //! session or a project's on such a card, or for the whole computer in

@@ -66,16 +66,23 @@ interpreter alone (`python`, `node`, `npx` — name what it runs:
 
 ## Never ask
 
-In Bypass permissions Claude Code asks nobody about a tool, but for a few commands
+In Bypass permissions Claude Code asks nobody about a tool, but for a few removals
 its own safety check stops at in any mode
-([its docs](https://code.claude.com/docs/en/permission-modes#critical-paths)): one
-that may delete a folder nobody meant (`rm -rf "$DIR"/*`, where an empty `DIR` makes
-it the whole disk), the home folder, a top-level one, the folder it works in, or one
-it cannot read for sure. Those come to Mother Claude as cards, some of them marked
-dangerous for what else they touch, and no other permission answers a dangerous
-request. A user who gave a session Bypass permissions and does not want to be asked
-about these either says so in one of three places. It is off everywhere until then,
-and turning it on needs the dangerous right in each:
+([its docs](https://code.claude.com/docs/en/permission-modes#critical-paths)). As
+CLI 2.1.358 has them, that is an `rm` of:
+
+- the home folder, a top-level one, the folder it works in, or one above it (`rm -rf ~`,
+  `rm -rf *`);
+- what stands right behind a variable and a `/`: `rm -rf "$DIR"/*`, where an empty
+  `DIR` makes it the whole disk (not `rm -rf "$DIR"` alone);
+- what another command names, `rm -rf $(…)`, or a `*` after a `cd` it cannot follow.
+
+Everything else runs, a change of Claude Code's own settings too. Those few come
+to Mother Claude as cards, some of them marked dangerous for what else the command
+touches, and no other permission answers a dangerous request. A user who gave a
+session Bypass permissions and does not want to be asked about these either says
+so in one of three places. It is off everywhere until then, and turning it on
+needs the dangerous right in each:
 
 | Where | For whom |
 |---|---|
@@ -100,7 +107,7 @@ turns it on says so.
 
 - **What touches Mother Claude's own data** (`pending/own_data.rs`): a file in
   its data folder, a command that names it, its keys, or a folder that holds it
-  (`rm -rf ~/Library`, `cd ~`, `/`). With its tokens a session could answer its own
+  (your home folder, `~/Library`). With its tokens a session could answer its own
   requests and reach your other computers. This is read from the words of the call,
   as a shell reads them, and more is taken for it than the rest of this page calls
   dangerous: a project whose name is Mother Claude's is asked about too.
