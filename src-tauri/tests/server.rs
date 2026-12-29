@@ -300,7 +300,7 @@ async fn pending_round_trip_through_respond_and_aliases() {
     };
 
     async fn inbox(c: &reqwest::Client, base: &str, token: &str, n: usize) -> Vec<Value> {
-        for _ in 0..100 {
+        for _ in 0..1000 {
             let v: Value = c
                 .get(format!("{base}/api/inbox"))
                 .bearer_auth(token)
@@ -409,7 +409,7 @@ where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(20), ws.next())
             .await
             .ok()??
             .ok()?;

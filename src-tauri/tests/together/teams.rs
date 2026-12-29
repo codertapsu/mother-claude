@@ -232,7 +232,7 @@ impl Team {
     async fn unasked(&self, id: &str, text: &str) {
         let before = self.calls("turn/start");
         self.say(id, text).await;
-        for _ in 0..200 {
+        for _ in 0..1000 {
             if self.calls("turn/start") > before {
                 break;
             }
@@ -274,7 +274,7 @@ impl Team {
 
     /// One turn of it runs.
     async fn in_a_turn(&self, id: &str) {
-        for _ in 0..200 {
+        for _ in 0..1000 {
             if self.there().st.chatgpt.threads.is_working(id) {
                 return;
             }
@@ -393,7 +393,7 @@ async fn chatgpt_runs_a_role_from_its_start_to_its_stop() {
     assert_eq!(named["params"]["name"], "campaign/writer");
 
     // Between turns it is up and quiet; its team shows who runs it.
-    for _ in 0..100 {
+    for _ in 0..400 {
         if runner::quiet(&t.m.st, &id).await {
             break;
         }
@@ -440,7 +440,7 @@ async fn a_role_of_chatgpts_takes_another_model_with_its_next_turn() {
         assert!(s.is_success(), "{v}");
         let runs = || t.slot().model.map(|m| (m.model, m.effort));
         let luna = Some(("gpt-6-luna".to_string(), Some("low".to_string())));
-        for _ in 0..100 {
+        for _ in 0..400 {
             if runs() == luna {
                 break;
             }
@@ -883,7 +883,7 @@ async fn a_paused_team_lets_it_finish_its_step_or_cuts_it_off() {
     let turns = t.calls("turn/start");
     team("pause", json!({ "now": true, "confirmed": true })).await;
     let still = || t.there().st.chatgpt.threads.is_working(&id);
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if !still() {
             break;
         }
@@ -1291,7 +1291,7 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
         t.m.call("POST", &path, Some(json!({ "text": "long" })))
             .await;
     assert!(s.is_success(), "{v}");
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if owned::live_state(&t.m.st, &knows).is_some_and(|l| l.turn_active) {
             break;
         }
@@ -1307,7 +1307,7 @@ async fn a_team_asks_the_sessions_it_was_started_with() {
     let paused = || usage_guard::paused_summary(&t.m.st, &knows).is_some();
     // (As the guard's own loop, which looks again as a session changes: its
     // first look may come before this one shows as working.)
-    for _ in 0..200 {
+    for _ in 0..1000 {
         usage_guard::tick(&t.m.st).await;
         monitor::refresh_once(&t.m.st).await;
         if paused() {

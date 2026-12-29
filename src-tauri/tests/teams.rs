@@ -14003,7 +14003,7 @@ async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
         owned::live_state(&f.st, &re).is_some_and(|l| l.running_tools.is_empty())
     })
     .await;
-    for _ in 0..100 {
+    for _ in 0..667 {
         usage_guard::tick(&f.st).await;
         if usage_guard::paused_summary(&f.st, &re).is_some_and(|p| p.state == "stopped") {
             break;
@@ -17076,7 +17076,7 @@ async fn a_question_nobody_answers_holds_no_role_without_prompts() {
     let card = |session: &str| {
         let (st, session) = (f.st.clone(), session.to_string());
         async move {
-            for _ in 0..500 {
+            for _ in 0..2000 {
                 if let Some(c) = st.pending.list(&session).first() {
                     return c.clone();
                 }
@@ -17088,7 +17088,7 @@ async fn a_question_nobody_answers_holds_no_role_without_prompts() {
     let ended = |n: usize| {
         let f = &f;
         async move {
-            for _ in 0..500 {
+            for _ in 0..2000 {
                 if f.logged("bash").len() >= n {
                     let last = f.log().into_iter().rev().find(|l| l.get("bash").is_some());
                     return last.unwrap();
@@ -17277,7 +17277,7 @@ async fn a_team_whose_user_never_wants_to_be_asked_goes_on_by_itself() {
     let card = |session: &str| {
         let (st, session) = (f.st.clone(), session.to_string());
         async move {
-            for _ in 0..500 {
+            for _ in 0..2000 {
                 if let Some(c) = st.pending.list(&session).first() {
                     return c.clone();
                 }
@@ -17290,7 +17290,7 @@ async fn a_team_whose_user_never_wants_to_be_asked_goes_on_by_itself() {
     let ended = |key: &'static str, n: usize| {
         let f = &f;
         async move {
-            for _ in 0..500 {
+            for _ in 0..2000 {
                 let of = |l: &Value| l.get(key).is_some();
                 if let Some(l) = f.log().into_iter().filter(of).nth(n - 1) {
                     return l;

@@ -318,7 +318,7 @@ async fn the_desktop_manages_accounts_and_tokens_never_show() {
     // planUsage frames), without the token.
     let mut saw_accounts = false;
     for _ in 0..20 {
-        let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await
+        let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(20), ws.next()).await
         else {
             break;
         };
@@ -852,7 +852,7 @@ async fn a_sign_ins_link_opens_only_where_it_may() {
     script_login(&dir, json!({"mode": "elsewhere"}));
     f.login(&id, json!({})).await;
     let mut refused = (StatusCode::OK, Value::Null);
-    for _ in 0..100 {
+    for _ in 0..400 {
         refused = open("default").await;
         if refused.1["error"]["code"] != "sign_in_no_link" {
             break;

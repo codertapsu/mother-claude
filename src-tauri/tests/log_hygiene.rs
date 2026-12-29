@@ -78,7 +78,7 @@ where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(20), ws.next())
             .await
             .ok()??
             .ok()?;

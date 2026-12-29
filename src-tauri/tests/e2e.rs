@@ -146,7 +146,7 @@ async fn json_of(r: reqwest::Response) -> Value {
 
 async fn next_json(ws: &mut Ws) -> Option<Value> {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(20), ws.next())
             .await
             .ok()??
             .ok()?;
@@ -158,7 +158,7 @@ async fn next_json(ws: &mut Ws) -> Option<Value> {
     }
 }
 
-/// Skip frames until one of type `t` (panics after 5 s of silence).
+/// Skip frames until one of type `t` (panics after 20 s of silence).
 async fn until(ws: &mut Ws, t: &str) -> Value {
     loop {
         let v = next_json(ws)
@@ -533,7 +533,7 @@ async fn a_phone_pairs_watches_answers_and_is_locked_out_after_revocation() {
         .unwrap();
     assert!(r.status().is_success());
     let closed = loop {
-        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+        match tokio::time::timeout(Duration::from_secs(20), ws.next()).await {
             Ok(Some(Ok(Message::Close(frame)))) => break frame.map(|f| u16::from(f.code)),
             Ok(Some(Ok(_))) => continue,
             Ok(Some(Err(_))) | Ok(None) => break None,

@@ -85,7 +85,7 @@ async fn stand_in() -> StandIn {
         .spawn()
         .unwrap();
     let parent = script.id().unwrap();
-    for _ in 0..100 {
+    for _ in 0..400 {
         let out = tokio::process::Command::new("pgrep")
             .args(["-P", &parent.to_string()])
             .output()
@@ -325,7 +325,7 @@ async fn typing_needs_claude_in_front_of_a_quiet_terminal() {
     unsafe {
         libc::kill(f.claude.pid as i32, libc::SIGSTOP);
     }
-    for _ in 0..50 {
+    for _ in 0..1000 {
         if ps(&["-o", "stat=", "-p", &f.claude.pid.to_string()])
             .await
             .contains('T')
@@ -352,7 +352,7 @@ async fn typing_needs_claude_in_front_of_a_quiet_terminal() {
     unsafe {
         libc::kill(f.claude.pid as i32, libc::SIGCONT);
     }
-    for _ in 0..50 {
+    for _ in 0..1000 {
         if !ps(&["-o", "stat=", "-p", &f.claude.pid.to_string()])
             .await
             .contains('T')

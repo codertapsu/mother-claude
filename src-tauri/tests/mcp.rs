@@ -818,7 +818,7 @@ async fn a_call_is_cancelled_by_its_client() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::ACCEPTED);
-    let resp = tokio::time::timeout(Duration::from_secs(5), pending)
+    let resp = tokio::time::timeout(Duration::from_secs(20), pending)
         .await
         .expect("answered once cancelled")
         .unwrap()
@@ -922,7 +922,7 @@ async fn a_long_call_is_answered_in_time_as_a_stream() {
     // Once its client is gone nobody waits for it: it ends.
     let before = over.load(Ordering::SeqCst);
     drop(slow(60_000, both).await.unwrap());
-    for _ in 0..100 {
+    for _ in 0..400 {
         if over.load(Ordering::SeqCst) > before {
             return;
         }

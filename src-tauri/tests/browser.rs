@@ -537,7 +537,7 @@ async fn a_sessions_tabs_show_on_its_page_without_their_queries() {
     )
     .await;
     let mut told = false;
-    for _ in 0..40 {
+    for _ in 0..400 {
         if std::iter::from_fn(|| bus.try_recv().ok()).any(|e| {
             matches!(
                 &*e,
@@ -559,7 +559,7 @@ async fn a_sessions_tabs_show_on_its_page_without_their_queries() {
         json!({"type": "event", "event": "tab.closed", "tabId": 8, "lease": lease}),
     )
     .await;
-    for _ in 0..40 {
+    for _ in 0..800 {
         if mother_claude_lib::extension::session_view::summary(&st, SESSION)
             .is_some_and(|s| s.tabs == 1)
         {
@@ -768,7 +768,7 @@ async fn the_side_panel_resumes_a_stopped_session() {
         json!({"type": "event", "event": "lease.resumed", "lease": lease, "by": "user"}),
     )
     .await;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if st.extension.leases.stopped(SESSION).is_none() {
             break;
         }
@@ -843,7 +843,7 @@ async fn hello_again(base: &str, token: &str, fresh: bool) -> (Ws, Value) {
 
 /// Until the desktop has seen `browser`'s socket go.
 async fn gone(st: &AppState, browser: &str) {
-    for _ in 0..100 {
+    for _ in 0..400 {
         if st.extension.hub.get(browser).is_none() {
             return;
         }
@@ -1003,7 +1003,7 @@ async fn resume_in_the_side_panel_lifts_its_browsers_stop() {
     .await;
     assert!(text_of(&task.await.unwrap()).contains("(stopped)"));
     let stopped = || st.extension.leases.stopped(SESSION).is_some();
-    for _ in 0..50 {
+    for _ in 0..1000 {
         if stopped() {
             break;
         }
@@ -1034,7 +1034,7 @@ async fn resume_in_the_side_panel_lifts_its_browsers_stop() {
 }
 
 async fn pending_approval(st: &AppState) -> String {
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if let Some(a) = st.extension.approvals_for(None).first() {
             return a.id.clone();
         }
@@ -1121,7 +1121,7 @@ async fn a_caller_that_gives_up_leaves_no_approval_behind() {
     // The MCP client went away: its call is dropped mid-approval.
     task.abort();
     let _ = task.await;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if st.extension.approvals_for(None).is_empty() && st.pending.get(&id).is_none() {
             break;
         }

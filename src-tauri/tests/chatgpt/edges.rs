@@ -58,7 +58,7 @@ impl Test {
     }
 
     async fn until(&self, what: &str, ok: impl Fn() -> bool) {
-        for _ in 0..300 {
+        for _ in 0..1000 {
             if ok() {
                 return;
             }

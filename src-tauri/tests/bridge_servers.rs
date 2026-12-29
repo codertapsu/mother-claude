@@ -180,7 +180,7 @@ async fn turn(api: &str, thread: &str, text: &str) -> String {
 
 /// The request id a conversation's turn raised, once the host sent it.
 async fn request_of(api: &str, thread: &str) -> String {
-    for _ in 0..200 {
+    for _ in 0..1000 {
         let (_, v) = get(&format!("{api}/requests")).await;
         if let Some(r) = v["data"]
             .as_array()

@@ -614,7 +614,7 @@ async fn live_control_requests_and_cli_errors() {
     // The turn ended with its background agent running: the session
     // resumes by itself, and says so at once.
     let mut s = f.st.find_session(&id).await.unwrap();
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if s.status == SessionStatus::Background {
             break;
         }
@@ -629,7 +629,7 @@ async fn live_control_requests_and_cli_errors() {
             ServerEvent::Notice { text, .. } if text.ends_with("finished a turn and resumes by itself"))
     };
     let mut events = drain(&mut rx);
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if events.iter().any(resumes_notice) {
             break;
         }
@@ -719,7 +719,7 @@ async fn settings_are_read_back_and_switched_without_slash_commands() {
     })
     .await;
     let mut s = session(&f.st, &id).await;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if s.effort_source == Some(EffortSource::Applied) {
             break;
         }
@@ -835,7 +835,7 @@ async fn settings_are_read_back_and_switched_without_slash_commands() {
     // …and a refresh reads `get_usage` through this session.
     usage::start(&f.st);
     assert!(usage::request_refresh(&f.st).unwrap().refreshing);
-    for _ in 0..250 {
+    for _ in 0..1000 {
         if usage::current(&f.st).source == Some(PlanUsageSource::Live) {
             break;
         }

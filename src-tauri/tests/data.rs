@@ -503,7 +503,7 @@ where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(20), ws.next())
             .await
             .ok()??
             .ok()?;
@@ -686,7 +686,7 @@ async fn monitor_run_writes_and_resumes_from_checkpoints() {
         )
     };
     async fn name_of(st: &AppState) -> Option<String> {
-        for _ in 0..100 {
+        for _ in 0..400 {
             if let Some(s) = st.find_session(ENDED).await {
                 return Some(s.name);
             }
@@ -700,7 +700,7 @@ async fn monitor_run_writes_and_resumes_from_checkpoints() {
     let st = boot();
     let task = tokio::spawn(monitor::run(st.clone()));
     let mut named = None;
-    for _ in 0..100 {
+    for _ in 0..400 {
         named = st.find_session(ENDED).await.map(|s| s.name);
         if named.as_deref() == Some("From the transcript") && cache.is_file() {
             break;

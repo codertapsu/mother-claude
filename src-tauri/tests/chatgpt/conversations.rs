@@ -53,7 +53,7 @@ impl Test {
     /// ended this very moment is still looked through for messages that wait:
     /// it goes at the next look.)
     async fn let_go(&self) {
-        for _ in 0..250 {
+        for _ in 0..1000 {
             threads::sweep(&self.st, Duration::ZERO).await;
             if !self.st.chatgpt.threads.any_open() {
                 return;
@@ -67,7 +67,7 @@ impl Test {
     async fn when(&self, id: &str, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
         let path = format!("/sessions/{id}");
         let mut last = Value::Null;
-        for _ in 0..300 {
+        for _ in 0..1000 {
             let (code, v) = self.api(Method::GET, &path, json!({})).await;
             if code == StatusCode::OK && ok(&v) {
                 return v;

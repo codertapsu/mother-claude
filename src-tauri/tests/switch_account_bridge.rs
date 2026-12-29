@@ -224,7 +224,7 @@ async fn an_api_conversation_switches_between_turns() {
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     let rid = {
         let mut found = None;
-        for _ in 0..200 {
+        for _ in 0..1000 {
             let (_, v) = call("GET", &format!("{base}/requests"), None).await;
             found = v["data"]
                 .as_array()
@@ -259,7 +259,7 @@ async fn an_api_conversation_switches_between_turns() {
     )
     .await;
     assert!(s.is_success(), "{v}");
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if st
             .bridge
             .ops

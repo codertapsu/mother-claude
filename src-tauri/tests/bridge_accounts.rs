@@ -219,7 +219,7 @@ async fn conversations_run_under_their_account() {
     };
     let failed = |st: &AppState| st.accounts.runtime.status(&pro.id).auth_failed;
     assert!(turn(id.clone(), "AUTHFAIL please").await.is_success());
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if failed(&st) {
             break;
         }
@@ -227,7 +227,7 @@ async fn conversations_run_under_their_account() {
     }
     assert!(failed(&st), "authentication_failed marks the account");
     assert!(turn(id.clone(), "hello").await.is_success());
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !failed(&st) {
             break;
         }

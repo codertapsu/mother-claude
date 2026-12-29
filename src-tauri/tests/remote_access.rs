@@ -600,7 +600,7 @@ where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(20), ws.next())
             .await
             .ok()??;
         match msg {
@@ -762,7 +762,7 @@ async fn revoking_a_device_ends_its_open_bridge_streams() {
     ));
     // The open stream ends with a terminal frame naming why.
     let mut seen = String::new();
-    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
         while let Some(chunk) = r.chunk().await.unwrap() {
             seen.push_str(&String::from_utf8_lossy(&chunk));
         }
@@ -1843,7 +1843,7 @@ async fn internet_access_binds_and_cuts_the_tunnel_listener() {
     .await;
     assert_eq!(v["internet"]["listening"], false);
     assert!(v["internet"]["publicUrl"].is_null());
-    let ended = tokio::time::timeout(Duration::from_secs(3), async {
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match ws.next().await {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,

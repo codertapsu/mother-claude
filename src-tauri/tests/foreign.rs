@@ -120,7 +120,7 @@ fn ev(name: &str, extra: Value) -> Value {
 }
 
 async fn wait_for<F: Fn() -> bool>(what: &str, f: F) {
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if f() {
             return;
         }

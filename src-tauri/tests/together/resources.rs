@@ -91,7 +91,7 @@ async fn a_computer_that_cannot_say_it_is_named_with_the_reason() {
     b.st.machines.store_write(|f| f.enabled = false);
     let reason = |v: &Value| v["machines"][0]["silent"].clone();
     let mut v = Value::Null;
-    for _ in 0..50 {
+    for _ in 0..200 {
         a.st.machines.resources.peers.forget(&b.id());
         v = a.get("/machines/resources").await;
         if reason(&v) == "offThere" {

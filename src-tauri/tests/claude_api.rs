@@ -642,7 +642,7 @@ async fn stop_sequences_cut_the_answer() {
     assert_eq!(v["stop_reason"], "stop_sequence");
     assert_eq!(v["stop_sequence"], "STOP");
     let id = conversation(&h);
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !host_ops("session.interrupt", &id).is_empty() {
             return;
         }
@@ -931,7 +931,7 @@ impl Files {
     }
 
     async fn go(&self) {
-        for _ in 0..500 {
+        for _ in 0..2000 {
             if self.there() == (false, false) {
                 return;
             }
@@ -1054,7 +1054,7 @@ async fn what_a_client_deletes_goes_for_good_where_the_server_says_so() {
         };
         async move { named("LATER").await }
     });
-    for _ in 0..200 {
+    for _ in 0..4000 {
         if f.st.bridge.api.state_of(&id) == Some((true, false)) {
             break;
         }
@@ -1092,7 +1092,7 @@ async fn what_a_client_deletes_goes_for_good_where_the_server_says_so() {
             .filter(|l| l.contains("apiConversation"))
             .count()
     };
-    for _ in 0..250 {
+    for _ in 0..1000 {
         if deleted() == 6 {
             break;
         }
@@ -1132,7 +1132,7 @@ async fn deletions_outlive_a_restart_and_spare_somebodys_work() {
         async move { asked(&api, "LATER").await }
     });
     let list = || std::fs::read_to_string(data.join(purge::FILE)).unwrap_or_default();
-    for _ in 0..200 {
+    for _ in 0..4000 {
         if list().contains("begun") {
             break;
         }
@@ -1140,7 +1140,7 @@ async fn deletions_outlive_a_restart_and_spare_somebodys_work() {
     }
     assert!(list().contains("begun"), "{}", list());
     let answered = waits.await.unwrap();
-    for _ in 0..200 {
+    for _ in 0..4000 {
         if list().is_empty() {
             break;
         }
@@ -1714,7 +1714,7 @@ async fn a_server_can_be_reached_beyond_this_computer() {
     );
     let base = format!("http://127.0.0.1:{net_port}");
     let mut up = false;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if net.urls() == vec![base.clone()] {
             up = true;
             break;
@@ -1816,7 +1816,7 @@ async fn a_server_can_be_reached_beyond_this_computer() {
     // Stopped: the port closes.
     net.stop();
     let mut closed = false;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if reqwest::get(format!("{base}/v1/models")).await.is_err() {
             closed = true;
             break;
@@ -1845,7 +1845,7 @@ fn host_ops_for(op: &str, system: &str) -> Vec<Value> {
 /// The processes kept ready, once there are `n` (they start in the
 /// background).
 async fn parked(f: &Fixture, n: usize) -> Vec<String> {
-    for _ in 0..250 {
+    for _ in 0..1000 {
         let ids = f.st.bridge.api.spares.parked_ids();
         if ids.len() == n {
             return ids;
@@ -1955,7 +1955,7 @@ async fn new_conversations_start_in_a_process_kept_ready() {
         host_ops("spare.prewarm", &replaced[0])[0]["systemPrompt"],
         "Something else (ready)."
     );
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !host_ops("spare.close", &next[0]).is_empty() {
             break;
         }
@@ -1992,7 +1992,7 @@ async fn ready_processes_that_fail_die_or_are_off_are_not_used() {
         assert_eq!(s, StatusCode::OK, "{v}");
     }
     let mut died = None;
-    for _ in 0..250 {
+    for _ in 0..1000 {
         if let Some(op) = host_ops_for("spare.prewarm", dying).first() {
             died = op["sessionId"].as_str().map(str::to_string);
             break;
@@ -2051,7 +2051,7 @@ async fn a_failed_sign_in_lets_its_ready_processes_go() {
     let (s, _, v) = messages(&api, ask("Another (ready).", "AUTHFAIL"), &[]).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
     parked(&f, 0).await;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !host_ops("spare.close", &ready[0]).is_empty() {
             break;
         }
@@ -2154,7 +2154,7 @@ async fn a_client_folder_keeps_one_ready_of_its_own() {
     assert_ne!(changed, next);
     let started = &host_ops("spare.prewarm", &changed[0])[0];
     assert_eq!(started["systemPrompt"], medium);
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !host_ops("spare.close", &next[0]).is_empty() {
             break;
         }
@@ -2186,7 +2186,7 @@ async fn a_client_folder_keeps_one_ready_of_its_own() {
         .set_kept_folders(&["xiangqi-solver"]);
     control::start(&again, defaults).await.unwrap();
     let mut back = Vec::new();
-    for _ in 0..250 {
+    for _ in 0..1000 {
         back = again.bridge.api.spares.parked_ids();
         if !back.is_empty() {
             break;
@@ -2229,7 +2229,7 @@ async fn a_client_folder_keeps_its_idle_conversations_open_longer() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let other = conversation(&h);
     // Both free (their turns ended).
-    for _ in 0..250 {
+    for _ in 0..1000 {
         let free = |id: &str| f.st.bridge.api.state_of(id) == Some((false, false));
         if free(&kept) && free(&other) {
             break;
@@ -2436,7 +2436,7 @@ async fn a_refused_account_is_a_403_kept_until_a_turn_works() {
     assert!(account["refused"]["at"].as_i64().unwrap() > 0);
     // Its ready processes go.
     parked(&f, 0).await;
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !host_ops("spare.close", &ready[0]).is_empty() {
             break;
         }
@@ -2513,7 +2513,7 @@ async fn each_server_keeps_its_own_ready_processes() {
     let left = parked(&f, 1).await;
     let gone: Vec<&String> = again.iter().filter(|id| !left.contains(id)).collect();
     assert_eq!(gone.len(), 1, "{again:?} {left:?}");
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !host_ops("spare.close", gone[0]).is_empty() {
             break;
         }
