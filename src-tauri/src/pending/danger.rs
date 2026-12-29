@@ -116,7 +116,9 @@ pub fn classify(item: &PendingItem, env: &DangerEnv) -> Option<String> {
         }
     }
     if SHELL_TOOLS.contains(&tool) {
-        if let Some(why) = text("command").and_then(|c| sensitive_command(c, env)) {
+        let session = Some(item.session_id.as_str());
+        let why = |c| sensitive_command_of(c, session, env, cfg!(windows));
+        if let Some(why) = text("command").and_then(why) {
             let own = |c: &str| uses_own_skill(c, &skills, env, cfg!(windows));
             if !text("command").is_some_and(own) {
                 return Some(format!("The command {why}."));
@@ -837,25 +839,34 @@ fn may_hide(part: &str) -> bool {
     part.starts_with('.') && patterns > 0 && is_one()
 }
 
-/// A command (as [`command_text`]) without what it names in Claude Code's own
-/// worktrees (`.claude/worktrees/<name>`), as [`worktree_tail`] reads a path,
-/// when that is all it says of Claude Code's folders: what is in one is a
-/// project's — a role session's whole project, which its commands name all the
-/// time.
+/// A command (as [`command_text`]) without what it may name of Claude Code's
+/// folders, when that is all it says of them:
+///
+/// * a file in one of Claude Code's own worktrees (`.claude/worktrees/<name>`),
+///   as [`worktree_tail`] reads a path: a project's — a role session's whole
+///   project, which its commands name all the time;
+/// * a long output Claude Code saved for this `session` to read, in its folder
+///   under an account's (`projects/<folder>/<session>/tool-results/`).
 ///
 /// Anything more about them, and it is the command as it is: a worktree's own
 /// `.claude/` or `.git` link, the folder that holds them all, a worktree whose
-/// name it does not say (`$name`, `*`), a bare `.claude`, an account's own
-/// folder — or a path that may lead out of one ([`leads_out`]).
-fn without_own_files(lower: &str, env: &DangerEnv, windows: bool) -> String {
+/// name it does not say (`$name`, `*`), a bare `.claude`, another place of an
+/// account's — or a path that may lead out of one ([`leads_out`]).
+fn without_own_files(lower: &str, session: Option<&str>, env: &DangerEnv, windows: bool) -> String {
     let whole = || lower.to_string();
     let dirs = || env.config_dirs.iter().filter(|d| config_dir_ok(d, env));
     let accounts = || dirs().flat_map(|d| config_needles(d, env.home.as_deref(), windows));
+    let mut out = lower.replace(OWN, " ");
+    for dir in accounts() {
+        out = cut_out(&out, &dir, |here| {
+            output_behind(here.strip_prefix(dir.as_str())?, session?)
+        });
+    }
     // (An account's own folder is one with all that is in it.)
-    if accounts().any(|dir| lower.contains(&dir)) {
+    if accounts().any(|dir| out.contains(&dir)) {
         return whole();
     }
-    let out = cut_out(&lower.replace(OWN, " "), ".claude", |here| {
+    out = cut_out(&out, ".claude", |here| {
         // What a worktree's `.git` names is whose hooks git runs.
         worktree_behind(here).filter(|behind| {
             let inside = below(behind, "").unwrap_or_default();
@@ -965,9 +976,33 @@ fn worktree_behind(here: &str) -> Option<&str> {
     (whole && name.chars().any(|c| c != '.')).then_some(rest)
 }
 
+/// What follows the name of an output saved for `session` in `here`, the text
+/// behind an account's directory; `None` when it goes elsewhere.
+fn output_behind<'a>(here: &'a str, session: &str) -> Option<&'a str> {
+    let session = session.to_ascii_lowercase();
+    let in_projects = below(below(here, "")?, "projects")?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let (folder, rest) = in_projects.split_at(in_projects.find(|c| !plain(c))?);
+    let known = !folder.is_empty() && crate::claude::ids::is_session_id(&session);
+    let saved = below(
+        below(below(rest, "").filter(|_| known)?, &session)?,
+        "tool-results",
+    )?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    let (name, behind) = saved.split_at(saved.find(|c| !plain(c)).unwrap_or(saved.len()));
+    // (Its folder itself holds nothing else either.)
+    let known = name.is_empty() || name.contains(|c| c != '.');
+    (known && behind.chars().next().is_none_or(parts_words)).then_some(behind)
+}
+
 /// Why running `command` is dangerous, or `None`.
 pub fn sensitive_command(command: &str, env: &DangerEnv) -> Option<String> {
     sensitive_command_on(command, env, cfg!(windows))
+}
+
+/// [`sensitive_command`], on Windows (`windows`) or elsewhere.
+fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option<String> {
+    sensitive_command_of(command, None, env, windows)
 }
 
 /// A command as the checks read it: in lower case and, on Windows
@@ -1012,14 +1047,19 @@ fn as_windows_writes(lower: &str) -> String {
     out
 }
 
-/// [`sensitive_command`], on Windows (`windows`) or elsewhere.
-fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option<String> {
+/// [`sensitive_command`] of a command `session` runs.
+fn sensitive_command_of(
+    command: &str,
+    session: Option<&str>,
+    env: &DangerEnv,
+    windows: bool,
+) -> Option<String> {
     let lower = command_text(command, windows);
     let plain = match windows {
         true => as_windows_writes(&lower),
         false => lower.clone(),
     };
-    let theirs = without_own_files(&plain, env, windows);
+    let theirs = without_own_files(&plain, session, env, windows);
     sensitive_text(&plain, &theirs, env, windows).or_else(|| {
         // As it is written too, for what that way of writing hides: but once
         // all it says of Claude Code's folders is fine, it is.
@@ -1859,6 +1899,81 @@ mod tests {
         assert!(sensitive_path(&kept.to_string_lossy(), &e).is_some());
         let command = format!("cat {}", kept.display());
         assert!(sensitive_command_on(&command, &e, false).is_some());
+    }
+
+    /// Claude Code saves a tool's long output beside its session's conversation
+    /// and tells the session to read it there.
+    #[test]
+    fn a_command_may_name_an_output_saved_for_its_session() {
+        let id = "95e86453-08f9-4aa3-a712-2ee56e52b891";
+        let other = "0c31d5a4-1f0e-4a57-9d53-6a1f1d2f8e10";
+        let home = match cfg!(windows) {
+            true => "C:/Users/Me",
+            false => "/Users/me",
+        };
+        let e = DangerEnv {
+            cwd: Some(format!("{home}/shop").into()),
+            home: Some(home.into()),
+            config_dirs: vec![format!("{home}/.claude").into()],
+            ..Default::default()
+        };
+        let why = |command: &str| {
+            let mut i = item("Bash", json!({ "command": command }));
+            i.session_id = id.into();
+            classify(&i, &e)
+        };
+        let folder = format!("{home}/.claude/projects/-Users-me-shop");
+        for command in [
+            format!("head -50 {folder}/{id}/tool-results/toolu_01.txt"),
+            format!("grep -c x ~/.claude/projects/-Users-me-shop/{id}/tool-results/b1.txt; ls src"),
+            format!("python3 - <<'E'\np='{folder}/{id}/tool-results/a.txt'\nE"),
+            format!("cat {folder}/{id}/tool-results/a.txt .claude/worktrees/x/b.txt"),
+        ] {
+            assert_eq!(why(&command), None, "{command}");
+        }
+        let results = format!("{folder}/{id}/tool-results");
+        for command in [
+            // Its conversation says in which mode it goes on: not to be written.
+            format!("echo '{{}}' >> {folder}/{id}.jsonl"),
+            format!("cat {folder}/{id}.jsonl"),
+            format!("cat {folder}/{other}/tool-results/a.txt"),
+            format!("cat {results}/../../{other}.jsonl"),
+            format!("rm -rf {results}/.."),
+            format!("cat {results}/../../../x/../{other}.jsonl"),
+            format!("cat {results}/a.txt {folder}/{other}.jsonl"),
+            format!("cat {results}/a.txt > {home}/.claude/settings.json"),
+            format!("cp {results}/a.json .claude"),
+            format!("T={results}/a.txt; cp e.json ${{T%/projects/*}}/settings.json"),
+            format!("cat {folder}/memory/MEMORY.md"),
+            format!("ls {folder} | grep {id}"),
+            format!("cat {folder}/$X/{id}/tool-results/a.txt"),
+            format!("cat {home}/.claude/{id}/tool-results/a.txt"),
+            format!("cat {folder}/{id}x/tool-results/a.txt"),
+        ] {
+            assert!(why(&command).is_some(), "{command}");
+        }
+        // Another session's own is not this one's; nor is there one without an id.
+        let mut i = item("Bash", json!({ "command": format!("cat {results}/a.txt") }));
+        i.session_id = other.into();
+        assert!(classify(&i, &e).is_some());
+        i.session_id = String::new();
+        assert!(classify(&i, &e).is_some());
+        // As Windows writes a path, and Git Bash.
+        let e = DangerEnv {
+            home: Some("C:/Users/Me".into()),
+            config_dirs: vec!["C:/Users/Me/.claude".into()],
+            ..Default::default()
+        };
+        for command in [
+            format!(r"type C:\Users\Me\.claude\projects\C--shop\{id}\tool-results\a.txt"),
+            format!("cat /c/Users/Me/.claude/projects/C--shop/{id}/tool-results/a.txt"),
+            format!(
+                r#"python -c "open('C:\\Users\\Me\\.claude\\projects\\C--shop\\{id}\\tool-results\\a.txt')""#
+            ),
+        ] {
+            let why = sensitive_command_of(&command, Some(id), &e, true);
+            assert_eq!(why, None, "{command}");
+        }
     }
 
     /// Claude Code's Bash tool on Windows is Git Bash, which writes a drive its

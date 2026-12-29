@@ -1159,10 +1159,12 @@ their proxy, `view`), each changed on the computer that keeps it.
   `danger::as_read`, a link where it leads, `paths::leads_to`; a worktree's
   folder, `.claude/worktrees/<name>`, is a project's, for a file and in a
   command alike, but its own `.claude/`, `.mcp.json` and `.git` link; a
-  command may name one only when that is all it says of Claude Code's folders
-  and no path of it may lead out again, `danger::without_own_files`,
-  `leads_out`: after a change there, compare it with real shells); a channel's
-  own flag can only raise it.
+  command may name one, or a long output Claude Code saved for its session
+  (`tool-results/`, never the conversation itself: it says in which mode the
+  session goes on), only when that is all it says of those folders and no
+  path of it may lead out again, `danger::without_own_files`, `leads_out`:
+  after a change there, compare it with real shells); a channel's own flag can
+  only raise it.
 - Single broadcast bus (`tokio::sync::broadcast`) fans events to webview + all
   WS clients. Backpressure-aware.
 - TLS + token auth are **mandatory** whenever the bind address is non-loopback
