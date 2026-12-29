@@ -2054,13 +2054,20 @@ async fn a_role_elsewhere_keeps_to_what_its_team_owns() {
     let folder = spawn["cwd"].as_str().unwrap().to_string();
     let denied = |rel: &str| {
         let input = json!({ "file_path": format!("{folder}/{rel}"), "content": "x" });
-        guard::decide(&w.b.st, &session, "Write", &input, Some(&folder))
+        let (st, session, folder) = (w.b.st.clone(), session.clone(), folder.clone());
+        async move { guard::decide(&st, &session, "Write", &input, Some(&folder)).await }
     };
-    assert_eq!(denied("src/pay/win.rs"), None);
+    assert_eq!(denied("src/pay/win.rs").await, None);
     for theirs in ["src/main.rs", "build.ps1"] {
-        let why = denied(theirs).expect("another team's");
+        let why = denied(theirs).await.expect("another team's");
         assert!(why.contains("this team owns only src/pay/**"), "{why}");
     }
+    // Its folder there is a copy of its own: what git ignores in it is what its
+    // own runs leave.
+    let why = denied("out/app.exe").await.expect("not the role's");
+    assert!(why.contains("out/app.exe is outside them"), "{why}");
+    std::fs::write(PathBuf::from(&folder).join(".gitignore"), "out/\n").unwrap();
+    assert_eq!(denied("out/app.exe").await, None);
 }
 
 /// The places of a computer are shared by the teams that run roles on it,

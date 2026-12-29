@@ -9,6 +9,10 @@
 //! variable, a glob or a subshell is not detectable and passes). A read-only
 //! role writes nothing. The OS temp folders and `/dev/*` belong to no role.
 //!
+//! In a copy of its own a role may also change and delete what git ignores
+//! there ([`but_leftovers`]): what its own runs left, which no glob names and
+//! which reaches no commit and no other role.
+//!
 //! The globs are relative to the role's base: its worktree
 //! (`<project>/.claude/worktrees/<role>`) for a role that runs in one, else
 //! the project root; they read like Claude Code's own path rules (gitignore
@@ -34,10 +38,15 @@
 //! (`team.guard.deny`: session, role, tool, target — never the content or
 //! the command) and told to the desktop.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::extension::upload::secret_file;
+use crate::machines::code::GitRunner;
+use crate::machines::moves::ignored::ignored_by_git;
+use crate::pending::{sensitive_path, DangerEnv};
 use crate::server::hooks::HookPayload;
 use crate::state::AppState;
 
@@ -59,6 +68,9 @@ pub struct Rule {
     pub role_title: String,
     /// The folder its globs are relative to (its worktree or the project).
     pub base: String,
+    /// That folder is a checkout of its own (a worktree, or its copy on a
+    /// computer that runs it for another one's team): nobody else works there.
+    pub own_copy: bool,
     pub globs: Vec<String>,
     /// What its team owns there, when it works for another team: a file must
     /// be one of these too. Empty: no limit.
@@ -1073,8 +1085,21 @@ pub fn check(
     cwd: Option<&str>,
     home: Option<&str>,
 ) -> Option<Denial> {
+    let mut no = refused(rule, tool, input, cwd, home).into_iter();
+    no.next().map(|(_, denial)| denial)
+}
+
+/// What of a tool call `rule` refuses: each place it would change, and why
+/// not.
+fn refused(
+    rule: &Rule,
+    tool: &str,
+    input: &Value,
+    cwd: Option<&str>,
+    home: Option<&str>,
+) -> Vec<(Parts, Denial)> {
     if !rule.limits() {
-        return None;
+        return Vec::new();
     }
     let cwd = cwd.and_then(Parts::absolute);
     let home = home.and_then(Parts::absolute);
@@ -1091,33 +1116,85 @@ pub fn check(
             None => Vec::new(),
         }
     } else {
-        return None;
+        return Vec::new();
     };
-    for t in &targets {
-        if let Some(why) = outside(rule, t) {
-            return Some(Denial {
-                reason: why,
-                target: t.display(),
-            });
-        }
-        // The symlink-resolved form must pass too (this machine's paths).
-        if let (Some(real), Some(base)) = (
-            resolved_here(t),
-            Parts::absolute(&rule.base).and_then(|b| resolved_here(&b)),
-        ) {
-            let real_rule = Rule {
-                base: base.display(),
-                ..rule.clone()
-            };
-            if let Some(why) = outside(&real_rule, &real) {
-                return Some(Denial {
-                    reason: format!("{why} (through a symbolic link)"),
-                    target: t.display(),
-                });
-            }
-        }
+    let no = |t: Parts| Some((t.clone(), why_not(rule, &t)?));
+    targets.into_iter().filter_map(no).collect()
+}
+
+/// Why `rule` refuses a change of `t`.
+fn why_not(rule: &Rule, t: &Parts) -> Option<Denial> {
+    let denial = |reason: String| Denial {
+        reason,
+        target: t.display(),
+    };
+    if let Some(why) = outside(rule, t) {
+        return Some(denial(why));
     }
-    None
+    // The symlink-resolved form must pass too (this machine's paths).
+    let real = resolved_here(t)?;
+    let base = Parts::absolute(&rule.base).and_then(|b| resolved_here(&b))?;
+    let real_rule = Rule {
+        base: base.display(),
+        ..rule.clone()
+    };
+    let why = outside(&real_rule, &real)?;
+    Some(denial(format!("{why} (through a symbolic link)")))
+}
+
+/// What of `no` stands. In a copy of its own a role may change, and delete,
+/// what git ignores there though none of its paths names it: what its own runs
+/// left (`build/`), which reaches no commit and no other role. Git is asked
+/// only about a call that would be refused.
+async fn but_leftovers(state: &AppState, rule: &Rule, no: Vec<(Parts, Denial)>) -> Option<Denial> {
+    let env = DangerEnv::current(Some(&rule.base));
+    let named = |(t, _): &(Parts, Denial)| leftover_name(rule, t, &env);
+    let names: Vec<Option<String>> = no.iter().map(named).collect();
+    let asked: Vec<String> = names.iter().flatten().cloned().collect();
+    let ignored = match asked.is_empty() {
+        true => HashSet::new(),
+        false => {
+            let (git, base) = (state.machines.moves.git(), PathBuf::from(&rule.base));
+            tokio::task::spawn_blocking(move || ignored_in(&git, &base, asked))
+                .await
+                .unwrap_or_default()
+        }
+    };
+    let stands = |name: &Option<String>| name.as_ref().is_none_or(|n| !ignored.contains(n));
+    let mut each = no.into_iter().zip(names);
+    each.find(|(_, name)| stands(name))
+        .map(|((_, denial), _)| denial)
+}
+
+/// `t` as git names it in the role's own copy, when it may be what a run left
+/// there: in that copy, also by where its links lead; nothing that sets up
+/// Claude Code, git or a shell, and no name that usually holds a secret.
+fn leftover_name(rule: &Rule, t: &Parts, env: &DangerEnv) -> Option<String> {
+    if !rule.own_copy || rule.read_only {
+        return None;
+    }
+    let base = Parts::absolute(&rule.base)?;
+    let name = t.below(&base).filter(|below| !below.is_empty())?;
+    resolved_here(t)?.below(&resolved_here(&base)?)?;
+    let kept =
+        sensitive_path(&t.display(), env).is_some() || name.iter().any(|part| secret_file(part));
+    (!kept).then(|| name.join("/"))
+}
+
+/// Which of `names` git ignores in the checkout `base` (blocking): none when it
+/// cannot tell. One that is not there yet counts as the folder it may become
+/// (`build/` names no file).
+fn ignored_in(git: &GitRunner, base: &Path, names: Vec<String>) -> HashSet<String> {
+    let there = |name: &str| base.join(name).symlink_metadata().is_ok();
+    let folders = names.iter().filter(|n| !there(n)).map(|n| format!("{n}/"));
+    let asked: Vec<String> = names.iter().cloned().chain(folders).collect();
+    let ignored = ignored_by_git(git, base, &asked).unwrap_or_else(|e| {
+        tracing::debug!("what git ignores in a role's copy could not be read: {e}");
+        Vec::new()
+    });
+    let ignored: HashSet<String> = ignored.into_iter().collect();
+    let its = |n: &String| ignored.contains(n) || ignored.contains(&format!("{n}/"));
+    names.into_iter().filter(its).collect()
 }
 
 /// What the model reads when a call is denied.
@@ -1240,7 +1317,7 @@ fn note(state: &AppState, session: &str, held: &(Rule, bool), tool: &str, denial
 
 /// Decide a call of session `session`; a denial is audited and told to the
 /// desktop. The model's message, or `None` to let it through.
-pub fn decide(
+pub async fn decide(
     state: &AppState,
     session: &str,
     tool: &str,
@@ -1248,7 +1325,11 @@ pub fn decide(
     cwd: Option<&str>,
 ) -> Option<String> {
     let held = rule_of(state, session)?;
-    let denial = check(&held.0, tool, input, cwd, home_dir().as_deref())?;
+    let no = refused(&held.0, tool, input, cwd, home_dir().as_deref());
+    if no.is_empty() {
+        return None;
+    }
+    let denial = but_leftovers(state, &held.0, no).await?;
     note(state, session, &held, tool, &denial);
     Some(message(&held.0, tool, &denial))
 }
@@ -1414,7 +1495,7 @@ fn is_inside(folder: &str, path: &str) -> bool {
 
 /// An owned session's `hook_callback` (registered by [`initialize_hooks`]):
 /// the hook output.
-pub fn owned_hook_callback(state: &AppState, session: &str, req: &Value) -> Value {
+pub async fn owned_hook_callback(state: &AppState, session: &str, req: &Value) -> Value {
     if req.get("callback_id").and_then(Value::as_str) != Some(HOOK_CALLBACK_ID) {
         return json!({});
     }
@@ -1442,7 +1523,7 @@ pub fn owned_hook_callback(state: &AppState, session: &str, req: &Value) -> Valu
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| state.control.cwd_of(session));
-    match decide(state, session, tool, &tool_input, cwd.as_deref()) {
+    match decide(state, session, tool, &tool_input, cwd.as_deref()).await {
         Some(text) => deny_output(&text),
         None => json!({}),
     }
@@ -1496,16 +1577,16 @@ pub async fn owned_start_command(
 
 /// An owned session's `can_use_tool` request: the denial message, if the
 /// guard denies it (the second line behind the hook callback).
-pub fn owned_can_use_tool(state: &AppState, session: &str, req: &Value) -> Option<String> {
+pub async fn owned_can_use_tool(state: &AppState, session: &str, req: &Value) -> Option<String> {
     let tool = req.get("tool_name").and_then(Value::as_str)?;
     let input = req.get("input").cloned().unwrap_or(Value::Null);
     let cwd = state.control.cwd_of(session);
-    decide(state, session, tool, &input, cwd.as_deref())
+    decide(state, session, tool, &input, cwd.as_deref()).await
 }
 
 /// A foreign role session's `PreToolUse` hook: the deny answer, if any. Its
 /// cwd comes from the live roster, never from the hook body.
-pub fn foreign_pre_tool_use(state: &AppState, p: &HookPayload) -> Option<Value> {
+pub async fn foreign_pre_tool_use(state: &AppState, p: &HookPayload) -> Option<Value> {
     let tool = p.tool_name.as_deref()?;
     if !WRITE_TOOLS.contains(&tool) && !SHELL_TOOLS.contains(&tool) {
         return None;
@@ -1518,7 +1599,8 @@ pub fn foreign_pre_tool_use(state: &AppState, p: &HookPayload) -> Option<Value> 
         .get(&p.session_id)
         .and_then(|l| l.cwd)
         .filter(|c| !c.is_empty());
-    decide(state, &p.session_id, tool, &input, cwd.as_deref()).map(|text| deny_output(&text))
+    let denied = decide(state, &p.session_id, tool, &input, cwd.as_deref()).await;
+    denied.map(|text| deny_output(&text))
 }
 
 #[cfg(test)]
@@ -1531,6 +1613,7 @@ mod tests {
             role: "frontend".into(),
             role_title: "Frontend".into(),
             base: base.into(),
+            own_copy: false,
             globs: globs.iter().map(|g| g.to_string()).collect(),
             owns: Vec::new(),
             read_only: false,
@@ -2001,6 +2084,45 @@ mod tests {
         // PowerShell takes the same words for a folder of the drive it is on.
         let ps = json!({ "command": "Set-Content /d/games/shop/design/a.md 'x'" });
         assert!(check(&r, "PowerShell", &ps, cwd, home).is_some());
+    }
+
+    /// What a run left may be the role's only in a copy of its own, never a
+    /// read-only role's, and never what sets up its tools, usually holds a
+    /// secret, or is not in that copy at all.
+    #[test]
+    fn what_a_run_left_is_a_roles_only_in_a_copy_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::claude::paths::canonical_or_given(dir.path());
+        let base = base.to_string_lossy().into_owned();
+        let env = DangerEnv::current(Some(&base));
+        let cwd = Parts::absolute(&base);
+        let name = |r: &Rule, path: &str| {
+            let t = resolve(path, cwd.as_ref(), None).unwrap();
+            leftover_name(r, &t, &env)
+        };
+        let shared = rule(&base, &["src/**"]);
+        let own = Rule {
+            own_copy: true,
+            ..shared.clone()
+        };
+        let reads = Rule {
+            read_only: true,
+            ..own.clone()
+        };
+        assert_eq!(name(&own, "build/a").as_deref(), Some("build/a"));
+        assert_eq!(name(&shared, "build/a"), None);
+        assert_eq!(name(&reads, "build/a"), None);
+        for kept in [
+            ".",
+            "../build",
+            "build/../../x",
+            ".claude/settings.local.json",
+            ".mcp.json",
+            ".env",
+            "build/id_rsa",
+        ] {
+            assert_eq!(name(&own, kept), None, "{kept}");
+        }
     }
 
     /// This computer's temp folder, as Git Bash writes it.

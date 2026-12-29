@@ -89,7 +89,7 @@ fn references(
 
 /// Whether the session's role may write the file `name` there (a role of a
 /// team only).
-fn may_write(
+async fn may_write(
     state: &AppState,
     session: &str,
     cwd: &str,
@@ -98,7 +98,7 @@ fn may_write(
 ) -> Result<(), ToolError> {
     let file = Path::new(cwd).join(folder).join(name);
     let input = json!({ "file_path": file.to_string_lossy() });
-    match guard::decide(state, session, "Write", &input, Some(cwd)) {
+    match guard::decide(state, session, "Write", &input, Some(cwd)).await {
         Some(why) => Err(ToolError::new("not_yours", why)),
         None => Ok(()),
     }
@@ -128,7 +128,7 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     images::inside(&folder).map_err(as_told)?;
     // Before anything is asked or drawn: under the name it most likely gets.
     let likely = name_for(a.name.as_deref(), &[]) + ".png";
-    may_write(state, &me.session, &cwd, &folder, &likely)?;
+    may_write(state, &me.session, &cwd, &folder, &likely).await?;
     let (st, dir, paths) = (state.clone(), cwd.clone(), a.references);
     let (names, shown) = tokio::task::spawn_blocking(move || references(&st, &dir, &paths))
         .await
@@ -213,7 +213,7 @@ async fn write_new(
     loop {
         let free = images::free_name(Path::new(&cwd), &folder, &name, picture.media_type);
         let file = format!("{free}.{}", images::ending(picture.media_type));
-        may_write(state, &me.session, &cwd, &folder, &file)?;
+        may_write(state, &me.session, &cwd, &folder, &file).await?;
         let naming = images::Naming::Exactly;
         match write(state, &cwd, &folder, &free, &picture, naming).await {
             // Somebody made that one meanwhile.

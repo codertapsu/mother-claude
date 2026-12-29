@@ -5214,17 +5214,24 @@ async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
     let docs = f.role_session(&pay, "docs").expect("the writer started");
     let denied = |session: &str, rel: &str| {
         let input = json!({ "file_path": format!("{pay_dir}/{rel}"), "content": "x" });
-        guard::decide(&f.st, session, "Write", &input, Some(&pay_dir))
+        let (st, session, dir) = (f.st.clone(), session.to_string(), pay_dir.clone());
+        async move { guard::decide(&st, &session, "Write", &input, Some(&dir)).await }
     };
-    assert_eq!(denied(&lead, "src/pay/index.ts"), None);
-    let why = denied(&lead, "package.json").expect("not the team's");
+    assert_eq!(denied(&lead, "src/pay/index.ts").await, None);
+    let why = denied(&lead, "package.json").await.expect("not the team's");
     assert!(
         why.contains("this team owns only src/pay/**, docs/pay/**"),
         "{why}"
     );
-    assert_eq!(denied(&docs, "docs/pay/README.md"), None);
-    assert!(denied(&docs, "README.md").is_some(), "its team's alone");
-    assert!(denied(&docs, "docs/pay/x.ts").is_some(), "its own alone");
+    assert_eq!(denied(&docs, "docs/pay/README.md").await, None);
+    assert!(
+        denied(&docs, "README.md").await.is_some(),
+        "its team's alone"
+    );
+    assert!(
+        denied(&docs, "docs/pay/x.ts").await.is_some(),
+        "its own alone"
+    );
     let pay_log = std::path::Path::new(&pay_dir).join("fake-claude.log");
     let argv_of = |session: &str| -> Vec<String> {
         let log = std::fs::read_to_string(&pay_log).unwrap_or_default();
@@ -5258,8 +5265,8 @@ async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
     let (s, v) = f.call("PATCH", &link, &desk, Some(change)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["ledBy"]["plans"], "user");
-    assert_eq!(denied(&lead, "package.json"), None);
-    assert!(denied(&docs, "docs/pay/README.md").is_some());
+    assert_eq!(denied(&lead, "package.json").await, None);
+    assert!(denied(&docs, "docs/pay/README.md").await.is_some());
     let slot = |role: &str| f.st.teams.get(&pay).unwrap().slot(role);
     assert!(slot("lead").charter_changed && slot("docs").charter_changed);
     let (s, e) = f
@@ -5275,6 +5282,88 @@ async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
         )
         .await;
     refused((s, e), StatusCode::CONFLICT, "team_not_led");
+}
+
+/// What a role's own runs leave in its worktree, and git ignores there, is the
+/// role's to change and to delete, though none of its paths names it — and
+/// nothing else: no file the team tracks, nothing that sets up Claude Code or
+/// usually holds a secret, and not what a link leads to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_clears_what_git_ignores_in_its_own_copy() {
+    use mother_claude_lib::orchestration::guard;
+
+    let f = boot().await;
+    repository(&f.project);
+    let ignores = "fake-claude.log\n.claude/\nbuild/\nnode_modules\n*.log\n.env\n";
+    std::fs::write(f.project.join(".gitignore"), ignores).unwrap();
+    std::fs::create_dir_all(f.project.join("src/server")).unwrap();
+    std::fs::write(f.project.join("src/server/api.ts"), "export {};\n").unwrap();
+    git(&f.project, &["add", "-A"]);
+    git(&f.project, &["commit", "-q", "-m", "the server"]);
+    let (team_id, lead) = delivery_team(&f).await;
+    let active = json!({ "id": 1, "status": "active" });
+    json_of(&f.tool(Some(&lead), "team_goal", active).await);
+    let (_, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    let wt = f.project.join(".claude/worktrees/frontend");
+    let at = wt.to_str().unwrap();
+    git(
+        &f.project,
+        &["worktree", "add", "-q", "-b", "worktree-frontend", at],
+    );
+    let put = |rel: &str| {
+        std::fs::create_dir_all(wt.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(wt.join(rel), "x\n").unwrap();
+    };
+    for rel in ["build/macos/app", "debug.log", ".env"] {
+        put(rel);
+    }
+    put(".claude/settings.local.json");
+    std::fs::create_dir_all(f.project.join("node_modules/left-pad")).unwrap();
+    // (The fake CLI this suite starts is Unix's: on Windows it only compiles.)
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(f.project.join("node_modules"), wt.join("node_modules")).unwrap();
+    let ask = |tool: &'static str, input: Value| {
+        let (st, fe, cwd) = (f.st.clone(), fe.clone(), at.to_string());
+        async move { guard::decide(&st, &fe, tool, &input, Some(&cwd)).await }
+    };
+    let bash = |command: &str| ask("Bash", json!({ "command": command }));
+
+    for its in [
+        "rm -rf build",
+        "rm -rf build/macos debug.log",
+        "mkdir -p build/ios && echo done > build/ios/notes.txt",
+        "rm -f ./not-there.log",
+        "mv build/macos build/ios",
+        "cp src/app/login.ts build/login.ts",
+    ] {
+        assert_eq!(bash(its).await, None, "{its}");
+    }
+    for (not_its, named) in [
+        ("rm src/server/api.ts", "src/server/api.ts"),
+        ("rm -rf build src/server", "src/server"),
+        ("rm -rf build/../src/server", "src/server"),
+        ("cd build && rm -rf ../src/server", "src/server"),
+        ("mv src/server/api.ts build/api.ts", "src/server/api.ts"),
+        ("echo x > notes.txt", "notes.txt"),
+        ("rm .env", ".env"),
+        ("rm .claude/settings.local.json", "settings.local.json"),
+        ("echo '{}' > .claude/settings.json", "settings.json"),
+        ("rm -rf node_modules/left-pad", "node_modules/left-pad"),
+    ] {
+        let why = bash(not_its).await.unwrap_or_else(|| panic!("{not_its}"));
+        assert!(why.contains(named), "{not_its}: {why}");
+    }
+    // One that is not there yet, and the file tools.
+    std::fs::remove_dir_all(wt.join("build")).unwrap();
+    assert_eq!(bash("mkdir build").await, None);
+    let report = json!({ "file_path": wt.join("build/report.md"), "content": "x" });
+    assert_eq!(ask("Write", report).await, None);
+    // Not once the team tracks a file in it, but for the rest of it.
+    put("build/keep.txt");
+    put("build/macos/app");
+    git(&wt, &["add", "-f", "build/keep.txt"]);
+    assert!(bash("rm -rf build").await.is_some());
+    assert_eq!(bash("rm -rf build/macos").await, None);
 }
 
 /// Mother Claude opened again on the same data: what one that closed in the

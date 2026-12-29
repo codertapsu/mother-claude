@@ -2714,9 +2714,10 @@ async fn handle_cli_request(
     // The team guard's second line for a role session (its `PreToolUse`
     // callback is the first): a write outside the role's paths is denied
     // without a card.
-    let guard_denial = (subtype == "can_use_tool")
-        .then(|| crate::orchestration::guard::owned_can_use_tool(state, &h.id, &req))
-        .flatten();
+    let guard_denial = match subtype == "can_use_tool" {
+        true => crate::orchestration::guard::owned_can_use_tool(state, &h.id, &req).await,
+        false => None,
+    };
     // A command its task's packet opened with, which that callback let run
     // already.
     let let_run = subtype == "can_use_tool" && {
@@ -2744,7 +2745,7 @@ async fn handle_cli_request(
         // The team guard's `PreToolUse` callback (`initialize.hooks`).
         ("hook_callback", _) => {
             use crate::orchestration::guard;
-            let denied = guard::owned_hook_callback(state, &h.id, &req);
+            let denied = guard::owned_hook_callback(state, &h.id, &req).await;
             let start = match denied == json!({}) {
                 true => guard::owned_start_command(state, &h.id, &req).await,
                 false => None,

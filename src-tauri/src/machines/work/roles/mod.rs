@@ -1248,6 +1248,8 @@ pub fn guard_rule(state: &AppState, session: &str) -> Option<Rule> {
         role: r.role,
         role_title: r.role_title,
         base: r.folder,
+        // (Its worktree or its copy here, but a folder it works in in place.)
+        own_copy: r.in_place.as_ref().is_none_or(|p| p.worktree),
         globs: r.paths,
         owns: r.owns,
         read_only: r.read_only,

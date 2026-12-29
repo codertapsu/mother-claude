@@ -3432,6 +3432,15 @@ desktop; the team page counts them.
   not read.
 * **Nobody's**: `/dev/*`, Windows' `NUL` and, outside the role's base, the OS
   temp folders.
+* **What its own runs left** (`guard::but_leftovers`): in a copy of its own — its
+  worktree, or its copy on another computer — a role may also change and delete
+  what git ignores there, such as `build/`, though none of its paths names it: it
+  reaches no commit and no other role. A folder that holds a file the team tracks
+  is not ignored. Never what sets up Claude Code, git or a shell (`.claude/`,
+  `.mcp.json`, a git hook), a name that usually holds a secret (`.env`), or what
+  a link leads out of that copy to; and never by a read-only role, nor in the
+  project's own folder, which is everybody's. Git is asked only about a call that
+  would be refused.
 
 Where it runs: an **owned** role session registers a `PreToolUse` callback in
 its `initialize` request (`hooks`, as the Agent SDK does), which the CLI asks

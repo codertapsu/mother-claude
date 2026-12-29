@@ -690,7 +690,7 @@ pub async fn dispatch_from(
     // denied before the tool is in flight; the team, task, model-switch and
     // config events are observed only.
     if name == "PreToolUse" {
-        if let Some(deny) = crate::orchestration::guard::foreign_pre_tool_use(state, &p) {
+        if let Some(deny) = crate::orchestration::guard::foreign_pre_tool_use(state, &p).await {
             return deny;
         }
     }

@@ -137,8 +137,13 @@ fn spot(top: &Path, path: &str) -> Spot {
 }
 
 /// The paths of `paths` (under `top`) git ignores there: tracked and
-/// untracked files are not (they travel with the code).
-fn ignored_by_git(git: &GitRunner, top: &Path, paths: &[String]) -> Result<Vec<String>, CodeError> {
+/// untracked files are not (they travel with the code), nor is a folder that
+/// holds a tracked one.
+pub(crate) fn ignored_by_git(
+    git: &GitRunner,
+    top: &Path,
+    paths: &[String],
+) -> Result<Vec<String>, CodeError> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }

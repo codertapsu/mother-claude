@@ -568,8 +568,11 @@ This is what a team adds.
 - **The guard is a fence, not a sandbox.** A role changes only the files its
   template gives it, and in a team that works for another only what that
   team owns. An edit outside them, and a shell command that plainly writes
-  outside them, is denied and audited (`team.guard.deny`). A write by a
-  script, a build tool or git is not seen.
+  outside them, is denied and audited (`team.guard.deny`). In a
+  worktree of its own a role may also change and delete what git ignores
+  there, its own runs' output — never what sets up Claude Code, git or a
+  shell, a file whose name usually holds a secret, or what a link leads out
+  of it to. A write by a script, a build tool or git is not seen.
 - **Commands nobody approves at each run.** A template may have Mother
   Claude run its gate and checks: on each finished task, in the role's own
   worktree, and on a goal's whole change, in a folder of Mother Claude's own

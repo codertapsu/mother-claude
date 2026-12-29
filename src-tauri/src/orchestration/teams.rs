@@ -1492,6 +1492,7 @@ impl Teams {
             role: role.id.clone(),
             role_title: role.title.clone(),
             base: team.base_of(role),
+            own_copy: role.worktree,
             globs: role.paths.clone(),
             owns: team.owned_by(role).to_vec(),
             read_only: role.read_only,
