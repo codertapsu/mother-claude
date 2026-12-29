@@ -1255,6 +1255,7 @@ pub async fn resume_with(
         delivery: crate::claude::model::Delivery::Sent,
         message_id: uuid::Uuid::new_v4().to_string(),
         after: None,
+        session: None,
     }))
 }
 
@@ -1330,6 +1331,7 @@ pub async fn wake(state: &AppState, ctx: &ClientContext, b: WakeCall) -> ApiResu
                 delivery: crate::claude::model::Delivery::Sent,
                 message_id: uuid::Uuid::new_v4().to_string(),
                 after: None,
+                session: None,
             }
         }
     };

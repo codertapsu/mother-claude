@@ -20,7 +20,7 @@ use super::format::{self, Kind};
 use super::target::{self, Me, Place, Reach, Target, CALL};
 use super::Gone;
 use crate::chatgpt::{self, elsewhere};
-use crate::claude::model::{Access, Assistant, Delivery, TranscriptPage, UiEvent};
+use crate::claude::model::{Access, Assistant, Delivery, MessageReceipt, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
 use crate::claude::{paths, uievents};
 use crate::machines::grants::Grant;
@@ -357,7 +357,8 @@ fn unreachable(t: &Target) -> ToolError {
     )
 }
 
-/// Delivers `text` to `t` (`dangerous`: a dangerous approval was allowed).
+/// Delivers `text` to `t` — one that has ended goes on with it only with
+/// `start_if_ended` (`dangerous`: a dangerous approval was allowed).
 async fn deliver(
     state: &AppState,
     t: &Target,
@@ -365,17 +366,15 @@ async fn deliver(
     start_if_ended: bool,
     dangerous: bool,
 ) -> Result<Delivered, ToolError> {
-    // A ChatGPT conversation takes a message whenever one comes: it goes on
-    // with it.
-    let resting = t.assistant.is_some() && !t.live;
-    if resting && !start_if_ended {
+    // One that has ended goes on with a message by itself when it can (a
+    // ChatGPT conversation, a role of a team): only when that was asked for.
+    if !t.live && !start_if_ended {
         return Err(ended(t));
     }
+    let resting = t.assistant.is_some() && !t.live;
     let d = match &t.place {
-        Place::Here => deliver_here(state, t, text, start_if_ended, dangerous).await,
-        Place::Peer { id, .. } => {
-            deliver_there(state, id, t, text, start_if_ended, dangerous).await
-        }
+        Place::Here => deliver_here(state, t, text, dangerous).await,
+        Place::Peer { id, .. } => deliver_there(state, id, t, text, dangerous).await,
     }?;
     Ok(Delivered {
         delivery: if resting { "started" } else { d.delivery },
@@ -387,7 +386,6 @@ async fn deliver_here(
     state: &AppState,
     t: &Target,
     text: &str,
-    start_if_ended: bool,
     dangerous: bool,
 ) -> Result<Delivered, ToolError> {
     let mut ctx = ClientContext::unknown();
@@ -400,13 +398,23 @@ async fn deliver_here(
         Principal::Mcp
     };
     match crate::server::routes::control::deliver_message(state, &ctx, &t.id, text).await {
+        // A role that had stopped goes on with it (`launcher::wake`).
+        Ok(MessageReceipt {
+            session: Some(session),
+            ..
+        }) => Ok(Delivered {
+            delivery: "started",
+            forked: session != t.id,
+            session,
+            went_in: None,
+        }),
         Ok(r) => Ok(Delivered {
             delivery: delivery_word(r.delivery),
             session: t.id.clone(),
             forked: false,
             went_in: r.after.map(|n| (n, r.message_id)),
         }),
-        Err(e) if e.code == "no_channel" && !t.live && start_if_ended => {
+        Err(e) if e.code == "no_channel" && !t.live => {
             let id = owned::continue_as(
                 state,
                 owned::Caller {
@@ -429,7 +437,6 @@ async fn deliver_here(
                 went_in: None,
             })
         }
-        Err(e) if e.code == "no_channel" && !t.live => Err(ended(t)),
         Err(e) if e.code == "no_channel" => Err(unreachable(t)),
         Err(e) => Err(api_err(e)),
     }
@@ -440,7 +447,6 @@ async fn deliver_there(
     machine: &str,
     t: &Target,
     text: &str,
-    start_if_ended: bool,
     dangerous: bool,
 ) -> Result<Delivered, ToolError> {
     let (s, v) = target::peer_call(
@@ -454,6 +460,16 @@ async fn deliver_there(
     )
     .await?;
     if (200..300).contains(&s) {
+        // A role that had stopped goes on with it there.
+        let went_on = v.get("session").and_then(Value::as_str);
+        if let Some(session) = went_on.filter(|i| crate::claude::ids::is_session_id(i)) {
+            return Ok(Delivered {
+                delivery: "started",
+                forked: session != t.id,
+                session: session.to_string(),
+                went_in: None,
+            });
+        }
         let delivery = match v.get("delivery").and_then(Value::as_str) {
             Some("queued") => "queued",
             Some("relayed") => "relayed",
@@ -475,9 +491,6 @@ async fn deliver_there(
     }
     if t.live {
         return Err(unreachable(t));
-    }
-    if !start_if_ended {
-        return Err(ended(t));
     }
     let (s, v) = target::peer_call(
         state,

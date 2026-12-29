@@ -375,7 +375,9 @@ export class ComposerComponent {
   });
   protected readonly placeholder = computed(() =>
     this.mode() === 'resume'
-      ? tr('Message to resume it here…')
+      ? this.session()?.role
+        ? tr('Message to start the {role} role with…', { role: this.session()!.role!.title })
+        : tr('Message to resume it here…')
       : tr('Message {assistant}…', { assistant: this.assistant() }),
   );
   protected readonly waitHint = computed(() => {

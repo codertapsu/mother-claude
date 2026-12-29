@@ -220,6 +220,16 @@ export interface ThinkingState {
   budget?: number;
 }
 
+/** The role a session plays in a team that runs on its computer. */
+export interface SessionRole {
+  /** The team's id and label. */
+  team: string;
+  label: string;
+  /** The role's id and title. */
+  role: string;
+  title: string;
+}
+
 export interface SessionSummary {
   id: string;
   name: string;
@@ -230,6 +240,9 @@ export interface SessionSummary {
   /** It is a role of a team, whose guard answers what it asks to change:
    * its access is not anybody's to change. */
   accessFixed?: boolean;
+  /** The role it plays in a team that runs on its computer: stopped, it
+   * goes on as that role. */
+  role?: SessionRole;
   title?: string;
   projectName: string;
   cwd: string;

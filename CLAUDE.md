@@ -432,7 +432,10 @@ by the role, never by us, and its `task_done` is refused without that code
 `code::may_run`): to the letter, in the foreground, in the role's own
 worktree, each in its turn and only while it drops nothing — never a
 changed, chained or later one — and with the repository's hooks off, since
-a worker may change what they run. **A task's diff** (`task_diff`,
+a worker may change what they run. **A role's stopped session goes on as that role** whoever goes on with it
+(`launcher::wake`: its page, `session_send`, a scheduled prompt, a pause that
+ends, *Continue here*): never `owned::continue_as`, which knows no team and
+gives it neither its mode nor the team's tools, charter or guard. **A task's diff** (`task_diff`,
 `orchestration::work`) runs between commits Mother Claude read itself —
 the code the task starts from and its role's checkout at its
 `task_done` (a worker commits its own worktree first), or what a role
@@ -1000,10 +1003,11 @@ keeps it in `<app data>/schedules.json` (0600, atomic, read entry by entry;
 another computer's session is scheduled there through its proxy, `view` to
 read, `control` to change). Each one goes out through
 `routes::control::deliver_message` with the right of whoever last changed it
-(`dangerous`), an ended session is continued with it (`owned::continue_as`),
-and its next time is kept *before* it is sent, so a crash never sends it
-twice. A busy turn gets up to an hour; a pause holds it until the session
-is resumed (`WaitReason::Paused` near a limit, `Held` by hand); a time
+(`dangerous`), an ended session is continued with it (`owned::continue_as`; a
+team role's as that role), and its next time is kept *before* it is sent, so a
+crash never sends it twice. A busy turn gets up to an hour; a pause holds it
+until the session is resumed (`WaitReason::Paused` near a limit, `Held` by
+hand), and a role that cannot start now until it can (`Team`); a time
 missed while nothing ran still goes within a day (once) or 15 minutes
 (repeating), else it is recorded as missed. A miss or a failure the timer
 meets is a notice on its session. Audits keep the prompt's SHA-256, never
@@ -1450,7 +1454,7 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   The same permissions answer Claude Code's own prompt for the
   `session_*` tools (`rules::session_tool_ask`). Delivery is the composer's
   (`routes::control::deliver_message`; an ended session is continued as
-  owned), every message's first line names its sender, a session never
+  owned, a team role's as that role), every message's first line names its sender, a session never
   talks to itself, and the audit keeps the text's SHA-256, never the text.
 
 ## ChatGPT beside Claude (docs/CHATGPT.md)

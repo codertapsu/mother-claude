@@ -3467,7 +3467,7 @@ async fn a_limit_resume_that_reaches_nothing_keeps_it_paused_on_its_own() {
     assert!(
         resume.starts_with(
             "Mother Claude paused this session at 95 % of the 5-hour limit and could not reach \
-             it to resume it then; the user resumes it now."
+             it to resume it then: it goes on now."
         ),
         "{resume}"
     );

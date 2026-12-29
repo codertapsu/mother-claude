@@ -26,6 +26,7 @@ use super::model::{ImageInput, SessionStatus};
 use super::owned::{self, Caller, ContinueRequest};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::orchestration::launcher::wake::{self, Said};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -105,6 +106,17 @@ pub async fn take_over(
         _ => None,
     });
 
+    // What would refuse its first message, or its start: asked before anything
+    // stops.
+    let images = owned::validate_images(&images)?;
+    if prompt.as_deref().map_or(0, str::len) > owned::MAX_TEXT_BYTES {
+        return Err(ApiError::unprocessable(
+            "message_too_long",
+            "The message is too long.",
+        ));
+    }
+    wake::check(state, caller, id).await?;
+
     // Still the same process, still ours: then it stops, with what it runs.
     if !live::process_facts(pid).mother_claude
         && !live::process_argv(pid)
@@ -150,6 +162,26 @@ pub async fn take_over(
     let first = prompt
         .as_deref()
         .map(|p| first_message(p, stopped.as_deref()));
+    // A role of a team here goes on as that role: with its first message, or
+    // else with what stopped. Its team may have been quicker.
+    let said = || {
+        let text = match (&first, &stopped) {
+            (Some(text), _) => text.clone(),
+            (None, Some(what)) => first_message("", Some(what)).trim_end().to_string(),
+            (None, None) => String::new(),
+        };
+        Said::new(text, &images)
+    };
+    if let Some(id) = wake::go_on(state, caller, id, said).await? {
+        return Ok(TookOver { id, stopped });
+    }
+    if owned::has_handle(state, id) {
+        if let Some(text) = &first {
+            owned::send_as(state, caller.may_dangerous, id, text, &images).await?;
+        }
+        let id = id.to_string();
+        return Ok(TookOver { id, stopped });
+    }
     let new_id = owned::continue_as(
         state,
         caller,

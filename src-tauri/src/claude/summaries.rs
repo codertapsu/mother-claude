@@ -1097,6 +1097,7 @@ pub fn build_one(state: &AppState, id: &str, ctx: &BuildCtx) -> Option<SessionSu
         assistant: None,
         access: None,
         access_fixed: false,
+        role: None,
         title,
         project_name: project,
         cwd,
@@ -1181,6 +1182,13 @@ pub fn build_one(state: &AppState, id: &str, ctx: &BuildCtx) -> Option<SessionSu
         // What the control protocol reported (model, mode, effort,
         // ultracode, thinking, queue, activity) wins over what the files say.
         super::owned::overlay(state, &mut summary);
+    }
+    if let Some(played) = state.teams.played_by(id) {
+        // Stopped, it starts again in the mode its team has for the role.
+        if !summary.live {
+            summary.permission_mode = played.starts_in.or(summary.permission_mode);
+        }
+        summary.role = Some(played.role);
     }
     Some(summary)
 }

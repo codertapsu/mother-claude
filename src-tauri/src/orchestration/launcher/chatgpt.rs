@@ -181,6 +181,10 @@ pub(super) async fn launch(
         fresh,
         // (Never a lead.)
         ahead_since: None,
+        before: slot
+            .session_id
+            .clone()
+            .filter(|b| *b != id && !slot.foreign),
     };
     begin_work(state, team, role, task, decision, started).await;
     Ok(id)

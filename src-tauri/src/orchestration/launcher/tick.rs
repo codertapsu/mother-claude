@@ -228,6 +228,29 @@ pub(super) fn next_task<'a>(
         .min_by_key(|t| (no_reviews && t.is_review(), turn(t), t.priority, t.id))
 }
 
+/// The tasks a role of `team` is about to be handed: no other takes them.
+fn on_their_way(state: &AppState, team: &Team) -> HashSet<u64> {
+    let handing = |r: &RoleDef| state.teams.runtime(&team.id, &r.id).handing;
+    team.template.roles.iter().filter_map(handing).collect()
+}
+
+/// The task `role` starts with when somebody starts it now, as the loop would
+/// have it: the one its session holds — while that is set aside none, as it
+/// takes no other —, else what it takes next ([`next_task`]).
+pub fn due(state: &AppState, team: &Team, role: &RoleDef) -> Option<u64> {
+    let handed = on_their_way(state, team);
+    let session = team.slot(&role.id).session_id;
+    state.teams.boards.read(&team.project, |b| {
+        if let Some(held) = session.as_deref().and_then(|s| b.held_by(s)) {
+            return held.aside().is_none().then_some(held.id);
+        }
+        let own = own_reviews(team, role, &b.tasks);
+        let gating = b.gating(&role.id).is_some();
+        let next = next_task(&b.tasks, role, own, gating, false, false, &handed);
+        next.filter(|_| !role.lead).map(|t| t.id)
+    })
+}
+
 /// Where `role` stands with its own work in review. (Whatever builds on that
 /// work is handed to nobody meanwhile: a task starts once all it builds on is
 /// merged.)
@@ -591,12 +614,7 @@ async fn tick_team(
     // The tasks handed out (or wanted for a start) in this pass, and those
     // whose code is on its way to a role: a task for a kind goes to one role
     // of it.
-    let mut handed: HashSet<u64> = team
-        .template
-        .roles
-        .iter()
-        .filter_map(|r| state.teams.runtime(&team.id, &r.id).handing)
-        .collect();
+    let mut handed = on_their_way(state, team);
     for (role, (alive, busy)) in live {
         if team.folder_of(role).is_none() {
             // Its folder was left out: it never starts.
@@ -605,6 +623,12 @@ async fn tick_team(
         let slot = team.slot(&role.id);
         let rt = state.teams.runtime(&team.id, &role.id);
         let sid = slot.session_id.clone();
+        // Between its stop and its resume under another account, or with other
+        // settings: left alone until that is over.
+        let restarts = |s| state.control.switches.holding(s).is_some();
+        if sid.as_deref().is_some_and(restarts) {
+            continue;
+        }
         // Goals the lead's conversation has not heard of.
         let untold = role.lead
             && !super::super::delegation::untold_goals(state, team, &slot.goals_told).is_empty();
@@ -1096,7 +1120,7 @@ async fn start_wanted_one(
     beside: bool,
 ) -> Option<String> {
     let role = want.ask.role.as_str();
-    match start_as(state, &want.team, role, want.task, running, beside).await {
+    match start_as(state, &want.team, role, want.task, running, beside, None).await {
         Ok(sid) => {
             // (One nobody named a computer for may have been given one now.)
             let away = |t: Team| t.slot(role).remote.is_some();

@@ -1888,9 +1888,7 @@ async fn team_request_role(
         })));
     }
     let running = super::launcher::running_workers(state).await;
-    let next = state.teams.boards.read(&team.project, |board| {
-        board.next_for(&role.role_ref()).map(|t| t.id)
-    });
+    let next = super::launcher::due(state, team, &role);
     let out = match super::launcher::start_role(state, &team.id, &role.id, next, &running).await {
         Ok(_) => {
             json!({ "role": role.id, "state": "started", "sessionName": team.session_name(&role.id) })

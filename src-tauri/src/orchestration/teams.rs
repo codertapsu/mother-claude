@@ -22,7 +22,7 @@ use super::router::{ModelChoice, RoleChoice};
 use super::runner;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
-use crate::claude::model::Assistant;
+use crate::claude::model::{Assistant, SessionRole};
 use crate::machines::choice::{self, Needs};
 use crate::state::AppState;
 
@@ -1046,6 +1046,15 @@ struct TeamsFile {
     teams: Vec<Team>,
 }
 
+/// The role a session plays ([`Teams::played_by`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Played {
+    pub role: SessionRole,
+    /// The permission mode the role's session starts in, when it is Mother
+    /// Claude that starts it.
+    pub starts_in: Option<String>,
+}
+
 /// The teams subsystem (`state.teams`).
 #[derive(Debug, Default)]
 pub struct Teams {
@@ -1463,6 +1472,31 @@ impl Teams {
         };
         let team = inner.teams.values().find(here)?;
         Some((team.clone(), team.role_of(session)?.to_string()))
+    }
+
+    /// The role `session` plays in a team that runs here, for the session
+    /// list ([`Teams::role_here`], without a copy of the whole team). None for
+    /// one started elsewhere that took a role: it goes on as any session does
+    /// once it has ended, and its settings are its own.
+    pub fn played_by(&self, session: &str) -> Option<Played> {
+        let inner = self.lock();
+        let mut teams = inner.teams.values().filter(|t| !t.stopped);
+        teams.find_map(|t| {
+            let role = t.role(t.role_of(session)?)?;
+            let slot = t.roles.get(&role.id)?;
+            if slot.remote.is_some() || slot.foreign {
+                return None;
+            }
+            Some(Played {
+                role: SessionRole {
+                    team: t.id.clone(),
+                    label: t.label.clone(),
+                    role: role.id.clone(),
+                    title: role.title.clone(),
+                },
+                starts_in: (!role.is_chatgpt()).then(|| role.mode().to_string()),
+            })
+        })
     }
 
     /// The sessions the roles of running teams have here.
@@ -2255,6 +2289,31 @@ mod tests {
             unasked: false,
             extra: BTreeMap::new(),
         }
+    }
+
+    /// A session is shown as a role's when Mother Claude starts it for the role:
+    /// one that took it elsewhere goes on as any other once it has ended.
+    #[test]
+    fn a_session_plays_a_role_that_mother_claude_starts() {
+        let mut t = team("/w/shop");
+        let lead = t.template.roles.iter().find(|r| r.lead).unwrap();
+        let (id, mode) = (lead.id.clone(), lead.mode().to_string());
+        let slot = |session: &str, foreign: bool| RoleSlot {
+            session_id: Some(session.into()),
+            foreign,
+            ..Default::default()
+        };
+        t.roles.insert(id.clone(), slot("ours", false));
+        let teams = Teams::default();
+        teams.insert(t.clone());
+        let played = teams.played_by("ours").unwrap();
+        assert_eq!(
+            (played.role.role, played.starts_in),
+            (id.clone(), Some(mode))
+        );
+        t.roles.insert(id, slot("theirs", true));
+        teams.insert(t);
+        assert!(teams.played_by("theirs").is_none());
     }
 
     /// The gate runs on what comes back from another computer as long as the

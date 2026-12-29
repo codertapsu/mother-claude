@@ -1358,7 +1358,10 @@ impl Board {
     /// The task a role should take next: `todo`, for that role or for its
     /// kind ([`Task::is_for`]), neither blocked nor waiting, never a review
     /// of its own work ([`may_take`]), highest priority first, then oldest.
-    /// None while its last one is checked, or it keeps one set aside.
+    /// None while its last one is checked, or it keeps one set aside. (The
+    /// launcher's own choice, `next_task`, also knows what each role has in
+    /// review.)
+    #[cfg(test)]
     pub fn next_for(&self, role: &RoleRef) -> Option<&Task> {
         if self
             .gating(&role.id)

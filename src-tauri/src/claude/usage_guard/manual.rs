@@ -34,6 +34,7 @@ use crate::claude::model::{
     ActivityKind, AgentKind, AgentStatus, ControlChannel, NoticeLevel, PausedSummary,
     SessionStatus, SessionSummary, WorkflowStatus,
 };
+use crate::orchestration::launcher::to_the_end;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
 use crate::state::AppState;
@@ -804,9 +805,18 @@ pub fn take_out(
 
 /// *Resume* on one session: out of every pause that holds it (the others
 /// stay paused), and told what stopped — its pause by hand still waiting
-/// for its moment is called off.
+/// for its moment is called off. To the end, even when whoever asked goes
+/// away meanwhile: what is taken out of a pause reaches the session, or goes
+/// back to it.
 pub async fn resume_session(state: &AppState, id: &str) -> ApiResult<Resumed> {
     crate::claude::ids::require_session_id(id)?;
+    let (st, id) = (state.clone(), id.to_string());
+    let done = to_the_end(async move { resume_one(&st, &id).await });
+    done.await
+        .unwrap_or_else(|| Err(ApiError::internal("Mother Claude is shutting down.")))
+}
+
+async fn resume_one(state: &AppState, id: &str) -> ApiResult<Resumed> {
     let summary = state.find_session(id).await;
     let now = now_ms();
     let taken = state.usage_guard.change(state, |saved| {

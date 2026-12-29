@@ -735,7 +735,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'The session shows a chip with a clock at the top, such as **Prompt in 2 h**, and so does its card in the Sessions list. Tap the chip to see its scheduled prompts, and to **Edit**, **Pause**, **Send now** or **Remove** one.',
           'If the session is in the middle of a turn when the time comes, the prompt waits up to an hour for the turn to end, then goes anyway: Claude reads it after its current step. While the session is paused (by you, or near a usage limit), the prompt waits until it is resumed.',
-          'An ended session is continued with the prompt, as **Resume** would.',
+          'An ended session is continued with the prompt, as **Resume** would. For a role of a team it waits while the role can’t start: its team is paused, or has no room for it yet.',
           'Daily, weekly and cron times are the local time of the computer the session runs on. When your device keeps another time zone, the form says which.',
           'If Mother Claude wasn’t running at that time (the computer was off or asleep), a one-time prompt still goes within a day and a repeating one within 15 minutes; later, it is marked **Missed** and a repeating one waits for its next time.',
           'A prompt that could not be sent shows why in the list, and a notice tells you.',
@@ -855,6 +855,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'A session still running elsewhere goes on here as a new session: you drive a copy with a new id, and the original keeps running where it is.',
           'An ended session resumes in place. Typing a message into it does the same: its button says **Resume**.',
+          'A role of a running team goes on as that role, with the team’s settings for it: its permission mode, model and effort, its instructions and the team’s tools.',
           'A session Mother Claude ran before it restarted (after an update, say) and that kept running can’t take messages from here. Below its conversation, **Continue here…** goes on with the same session: its old process stops first, with whatever it was still doing, and Claude is told what stopped with your next message.',
           'If the conversation started on another computer, you may be asked to choose its folder here first.',
         ],

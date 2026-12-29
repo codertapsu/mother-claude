@@ -483,13 +483,18 @@ import { SessionContext } from './session-context';
                 s.live
                   ? ('It keeps running where it is; you drive a copy from here, with full control.'
                     | t)
-                  : ('Resume this conversation as a session Mother Claude controls fully.' | t)
+                  : s.role
+                    ? ('It goes on as the {role} role of the team on {team}, with the team’s settings for it.'
+                      | t: { role: s.role.title, team: s.role.label })
+                    : ('Resume this conversation as a session Mother Claude controls fully.' | t)
               }}
             </p>
-            <details class="copts">
-              <summary>{{ 'Launch options (model · effort · mode)' | t }}</summary>
-              <mc-launch-options [account]="s.account?.id ?? ''" (changed)="overrides = $event" />
-            </details>
+            @if (s.live || !s.role) {
+              <details class="copts">
+                <summary>{{ 'Launch options (model · effort · mode)' | t }}</summary>
+                <mc-launch-options [account]="s.account?.id ?? ''" (changed)="overrides = $event" />
+              </details>
+            }
             <div class="row">
               <button class="btn primary" type="button" (click)="continueHere()">
                 {{ continueHereLabel() }}

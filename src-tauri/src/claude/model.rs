@@ -475,6 +475,11 @@ pub struct SessionSummary {
     /// its team's guard answers what it asks to change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub access_fixed: bool,
+    /// The role it plays in a team that runs on this computer
+    /// (docs/TEAMS.md): stopped, it goes on as that role. Absent for any
+    /// other, and for a role that runs here for another computer's team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<SessionRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub project_name: String,
@@ -1938,6 +1943,18 @@ pub enum Delivery {
     Relayed,
 }
 
+/// The role a session plays in a team that runs on its computer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionRole {
+    /// The team's id and label.
+    pub team: String,
+    pub label: String,
+    /// The role's id and title.
+    pub role: String,
+    pub title: String,
+}
+
 /// Response of `POST /sessions/{id}/message`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1948,6 +1965,11 @@ pub struct MessageReceipt {
     /// when the message went in (`mcp::sessions::Turns`).
     #[serde(skip)]
     pub after: Option<u64>,
+    /// The session that has it, when it woke a stopped one: a team's role,
+    /// which goes on as itself, or as a new one when its conversation is gone
+    /// (`orchestration::launcher::wake`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[cfg(test)]

@@ -49,8 +49,9 @@ use super::runner;
 use super::teams::{liveness, RoleSlot, Team, Waiting};
 use super::templates::RoleDef;
 use crate::claude::control::SpawnOptions;
-use crate::claude::model::NoticeLevel;
+use crate::claude::model::{ImageInput, NoticeLevel};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS};
+use crate::claude::usage_guard;
 use crate::machines::choice::OnItsWay;
 use crate::machines::work::roles::MAX_AGENTS_BYTES;
 use crate::server::ws;
@@ -63,6 +64,7 @@ mod quiet;
 mod remind;
 mod tick;
 pub(crate) mod tune;
+pub(crate) mod wake;
 
 pub use super::charter::{charter, charter_for};
 pub use packet::*;
@@ -640,12 +642,13 @@ pub async fn start_role(
     task_id: Option<u64>,
     running: &[RunningWorker],
 ) -> Result<String, StartError> {
-    start_as(state, team_id, role_id, task_id, running, false).await
+    start_as(state, team_id, role_id, task_id, running, false, None).await
 }
 
 /// [`start_role`]; `beside`: one that goes to another computer goes there
 /// beside the caller, as its code may take minutes to get there
-/// ([`StartError::UnderWay`]).
+/// ([`StartError::UnderWay`]); `said`: what somebody wrote to its stopped
+/// session, for its first message ([`wake`]).
 async fn start_as(
     state: &AppState,
     team_id: &str,
@@ -653,6 +656,7 @@ async fn start_as(
     task_id: Option<u64>,
     running: &[RunningWorker],
     beside: bool,
+    said: Option<wake::Said>,
 ) -> Result<String, StartError> {
     // A role nobody named a computer for goes to the next one when one turns
     // it down. Each is asked once: from then on it is passed over, and once
@@ -670,6 +674,7 @@ async fn start_as(
             running,
             beside,
             full.as_deref(),
+            said.clone(),
         );
         match Box::pin(tried).await {
             Ok(session) => return Ok(session),
@@ -704,6 +709,7 @@ impl From<StartError> for Tried {
 
 /// One try of [`start_as`], on the computer the role is given now. `full`:
 /// this one has no room for it, and why.
+#[allow(clippy::too_many_arguments)]
 async fn try_start(
     state: &AppState,
     team_id: &str,
@@ -712,6 +718,7 @@ async fn try_start(
     running: &[RunningWorker],
     beside: bool,
     full: Option<&str>,
+    said: Option<wake::Said>,
 ) -> Result<String, Tried> {
     let mut team = state
         .teams
@@ -727,10 +734,19 @@ async fn try_start(
     if let Some(why) = team.no_folder(&role) {
         return Err(StartError::Refused(why).into());
     }
+    // (As the role is now: its claim below holds it to that.)
+    if let Some(why) = said.as_ref().and_then(|s| s.refused(&role)) {
+        return Err(StartError::Refused(why).into());
+    }
     let mut slot = team.slot(role_id);
     if liveness(state, &slot).await.0 {
         let why = format!("The {} role's session runs already.", role.title);
         return Err(StartError::Refused(why).into());
+    }
+    // Between its stop and its resume (`claude::switch`) nobody holds it.
+    let holding = |s| state.control.switches.holding(s);
+    if let Some(held) = its_session(&slot).and_then(holding) {
+        return Err(StartError::Refused(held.message).into());
     }
     let rt = state.teams.runtime(team_id, role_id);
     if rt.starting {
@@ -777,6 +793,13 @@ async fn try_start(
         });
         Err(StartError::Waiting(reasons).into())
     };
+    if away && said.is_some() {
+        let why = format!(
+            "The {} role goes on on another computer: write to it in its team's thread.",
+            role.title
+        );
+        return Err(StartError::Refused(why).into());
+    }
     if away {
         // That computer admits it itself (with every role session it runs),
         // but knows nothing of what is set for the project here.
@@ -859,7 +882,10 @@ async fn try_start(
         let task = task.as_ref();
         let out = match role.is_chatgpt() {
             true => chatgpt::launch(&st, &team, &role, &slot, task, &decision).await,
-            false => launch(&st, &team, &role, &slot, task, &decision, false).await,
+            false => {
+                let said = said.as_ref();
+                launch(&st, &team, &role, &slot, task, &decision, false, said).await
+            }
         };
         let repeated = st.teams.with_runtime(&team_id, &role_id, |r| {
             r.starting = false;
@@ -1069,6 +1095,13 @@ async fn start_remote(state: &AppState, away: Away) -> Result<String, StartError
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
 }
 
+/// The session here that a role's next start goes on with, unless its
+/// conversation is gone.
+fn its_session(slot: &RoleSlot) -> Option<&str> {
+    let here = slot.remote.is_none() && !slot.foreign;
+    slot.session_id.as_deref().filter(|_| here)
+}
+
 /// Why nothing of `team` starts: it is stopped, or paused.
 fn halted(team: &Team) -> Option<&'static str> {
     if team.stopped {
@@ -1130,7 +1163,9 @@ pub async fn to_the_end<T: Send + 'static>(
 /// or a fork — would not be that session. And it holds the role only once
 /// Claude Code took its first message ([`owned::took_first_message`]):
 /// until then the launch has failed, with the role bound to it — the
-/// caller puts the slot back.
+/// caller puts the slot back. `said`: what somebody wrote to its stopped
+/// session, which counts as said on that same condition.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn launch(
     state: &AppState,
     team: &Team,
@@ -1139,6 +1174,7 @@ pub(super) async fn launch(
     task: Option<&Task>,
     decision: &router::Decision,
     taken: bool,
+    said: Option<&wake::Said>,
 ) -> Result<String, StartError> {
     let fail = |e: crate::server::error::ApiError| StartError::Failed(e.message);
     // Its own account's, else the team's.
@@ -1254,6 +1290,18 @@ pub(super) async fn launch(
         carried,
         goals_told,
     } = opening(state, team, role, &id, task, resume.is_some(), None);
+    let written = said.is_some_and(|s| !s.is_empty());
+    // A pause that ended could not hand its session what it held
+    // (`Pause::kept`): it goes along, as what somebody writes to it does.
+    let last = previous.as_deref().unwrap_or(&id);
+    let kept = match written {
+        true => None,
+        false => usage_guard::kept_words(state, last, resume.is_none()),
+    };
+    let parts = [Some(prompt), kept.clone()].into_iter().flatten();
+    let parts: Vec<String> = parts.filter(|p| !p.trim().is_empty()).collect();
+    let prompt = parts.join("\n\n");
+    let prompt = said.map_or(prompt.clone(), |s| s.after(prompt));
     let ahead_since = super::charter::ahead_since(team, slot, resume.is_some(), now);
     let budget = session_budget(state, team, role);
     let mut opts = role_options(
@@ -1270,6 +1318,14 @@ pub(super) async fn launch(
     );
     opts.account_env = account_env;
     opts.fallback_model = fallback_models(state, &decision.choice);
+    opts.images = said.map(|s| s.images.clone()).unwrap_or_default();
+    // (Its turn is none that starts by itself.)
+    let mark = kept
+        .is_some()
+        .then(|| usage_guard::mark_message(state, &id));
+    let unmark = || usage_guard::unmark_message(state, &id, mark.flatten());
+    let must = taken || written || kept.is_some();
+    let must = must && (!opts.prompt.trim().is_empty() || !opts.images.is_empty());
     match state.control.spawn(state, opts).await {
         Ok(new_id) => {
             state.teams.bind(&team.id, &role.id, &new_id, false, now);
@@ -1277,16 +1333,20 @@ pub(super) async fn launch(
             // takes this message (a resume it refuses, a crash at startup)
             // read nothing of it. The thread's messages in it wait again
             // (`carried`, dropped here), and nothing below is recorded.
-            if taken {
+            if must {
                 let took = owned::took_first_message(state, &new_id, owned::FIRST_MESSAGE_WAIT);
-                if took.await.is_err() {
+                if let Err(e) = took.await {
+                    unmark();
                     if assigned.is_some() {
                         give_back(state, team, &id, "its session did not start");
                     }
-                    return Err(StartError::Failed(format!(
-                        "Claude Code ended before the session started as the {} role.",
-                        role.title
-                    )));
+                    return Err(StartError::Failed(match taken {
+                        true => format!(
+                            "Claude Code ended before the session started as the {} role.",
+                            role.title
+                        ),
+                        false => e.message,
+                    }));
                 }
             }
             let started = Started {
@@ -1298,11 +1358,17 @@ pub(super) async fn launch(
                 worktree: role.worktree.then(|| worktree_dir.clone()),
                 fresh,
                 ahead_since,
+                before: previous.clone().filter(|p| *p != new_id),
             };
             begin_work(state, team, role, task, decision, started).await;
+            if kept.is_some() {
+                usage_guard::note_started(state, &new_id, true);
+                usage_guard::note_message(state, last).await;
+            }
             Ok(new_id)
         }
         Err(e) => {
+            unmark();
             // Give the task back: one claimed for it now, or taken over from
             // the role's last session. (One its own conversation holds stays
             // its own: the next start goes on with it.)
@@ -1330,6 +1396,8 @@ struct Started<'a> {
     /// Since when a lead's conversation knows what a task must name
     /// ([`RoleSlot::ahead_since`]).
     ahead_since: Option<i64>,
+    /// The role's session until now, when this is another one.
+    before: Option<String>,
 }
 
 /// What a start leaves behind once the role's session runs: what its first
@@ -1352,7 +1420,12 @@ async fn begin_work(
         worktree,
         fresh,
         ahead_since,
+        before,
     } = started;
+    if let Some(before) = &before {
+        // What was scheduled for the role's session is for the one it has now.
+        crate::claude::schedule::follow(state, before, &session);
+    }
     // Its first message carried what waited for it in the thread.
     for m in carried.reached() {
         super::delegation::publish_message(state, &team.id, &m);
@@ -1710,6 +1783,42 @@ mod tests {
             .teams
             .reminders(|r| r.due("t", std::slice::from_ref(&plan), 60, 90 * MIN).len());
         assert_eq!(due, 1);
+    }
+
+    /// Between its stop and its resume (another account, other settings) a
+    /// role's session is left alone: the loop neither starts it nor counts it
+    /// as stopped, nobody starts the role, and what is written to it is no
+    /// message that wakes it.
+    #[tokio::test]
+    async fn a_role_whose_session_restarts_is_left_alone() {
+        let st = test_state();
+        // (No session starts here, whatever goes wrong.)
+        st.mcp.set_enabled(false).unwrap();
+        let session = "95e86453-08f9-4aa3-a712-2ee56e52b891";
+        let mut t = team();
+        let slot = RoleSlot {
+            session_id: Some(session.into()),
+            wanted: true,
+            ..Default::default()
+        };
+        t.roles.insert("lead".into(), slot.clone());
+        st.teams.insert(t.clone());
+        assert!(st.control.switches.begin_restart(session).is_ok());
+
+        tick(&st).await;
+        let role = |t: &Team| t.slot("lead");
+        assert_eq!(role(&st.teams.get(&t.id).unwrap()), slot);
+        assert!(st.teams.runtime(&t.id, "lead").waiting.is_none());
+        let refused = start_role(&st, &t.id, "lead", None, &[]).await;
+        let why = owned::session_restarting().message;
+        assert_eq!(refused, Err(StartError::Refused(why)));
+        let caller = Caller {
+            may_dangerous: true,
+            desktop: true,
+        };
+        let said = || wake::Said::new("Go on.", &[]);
+        let went = wake::go_on(&st, caller, session, said).await;
+        assert!(went.is_ok_and(|w| w.is_none()));
     }
 
     #[test]

@@ -658,6 +658,7 @@ pub fn summaries(state: &AppState) -> Vec<SessionSummary> {
 /// waits for them.
 fn dress(state: &AppState, s: &mut SessionSummary) {
     s.access_fixed = crate::orchestration::runner::is_role(state, &s.id);
+    s.role = state.teams.played_by(&s.id).map(|p| p.role);
     s.scheduled = state.schedules.summary(&s.id);
     s.browser = crate::extension::session_view::summary(state, &s.id);
     s.pending = state
@@ -1222,6 +1223,7 @@ async fn put_in(state: &AppState, id: &str, message: Waiting) -> ApiResult<Messa
         delivery,
         message_id,
         after: Some(after),
+        session: None,
     })
 }
 

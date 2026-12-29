@@ -734,7 +734,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Phiên hiện một nhãn có hình đồng hồ ở phía trên, chẳng hạn **Lời nhắc sau 2 giờ**, và thẻ của phiên trong danh sách Phiên cũng vậy. Chạm vào nhãn để xem các lời nhắc đã lên lịch, và để **Sửa**, **Tạm dừng**, **Gửi ngay** hoặc **Gỡ bỏ** từng lời nhắc.',
           'Nếu đến giờ mà phiên đang ở giữa một lượt, lời nhắc chờ tối đa một giờ để lượt kết thúc, rồi vẫn được gửi: Claude đọc nó sau bước hiện tại. Khi phiên đang tạm dừng (do bạn, hoặc vì gần chạm giới hạn sử dụng), lời nhắc chờ đến khi phiên được chạy tiếp.',
-          'Phiên đã kết thúc sẽ được tiếp tục với lời nhắc, như khi nhấn **Tiếp tục**.',
+          'Phiên đã kết thúc sẽ được tiếp tục với lời nhắc, như khi nhấn **Tiếp tục**. Với vai trò của một nhóm, lời nhắc chờ khi vai trò chưa khởi động được: nhóm của nó đang tạm dừng, hoặc chưa còn chỗ cho nó.',
           'Giờ hằng ngày, hằng tuần và cron là giờ địa phương của máy đang chạy phiên. Khi thiết bị của bạn ở múi giờ khác, biểu mẫu sẽ cho biết múi giờ đó.',
           'Nếu lúc đó Mother Claude không chạy (máy tắt hoặc đang ngủ), lời nhắc một lần vẫn được gửi trong vòng một ngày, còn lời nhắc lặp lại trong vòng 15 phút; muộn hơn, nó được ghi là **Bị lỡ** và lời nhắc lặp lại chờ đến lần kế tiếp.',
           'Lời nhắc không gửi được sẽ hiện lý do trong danh sách, và một thông báo cho bạn biết.',
@@ -855,6 +855,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Phiên vẫn đang chạy ở nơi khác sẽ tiếp tục ở đây thành phiên mới: bạn điều khiển một bản sao với id mới, còn bản gốc vẫn tiếp tục chạy ở chỗ cũ.',
           'Phiên đã kết thúc sẽ tiếp tục ngay tại chỗ. Gõ tin nhắn vào phiên đó cũng có tác dụng như vậy: nút gửi của nó ghi **Tiếp tục**.',
+          'Vai trò của một nhóm đang chạy tiếp tục với đúng vai trò đó, theo thiết lập của nhóm: chế độ quyền, mô hình và mức nỗ lực, chỉ dẫn của vai trò và các công cụ của nhóm.',
           'Một phiên Mother Claude đã chạy trước khi khởi động lại (chẳng hạn sau một bản cập nhật) mà vẫn còn chạy thì không nhận tin nhắn từ đây được. Bên dưới cuộc trò chuyện của nó, **Tiếp tục ở đây…** làm tiếp chính phiên đó: tiến trình cũ của nó dừng trước, kèm những gì nó còn đang làm, và Claude được báo điều gì đã dừng cùng tin nhắn tiếp theo của bạn.',
           'Nếu cuộc trò chuyện bắt đầu trên một máy tính khác, có thể bạn sẽ được yêu cầu chọn thư mục của nó trên máy này trước.',
         ],

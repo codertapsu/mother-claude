@@ -691,6 +691,78 @@ async fn a_session_reads_and_messages_one_on_another_computer() {
     owned::kill(&b.st, &t).await.unwrap();
 }
 
+/// The stopped session of a team's role on another computer goes on with a
+/// message only when whoever sends it asked for that — and then as that role.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_role_on_another_computer_goes_on_only_when_that_was_asked_for() {
+    use mother_claude_lib::orchestration::launcher;
+    let lookup = MemoryLookup::new();
+    let a = machine(&lookup).await;
+    let b = machine(&lookup).await;
+    for (m, name) in [(&a, "Studio"), (&b, "Tower")] {
+        let name = json!({ "name": name });
+        let (s, v) = m.call("PATCH", "/machines/self", Some(name)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    pair(&a, &b).await;
+    let a_folder = a.dir.path().join("work");
+    std::fs::create_dir_all(&a_folder).unwrap();
+    let a_folder = a_folder.to_string_lossy().into_owned();
+    a.st.mark_owned(SID, &a_folder, 1).await;
+    a.st.rules
+        .add(pending::rules::sessions_everywhere(false, false, "test"));
+
+    // On B: a team whose lead has stopped.
+    let folder = kept::tempdir().unwrap();
+    let home = b.dir.path().join("home");
+    // (Without that folder a conversation written just now counts as live.)
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    let project = folder.path().canonicalize().unwrap();
+    let cwd = project.to_string_lossy().into_owned();
+    let body = json!({ "project": cwd, "template": "research", "brief": "Look around." });
+    let (s, team) = b.call("POST", "/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&b.st).await;
+    let slot = b.st.teams.get(&team).unwrap().slot("lead");
+    let lead = slot.session_id.expect("the lead started");
+    turn_done(&b.st, &lead).await;
+    transcript(&home, &cwd, &lead, "Look around.", "Nothing yet.");
+    let stop = format!("/teams/{team}/roles/lead/stop");
+    let (s, v) = b.call("POST", &stop, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the lead to stop", || !b.st.control.controls(&lead)).await;
+    monitor::refresh_once(&b.st).await;
+
+    let computer = machines::this_name(&b.st);
+    let send = |start: bool| {
+        let args = json!({ "session": lead, "computer": computer, "message": "What did you find?",
+            "start_if_ended": start });
+        tool(&a.st, &a_folder, "session_send", args)
+    };
+    let launches = || {
+        let of = |l: &Value| l["argv"].to_string().contains(&lead);
+        read_log(&project).into_iter().filter(of).count()
+    };
+    let out = send(false).await.unwrap();
+    assert_eq!(out["isError"], true, "{out}");
+    assert!(text(&out).contains("(ended)"), "{out}");
+    assert!(!b.st.control.controls(&lead) && launches() == 1);
+
+    let out = send(true).await.unwrap();
+    let v = &out["structuredContent"];
+    assert_eq!(v["delivered"], "started", "{out}");
+    assert_eq!(v["session"], lead.as_str(), "{out}");
+    wait_for("the lead's launch", || launches() == 2).await;
+    let log = read_log(&project);
+    let argv = log.iter().rev().find_map(|l| l["argv"].as_array()).unwrap();
+    let charter = argv.iter().any(|x| x == "--append-system-prompt");
+    assert!(charter, "as the lead: {argv:?}");
+    let got = received_texts(&project).pop().unwrap();
+    assert!(got.ends_with("What did you find?"), "{got}");
+    owned::kill(&b.st, &lead).await.unwrap();
+}
+
 /// Serves `st`'s routes and calls them as the desktop: status and body.
 async fn desktop_api(
     st: &AppState,

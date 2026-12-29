@@ -1120,6 +1120,16 @@ pub async fn message(
     Ok(json!({ "delivered": true }))
 }
 
+/// Whether `session` is the stopped session of a role this computer runs for
+/// another computer's lead: that one starts it again ([`wake_with`]).
+pub fn stopped_here(state: &AppState, session: &str) -> bool {
+    let its = state.machines.work.roles.of_session(session);
+    its.is_some_and(|h| {
+        let r = h.record();
+        r.session.as_deref() == Some(session) && !liveness(state, &r).0
+    })
+}
+
 /// A message (from this computer's own dashboard, or a phone paired with
 /// it) to the session of a role this computer runs for another computer's
 /// lead, while that session is stopped here: resuming it is the lead's —

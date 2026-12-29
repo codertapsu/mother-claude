@@ -3392,6 +3392,40 @@ the ones left out. A stopped team's composer is shut until you resume it. A
 task's sheet lists the thread's messages about that task. A phone does all
 of it.
 
+### Writing to a role outside of its team
+
+A role's session that has stopped goes on **as that role**, wherever somebody
+goes on with it (`launcher::wake`): a message or *Continue* on its own page,
+another session's `session_send` or `session_ask`, a scheduled prompt, a pause
+that ends, *Continue here* after Mother Claude restarted. Its team's launcher
+starts it, so it has the role's permission mode, model and effort, the team's
+tools without a card, its charter and the guard, and what was written stands at
+the end of its first message. Settings a *Continue* names are passed over: they
+are the team's. It goes on with the task it holds; what is next for it the loop
+hands out, by its own rules.
+
+* **Not now** is said, and nothing was sent: `409 role_waits` (no room for one
+  more session now; a message in the team's thread waits for the role), `409
+  team_paused`, `409 role_starting`, `422 role_not_started`. A role that runs
+  without permission prompts takes only what somebody with the dangerous right
+  writes (`403 dangerous_blocked`), and a card for such a message says so before.
+  *Continue here* asks all of it before it stops the old process
+  (`wake::check`).
+* **What Mother Claude sends by itself waits** instead: a scheduled prompt until
+  the role can start (`WaitReason::Team`), and what a pause that ended could not
+  hand its session goes in with the role's next start, whoever starts it
+  (`usage_guard::kept_words`).
+* **A session of its own** is what goes on as a copy (`fork`), under another
+  account or in another folder, and any conversation of a stopped team.
+* The session list says which role a session plays (`SessionSummary.role`), and
+  shows a stopped one in the mode it starts in.
+* A role that runs here for another computer's team is that computer's to
+  resume, with the message (`/peer/teams/roles/wake`), whether it is sent or
+  comes with *Continue*.
+* **A new session of the role** — its account changed, a task went back to it
+  past its rounds — gets what was scheduled for the one before it
+  (`schedule::follow`), and the messages a pause still held.
+
 ## The guard
 
 For a role session, an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` whose

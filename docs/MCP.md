@@ -464,7 +464,8 @@ How a call goes:
   tool call, or at once through a wake listener). A session nothing reaches
   answers `unreachable`; one that ended is continued with the message
   (`owned::continue_as`, a fork when another process holds it) unless
-  `start_if_ended: false` (`ended`).
+  `start_if_ended: false` (`ended`). The stopped session of a team's role goes
+  on as that role ([TEAMS.md](TEAMS.md) "Writing to a role outside of its team").
 * **Every message is attributed**: its first line is `[Message from the
   session “<name>” (<project>, on <computer>) through Mother Claude — reply
   with session_send to <id> on <computer>]` (`[Question from …]` for an ask,

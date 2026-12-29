@@ -35,6 +35,7 @@ use super::Body;
 use crate::claude::model::PlanUsage;
 use crate::claude::usage;
 use crate::claude::usage_guard::{self, GuardView, SettingsPatch};
+use crate::orchestration::launcher::to_the_end;
 use crate::server::auth::{note_device_action, Authed, DesktopOnly, ManageData};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
@@ -181,9 +182,14 @@ pub async fn post_guard_resume(
     Body(body): Body<ResumeBody>,
 ) -> ApiResult<Json<GuardView>> {
     let pause = body.pause.as_deref().map(pause_id).transpose()?;
-    let view = usage_guard::resume_now(&state, pause)
+    // (To the end: what a pause held reaches its sessions, or goes back to it,
+    // whoever closed the page meanwhile.)
+    let (st, which) = (state.clone(), pause.map(str::to_string));
+    let resumed = async move { usage_guard::resume_now(&st, which.as_deref()).await };
+    let view = to_the_end(resumed)
         .await
-        .map_err(|_| no_pause())?;
+        .and_then(Result::ok)
+        .ok_or_else(no_pause)?;
     guard_changed(
         &state,
         &ctx,

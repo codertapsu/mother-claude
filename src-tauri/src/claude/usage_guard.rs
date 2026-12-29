@@ -73,6 +73,7 @@ use super::model::{
     ActivityKind, AgentStatus, ControlChannel, ModelInfo, NoticeLevel, PlanWindow, SessionStatus,
     SessionSummary, WorkflowStatus,
 };
+use crate::orchestration::launcher::wake;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws::{self, ServerEvent};
 use crate::state::AppState;
@@ -570,7 +571,7 @@ pub fn resume_intro(p: &Pause, early: bool) -> String {
         // Kept from a limit's pause whose resume reached nothing.
         PauseKind::Manual if p.kept && !p.window.is_empty() => format!(
             "Mother Claude paused this session at {:.0} % of {} and could not reach it to resume \
-             it then; the user resumes it now. Continue exactly where you left off.",
+             it then: it goes on now. Continue exactly where you left off.",
             p.pct,
             window_words(&p.window, &p.label)
         ),
@@ -1245,6 +1246,29 @@ pub fn went_on(state: &AppState, id: &str) -> Option<String> {
     let doing = stopped_of(&s.pauses, id);
     let messages = messages_of(&s.pauses, id);
     (!doing.is_empty() || !messages.is_empty()).then(|| went_on_note(&doing, &messages))
+}
+
+/// What Mother Claude kept for session `id` of a pause that ended without
+/// reaching it ([`Pause::kept`]), for the first message of its role's next
+/// start: what its *Resume* would say — and to a new conversation in its place
+/// (`anew`), which knows nothing of what stopped, the messages it held alone.
+/// Releases nothing. `None`: nothing is kept, or a person's own pause holds the
+/// session, which waits for them.
+pub fn kept_words(state: &AppState, id: &str, anew: bool) -> Option<String> {
+    let mut pauses = state.usage_guard.active();
+    let mut holding = pauses.iter().filter(|p| p.holds(id)).peekable();
+    holding.peek()?;
+    if !holding.all(|p| p.kept) {
+        return None;
+    }
+    let taken = take_out(&mut pauses, id, None, now_ms())?;
+    Some(
+        match (anew || !taken.entry.stopped, &taken.entry.messages) {
+            (false, _) => told_what_stopped(taken.intro, &taken.entry),
+            (true, held) if held.is_empty() => String::new(),
+            (true, held) => held_messages(held),
+        },
+    )
 }
 
 /// What the active pauses that hold session `id` stopped of it (each named
@@ -2462,6 +2486,13 @@ async fn send_resume(state: &AppState, ps: &PausedSession, text: &str) -> Result
             )
             .await
             .map_err(|e| e.message)
+        }
+        // Its team starts it later: what was to reach it is kept until then
+        // and goes in (`launcher::launch`).
+        Err(e) if wake::LATER.contains(&e.code.as_str()) => {
+            let why = e.extra.get("why").and_then(|w| w.as_str());
+            let why = why.unwrap_or(&e.message);
+            Err(format!("{why} This goes to it once it runs again."))
         }
         Err(e) => Err(e.message),
     }

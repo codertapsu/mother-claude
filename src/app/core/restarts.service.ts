@@ -69,11 +69,16 @@ export class RestartsService {
     const may =
       this.auth.canDangerous() && (!machine || this.scopes.context(machine).mayDangerous());
     const mode = r?.permissionMode;
-    const body: ContinueBody = {
-      ...(r?.model ? { model: r.model } : {}),
-      ...(r?.effort ? { effort: r.effort } : {}),
-      ...(mode && (may || !runsUnapproved(mode)) ? { permissionMode: mode as PermissionMode } : {}),
-    };
+    // (A role of a team goes on as its team has it.)
+    const body: ContinueBody = s.role
+      ? {}
+      : {
+          ...(r?.model ? { model: r.model } : {}),
+          ...(r?.effort ? { effort: r.effort } : {}),
+          ...(mode && (may || !runsUnapproved(mode))
+            ? { permissionMode: mode as PermissionMode }
+            : {}),
+        };
     await actions.continueHere(s, body);
   }
 

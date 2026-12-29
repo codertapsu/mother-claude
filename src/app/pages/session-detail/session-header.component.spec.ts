@@ -147,6 +147,29 @@ describe('SessionHeaderComponent', () => {
     expect(backend.bodyOf('POST /sessions/s1/continue')).toEqual({ fork: true });
   });
 
+  it('goes on with a role of a team as that role, with nothing to set', async () => {
+    backend.routes.set('/sessions/s1/continue', () => ({ status: 200, body: { id: 's1' } }));
+    const ctx = TestBed.inject(SessionContext);
+    const el = await render();
+    const role = { team: 'tm_a', label: 'shop', role: 'lead', title: 'Lead' };
+    ctx.detail.set({ ...detail, role } as SessionDetail);
+    fixture.detectChanges();
+    openMenu(el);
+    button(el, 'Continue here')?.click();
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    const sheet = el.querySelector('.continue')!;
+    expect(text(sheet)).toContain(
+      'It goes on as the Lead role of the team on shop, with the team’s settings for it.',
+    );
+    expect(sheet.querySelector('mc-launch-options')).toBeNull();
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    sheet.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+    await flush();
+    expect(backend.bodyOf('POST /sessions/s1/continue')).toEqual({});
+  });
+
   it('deletes the conversation from its menu, and leaves the page once it is gone', async () => {
     backend.routes.set('/data/delete', () => ({
       status: 200,

@@ -94,6 +94,13 @@ describe('RestartsService', () => {
     // What it does not know is left to the server.
     await restarts.continueSession(stopped(), null);
     expect(backend.bodyOf(`POST /sessions/${ID}/continue`)).toEqual({});
+    // A role of a team goes on as its team has it.
+    const role = { team: 'tm_a', label: 'shop', role: 'lead', title: 'Lead' };
+    await restarts.continueSession(
+      { ...stopped({ model: 'claude-opus-5-5', permissionMode: 'acceptEdits' }), role },
+      null,
+    );
+    expect(backend.bodyOf(`POST /sessions/${ID}/continue`)).toEqual({});
   });
 
   it('keeps a mode without permission prompts only where this device may start one', async () => {

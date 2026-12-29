@@ -44,7 +44,9 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use crate::claude::model::{Delivery, ScheduledSummary, SessionStatus, SessionSummary};
+use crate::orchestration::launcher::wake;
 use crate::server::context::{ClientContext, Principal};
+use crate::server::error::ApiError;
 use crate::state::AppState;
 
 /// The file, in the app data dir.
@@ -229,6 +231,9 @@ pub enum WaitReason {
     Paused,
     /// Someone paused the session (its *Pause…*): it waits for the resume.
     Held,
+    /// It is a role's stopped session, and the role cannot start now: its team
+    /// is paused, or has no room for it.
+    Team,
 }
 
 /// A due prompt waiting, since when.
@@ -595,6 +600,47 @@ impl Schedules {
         }
     }
 
+    /// What is scheduled for session `from` goes to `to` from now on. Whether
+    /// anything was.
+    fn follow(&self, from: &str, to: &str) -> bool {
+        let mut list = self.lock();
+        let mut any = false;
+        for s in list.iter_mut().filter(|s| s.session == from) {
+            s.session = to.to_string();
+            any = true;
+        }
+        if any {
+            self.save(&list);
+        }
+        any
+    }
+
+    /// It could not go now and goes later (`why`): due again at once, as it
+    /// was (`was`) before it was claimed — unless somebody changed its time
+    /// (`stands`) since.
+    fn put_off(
+        &self,
+        was: &Schedule,
+        stands: Option<i64>,
+        due: i64,
+        why: WaitReason,
+        now: i64,
+    ) -> Option<Schedule> {
+        let mut list = self.lock();
+        let s = list.iter_mut().find(|s| s.id == was.id)?;
+        if s.next_at == stands {
+            let before = was.waiting.as_ref().filter(|w| w.why == why);
+            s.next_at = Some(due);
+            s.waiting = Some(Waiting {
+                since: before.map_or(now, |w| w.since),
+                why,
+            });
+        }
+        let out = s.clone();
+        self.save(&list);
+        Some(out)
+    }
+
     /// How a run went (`next`: its next time, when this run decides it).
     fn finish(&self, id: &str, last: LastRun, next: Option<Option<i64>>) -> Option<Schedule> {
         let mut list = self.lock();
@@ -691,13 +737,31 @@ pub fn decide(
     Step::Send
 }
 
+/// Why a prompt was not sent.
+enum NotSent {
+    /// It goes a little later.
+    Later(WaitReason),
+    Failed(String),
+}
+
+impl From<ApiError> for NotSent {
+    fn from(e: ApiError) -> Self {
+        match e.code.as_str() {
+            c if wake::LATER.contains(&c) => Self::Later(WaitReason::Team),
+            // Between its stop and its resume: over in seconds.
+            "session_restarting" | "switching_account" => Self::Later(WaitReason::Busy),
+            _ => Self::Failed(e.message),
+        }
+    }
+}
+
 /// Sends `s`'s prompt by whatever reaches its session; an ended one is
 /// continued with it. How it went, with a note.
 async fn deliver(
     state: &AppState,
     s: &Schedule,
     session: Option<&SessionSummary>,
-) -> Result<(Outcome, Option<String>), String> {
+) -> Result<(Outcome, Option<String>), NotSent> {
     let mut ctx = ClientContext::unknown();
     // A session never holds the dangerous right; whoever scheduled it may.
     ctx.principal = if s.dangerous {
@@ -721,12 +785,12 @@ async fn deliver(
                 None => state.find_session(&s.session).await,
             };
             if found.as_ref().is_some_and(|x| x.live) {
-                return Err(
+                return Err(NotSent::Failed(
                     "It runs in another app and Mother Claude can't reach it: install Mother \
                      Claude's plugin for Claude Code, run it in tmux, or let it end — then it is \
                      continued with the prompt."
                         .into(),
-                );
+                ));
             }
             let cwd = found.as_ref().map(|x| x.cwd.clone()).unwrap_or_default();
             let id = crate::claude::owned::continue_as(
@@ -747,14 +811,13 @@ async fn deliver(
                     ..Default::default()
                 },
             )
-            .await
-            .map_err(|e| e.message)?;
+            .await?;
             Ok((
                 Outcome::Continued,
                 (id != s.session).then(|| format!("Continued as a new session, {id}.")),
             ))
         }
-        Err(e) => Err(e.message),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -805,6 +868,16 @@ fn tell_not_sent(state: &AppState, s: &Schedule, session: Option<&SessionSummary
     );
 }
 
+/// A role of a team has a new session, `to`, in place of `from`: what was
+/// scheduled for it goes there. The old one would go on as a session of no
+/// team, with the role's own files.
+pub fn follow(state: &AppState, from: &str, to: &str) {
+    if state.schedules.follow(from, to) {
+        publish(state, from);
+        publish(state, to);
+    }
+}
+
 /// Every client: `session`'s scheduled prompts changed.
 pub fn publish(state: &AppState, session: &str) {
     state.broadcast(crate::server::ws::ServerEvent::Schedules {
@@ -813,19 +886,23 @@ pub fn publish(state: &AppState, session: &str) {
 }
 
 /// Runs `s` now: delivers it and records how it went (`next`: the time it
-/// keeps after, when this run decides it).
+/// keeps after, when this run decides it) — or it waits, due since `due`, when
+/// it can only go a little later (`stands`: the time it has now).
+#[allow(clippy::too_many_arguments)]
 async fn run(
     state: &AppState,
     s: &Schedule,
     session: Option<&SessionSummary>,
     due: i64,
     next: Option<Option<i64>>,
+    stands: Option<i64>,
     now: i64,
     by: &str,
 ) -> Option<Schedule> {
     let (outcome, detail) = match deliver(state, s, session).await {
         Ok(x) => x,
-        Err(why) => (Outcome::Failed, Some(why)),
+        Err(NotSent::Later(why)) => return state.schedules.put_off(s, stands, due, why, now),
+        Err(NotSent::Failed(why)) => (Outcome::Failed, Some(why)),
     };
     let last = LastRun {
         at: now,
@@ -897,10 +974,12 @@ pub async fn tick(state: &AppState, now: i64) -> usize {
             }
             Step::Send => {
                 state.schedules.claim(&s.id, next);
-                if let Some(done) =
-                    run(state, &s, session.as_ref(), due, None, now, "schedule").await
-                {
+                let by = "schedule";
+                let ran = run(state, &s, session.as_ref(), due, None, next, now, by).await;
+                if let Some(done) = ran {
                     match done.last.as_ref() {
+                        // It goes a little later.
+                        _ if done.waiting.is_some() => {}
                         Some(l) if l.outcome == Outcome::Failed => tell_not_sent(
                             state,
                             &s,
@@ -923,13 +1002,14 @@ pub async fn tick(state: &AppState, now: i64) -> usize {
 }
 
 /// *Send now*: delivers one at once, whatever its time (a one-time prompt
-/// is then done; a repeating one keeps its next time).
+/// is then done; a repeating one keeps its next time) — or as soon as it can
+/// go, when that is a little later.
 pub async fn run_now(state: &AppState, session: &str, id: &str, by: &str) -> Option<Schedule> {
     let s = state.schedules.get(id).filter(|s| s.session == session)?;
     let now = now_ms();
     let found = state.find_session(session).await;
     let next = if s.repeat.once() { Some(None) } else { None };
-    let out = run(state, &s, found.as_ref(), now, next, now, by).await;
+    let out = run(state, &s, found.as_ref(), now, next, s.next_at, now, by).await;
     publish(state, session);
     out
 }

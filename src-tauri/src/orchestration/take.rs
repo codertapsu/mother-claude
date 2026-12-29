@@ -339,11 +339,12 @@ async fn restart(
     let mut taken = team.clone();
     taken.roles.insert(role.id.clone(), slot.clone());
     // Ok only once Claude Code took the role's first message.
-    let failed = match launcher::launch(state, &taken, role, &slot, None, decision, true).await {
-        Ok(_) => return Ok(()),
-        Err(StartError::Refused(m)) => ApiError::conflict("role_not_started", m),
-        Err(e) => ApiError::unprocessable("role_not_started", e.to_string()),
-    };
+    let failed =
+        match launcher::launch(state, &taken, role, &slot, None, decision, true, None).await {
+            Ok(_) => return Ok(()),
+            Err(StartError::Refused(m)) => ApiError::conflict("role_not_started", m),
+            Err(e) => ApiError::unprocessable("role_not_started", e.to_string()),
+        };
     // The role's slot as it was and nothing left of a process that began as
     // the role (one that ended at startup may not be reaped yet), then the
     // session back as it ran: a role it could not take never leaves it

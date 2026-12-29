@@ -239,7 +239,7 @@ impl Switches {
     /// Register a restart, under way at once. Refused while a switch waits
     /// or runs, or another restart does (`Err(true)`): a restart replaces
     /// nothing.
-    fn begin_restart(&self, id: &str) -> Result<u64, bool> {
+    pub(crate) fn begin_restart(&self, id: &str) -> Result<u64, bool> {
         let mut map = self.lock();
         if let Some(old) = map.get(id) {
             return Err(old.restart);

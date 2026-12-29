@@ -134,6 +134,9 @@ describe('schedules', () => {
     expect(stateText(prompt({ waiting: { since: NOW, why: 'paused' } }), NOW)).toBe(
       'Due: waiting for the usage limit to reset',
     );
+    expect(stateText(prompt({ waiting: { since: NOW, why: 'team' } }), NOW)).toBe(
+      'Due: waiting until its role can start',
+    );
     expect(stateText(prompt({ enabled: false }), NOW)).toBe('Paused');
     expect(stateText(prompt({ nextAt: undefined, runs: 1 }), NOW)).toBe('Done');
     expect(stateText(prompt({ nextAt: undefined }), NOW)).toBe('Nothing more to send');

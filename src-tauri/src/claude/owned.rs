@@ -1252,6 +1252,7 @@ pub async fn send(
         delivery,
         message_id,
         after: Some(after),
+        session: None,
     })
 }
 

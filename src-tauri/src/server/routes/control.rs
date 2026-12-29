@@ -37,6 +37,8 @@ use crate::claude::model::{
 };
 use crate::claude::owned::{self, Caller, ContinueRequest, SpawnRequest};
 use crate::claude::tmux;
+use crate::machines::work::roles::host;
+use crate::orchestration::launcher::wake::{self, Said};
 use crate::pending::{self, Decision, RespondBody};
 use crate::server::auth::{require_dangerous, Authed, SidecarOnly};
 use crate::server::context::ClientContext;
@@ -237,16 +239,15 @@ pub async fn message(
     // session stopped here: the lead's launcher resumes it, then the
     // message goes to it (Phase 4 decision 9).
     if body.images.is_empty() {
-        if let Some(receipt) = crate::machines::work::roles::host::wake_with(
-            &state,
-            ctx.may_dangerous(),
-            &id,
-            &body.text,
-        )
-        .await?
+        if let Some(receipt) = host::wake_with(&state, ctx.may_dangerous(), &id, &body.text).await?
         {
             return Ok(Json(receipt));
         }
+    }
+    // A role of a team here, its session stopped: the role goes on with it.
+    let woken = wake_role(&state, &ctx, &id, &body.text, &body.images);
+    if let Some(receipt) = woken.await? {
+        return Ok(Json(receipt));
     }
     let route = route_for(&state, &id).await?;
     if !body.images.is_empty() && !matches!(route, Route::Owned | Route::ChatGpt) {
@@ -259,6 +260,32 @@ pub async fn message(
     Ok(Json(
         deliver_on(&state, &ctx, &id, route, &body.text, &body.images).await?,
     ))
+}
+
+/// A message to the stopped session of a role of a team here: the role goes
+/// on with it, started as its team starts it (`launcher::wake`). `None`: it
+/// goes to the session as any message does.
+async fn wake_role(
+    state: &AppState,
+    ctx: &ClientContext,
+    id: &str,
+    text: &str,
+    images: &[ImageInput],
+) -> ApiResult<Option<MessageReceipt>> {
+    let said = || Said::new(text, images);
+    let woken = wake::wake_with(state, ctx.may_dangerous(), id, said).await?;
+    if let Some(session) = woken.as_ref().and_then(|r| r.session.as_deref()) {
+        note_unapproved(state, ctx, session).await;
+    }
+    Ok(woken)
+}
+
+/// `ctx` started a role whose session `id` runs without permission prompts, as
+/// it may: noted as any message to one is.
+async fn note_unapproved(state: &AppState, ctx: &ClientContext, id: &str) {
+    if owned::runs_unapproved(state, id).await {
+        ctx.note_dangerous("Going on with a role that runs without permission prompts");
+    }
 }
 
 /// Deliver `text` to session `id` by whatever reaches it, under the message
@@ -276,9 +303,10 @@ pub async fn deliver_message(
     {
         return Ok(receipt);
     }
-    if let Some(receipt) =
-        crate::machines::work::roles::host::wake_with(state, ctx.may_dangerous(), id, text).await?
-    {
+    if let Some(receipt) = host::wake_with(state, ctx.may_dangerous(), id, text).await? {
+        return Ok(receipt);
+    }
+    if let Some(receipt) = wake_role(state, ctx, id, text, &[]).await? {
         return Ok(receipt);
     }
     let route = route_for(state, id).await?;
@@ -345,6 +373,7 @@ async fn deliver_on(
         delivery,
         message_id,
         after: None,
+        session: None,
     })
 }
 
@@ -406,6 +435,7 @@ async fn relay(
         },
         message_id: queued.id,
         after: None,
+        session: None,
     })
 }
 
@@ -810,13 +840,50 @@ pub async fn continue_session(
         )
             .into_response());
     }
-    let new_id = owned::continue_as(&state, Caller::of(&ctx), &id, &s.cwd, req).await?;
+    let new_id = match role_goes_on(&state, &ctx, &id, &req).await? {
+        Some(new_id) => new_id,
+        None => owned::continue_as(&state, Caller::of(&ctx), &id, &s.cwd, req).await?,
+    };
     let forked = new_id != id;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "id": new_id, "forked": forked })),
     )
         .into_response())
+}
+
+/// *Continue* on the stopped session of a role — of a team here, or of one on
+/// another computer that this one runs it for —, not as a copy, nor under
+/// another account or in another folder: the role goes on, started as its team
+/// starts it (`launcher::wake`). Its model, effort and permission mode are the
+/// team's, whatever `req` names.
+async fn role_goes_on(
+    state: &AppState,
+    ctx: &ClientContext,
+    id: &str,
+    req: &ContinueRequest,
+) -> ApiResult<Option<String>> {
+    let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+    if req.fork == Some(true) || given(&req.account) || given(&req.folder) {
+        return Ok(None);
+    }
+    let text = req.prompt.clone().unwrap_or_default();
+    let said = || Said::new(text.clone(), &req.images);
+    if let Some(new_id) = wake::go_on(state, Caller::of(ctx), id, said).await? {
+        return Ok(Some(new_id));
+    }
+    // A role another computer's team has here: that computer starts it, and
+    // sends the message on.
+    let hosted = host::stopped_here(state, id);
+    if hosted && (text.trim().is_empty() || !req.images.is_empty()) {
+        return Err(ApiError::conflict(
+            "role_elsewhere",
+            "This is a role of a team on another computer, which starts it: write to it, without \
+             images, and it goes on with your message.",
+        ));
+    }
+    let woken = host::wake_with(state, ctx.may_dangerous(), id, &text).await?;
+    Ok(woken.map(|r| r.session.unwrap_or_else(|| id.to_string())))
 }
 
 /// Go on with a ChatGPT conversation — in a copy with `fork` — with the
@@ -884,6 +951,7 @@ pub async fn take_over(
             detail: Some(json!({ "session": done.id, "stoppedWork": done.stopped.is_some() })),
             ..crate::server::devices::audit::AuditEntry::from_ctx(&ctx, "session.take_over")
         });
+    note_unapproved(&state, &ctx, &done.id).await;
     crate::server::auth::note_device_action(&state, &ctx, "took a session over");
     Ok((
         StatusCode::CREATED,

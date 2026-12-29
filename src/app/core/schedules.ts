@@ -31,8 +31,9 @@ export interface ScheduledPrompt {
   /** When it sends next (absent: a one-time prompt that ran, or no more). */
   nextAt?: number;
   /** Due, it waits: for the session's turn to end, a usage pause near a
-   * plan limit, or the resume of a session someone paused (`held`). */
-  waiting?: { since: number; why: 'busy' | 'paused' | 'held' };
+   * plan limit, the resume of a session someone paused (`held`), or the start
+   * of the role the session plays, which its team cannot start now (`team`). */
+  waiting?: { since: number; why: 'busy' | 'paused' | 'held' | 'team' };
   last?: { at: number; due: number; outcome: ScheduleOutcome; detail?: string };
   runs: number;
   /** Every session's list (`GET /api/schedules`): its session as the
@@ -72,6 +73,8 @@ const OUTCOMES: readonly ScheduleOutcome[] = [
   'failed',
   'missed',
 ];
+
+const WAITS = ['busy', 'paused', 'held', 'team'] as const;
 
 const rec = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
@@ -121,9 +124,8 @@ export function normalizeSchedule(v: unknown): ScheduledPrompt | null {
   if (str(o['sessionName'])) s.sessionName = str(o['sessionName']);
   if (str(o['projectName'])) s.projectName = str(o['projectName']);
   const w = rec(o['waiting']);
-  if (w && (w['why'] === 'busy' || w['why'] === 'paused' || w['why'] === 'held')) {
-    s.waiting = { since: num(w['since']) ?? 0, why: w['why'] };
-  }
+  const why = WAITS.find((x) => x === w?.['why']);
+  if (w && why) s.waiting = { since: num(w['since']) ?? 0, why };
   const l = rec(o['last']);
   const outcome = OUTCOMES.find((x) => x === l?.['outcome']);
   if (l && outcome) {
@@ -254,6 +256,8 @@ export function stateText(s: ScheduledPrompt, now: number): string {
         return tr('Due: waiting for the session’s turn to end');
       case 'held':
         return tr('Due: waiting until the session is resumed');
+      case 'team':
+        return tr('Due: waiting until its role can start');
       default:
         return tr('Due: waiting for the usage limit to reset');
     }

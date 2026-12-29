@@ -2284,6 +2284,23 @@ async fn a_message_to_a_stopped_role_session_elsewhere_resumes_it_with_its_role(
     );
     let said = w.b.st.machines.recorded_role_messages();
     assert_eq!(said.last().unwrap()["text"], "From here too.");
+
+    // *Continue* there, as the page's composer sends it to a session that has
+    // ended: the same way, never as a session of its own. Without a word there
+    // is nothing to go on with.
+    launcher::stop_role(&w.a.st, &team, "windows", "it sat idle once more").await;
+    let path = format!("/sessions/{session}/continue");
+    let (s, v) = w.b.call("POST", &path, Some(json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "role_elsewhere", "{v}");
+    let body = json!({ "prompt": "And once more." });
+    let (s, v) = w.b.call("POST", &path, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v, json!({ "id": session, "forked": false }));
+    let spawn = spawned(&w.b, 4).await;
+    assert_eq!(spawn["resume"], session.as_str());
+    let said = w.b.st.machines.recorded_role_messages();
+    assert_eq!(said.last().unwrap()["text"], "And once more.");
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
