@@ -19760,6 +19760,44 @@ async fn a_role_whose_worktree_is_gone_goes_on_in_a_new_one() {
     assert!(first.contains(&back), "{first}");
 }
 
+/// A role whose session ends before Claude Code takes its first message (a
+/// resume it refuses, a crash at startup) keeps its task and is tried again
+/// after a while, not at every pass of the loop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_that_ends_as_it_starts_waits_before_the_next_try() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let body = json!({ "title": "exit-before-init", "goal": "Never read.", "role": "frontend" });
+    let out = json_of(&f.tool(Some(&lead), "task_create", body).await);
+    let task = out["task"]["id"].as_u64().unwrap();
+    let rt = || f.st.teams.runtime(&team_id, "frontend");
+    let starts = || {
+        let all = f.log().into_iter().filter_map(|l| l.get("argv").cloned());
+        all.filter(|a| a.to_string().contains("shop/frontend"))
+            .count()
+    };
+    let ended = "Claude Code ended before it took the message.";
+    for tries in [1, 2] {
+        tick_until(&f.st, "the start to end", || {
+            rt().retry_after.is_some() && starts() == tries
+        })
+        .await;
+        for _ in 0..5 {
+            launcher::tick(&f.st).await;
+        }
+        assert_eq!(starts(), tries, "not at every pass");
+        assert_eq!(rt().last_error.as_deref(), Some(ended));
+        let wait = rt().retry_after.unwrap() - chrono::Utc::now().timestamp_millis();
+        assert!((30_000..=60_000).contains(&wait), "{wait}");
+        let path = format!("/teams/{team_id}/tasks/{task}");
+        let (_, t) = f.call("GET", &path, &f.desktop(), None).await;
+        let fe = f.role_session(&team_id, "frontend").unwrap();
+        assert_eq!(t["claimedBy"], fe.as_str(), "it keeps its task: {t}");
+        f.st.teams
+            .with_runtime(&team_id, "frontend", |r| r.retry_after = None);
+    }
+}
+
 /// Mother Claude has just started and has not read the sessions yet: what goes
 /// on with one by itself waits for that, instead of taking it for gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

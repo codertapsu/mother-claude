@@ -689,19 +689,27 @@ async fn tick_team(
                     }
                 });
                 changed = true;
-                // Mother Claude stopped it as it started, as its team tools
-                // did not load: started again only after a while, or by
-                // someone.
+                // It stopped as it started: Claude Code ended before it took
+                // its first message, or Mother Claude stopped it, as its team
+                // tools did not load. Started again only after a while, or by
+                // someone — not at each pass.
                 if let Some(stop) = sid
                     .as_deref()
                     .and_then(|s| state.control.stopped_at_start(s))
                 {
-                    let why = plugin_missing(&stop.why);
+                    let why = match stop.by_itself {
+                        true => stop.why.clone(),
+                        false => plugin_missing(&stop.why),
+                    };
                     state.teams.with_runtime(&team.id, &role.id, |r| {
                         r.last_error = Some(why.clone());
-                        r.retry_after = Some(stop.at + PLUGIN_RETRY_MS);
+                        r.retry_after = Some(stop.at + retry_ms(&stop));
                     });
                     super::super::delegation::push_failed(state, team, &role.id, &why);
+                    if stop.by_itself {
+                        // (It goes on with what it holds.)
+                        continue;
+                    }
                     // Nobody works on what it held meanwhile.
                     let held_by = sid.as_deref().unwrap_or_default();
                     let released = state

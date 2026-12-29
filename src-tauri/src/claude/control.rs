@@ -256,14 +256,18 @@ impl SpawnOptions {
     }
 }
 
-/// A session Mother Claude stopped as it started, and why
-/// ([`ControlRegistry::stopped_at_start`]): a role session whose Claude
-/// Code did not load Mother Claude's plugin (docs/TEAMS.md "Tools").
+/// A session that stopped as it started, and why
+/// ([`ControlRegistry::stopped_at_start`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoppedAtStart {
     pub why: String,
     /// When, epoch ms.
     pub at: i64,
+    /// Its process ended by itself before it took its first message (a resume
+    /// Claude Code refused, a crash). Else Mother Claude stopped it: a role
+    /// session whose Claude Code did not load Mother Claude's plugin
+    /// (docs/TEAMS.md "Tools").
+    pub by_itself: bool,
 }
 
 /// How many [`StoppedAtStart`] records are kept (the newest).
@@ -892,9 +896,8 @@ impl ControlRegistry {
         lock(&self.handles).contains_key(id)
     }
 
-    /// Why Mother Claude stopped session `id` as it started (a role session
-    /// whose team tools did not load), if it did: kept after its process
-    /// is gone, for whoever starts its role again.
+    /// Why session `id` stopped as it started, if it did: kept after its
+    /// process is gone, for whoever starts its role again.
     pub fn stopped_at_start(&self, id: &str) -> Option<StoppedAtStart> {
         lock(&self.stopped)
             .iter()
@@ -903,18 +906,25 @@ impl ControlRegistry {
             .map(|(_, stop)| stop.clone())
     }
 
-    /// Note that session `id` was stopped as it started, and why (its
+    /// Note that Mother Claude stopped session `id` as it started, and why (its
     /// earlier note goes).
     pub fn note_stopped_at_start(&self, id: &str, why: &str, at: i64) {
+        let why = why.to_string();
+        let by_itself = false;
+        self.note_stop(id, StoppedAtStart { why, at, by_itself });
+    }
+
+    /// Note that session `id` ended by itself before it took its first message.
+    pub fn note_ended_at_start(&self, id: &str, at: i64) {
+        let why = crate::claude::owned::ENDED_AT_START.to_string();
+        let by_itself = true;
+        self.note_stop(id, StoppedAtStart { why, at, by_itself });
+    }
+
+    fn note_stop(&self, id: &str, stop: StoppedAtStart) {
         let mut stopped = lock(&self.stopped);
         stopped.retain(|(s, _)| s != id);
-        stopped.push_back((
-            id.to_string(),
-            StoppedAtStart {
-                why: why.to_string(),
-                at,
-            },
-        ));
+        stopped.push_back((id.to_string(), stop));
         while stopped.len() > STOPPED_KEPT {
             stopped.pop_front();
         }
@@ -1450,11 +1460,9 @@ impl ControlRegistry {
         let st = state.clone();
         let map = self.handles.clone();
         tokio::spawn(async move {
-            let status = tokio::select! {
-                s = child.wait() => s,
-                _ = handle.kill.notified() => {
-                    terminate(&mut child).await
-                }
+            let (status, by_itself) = tokio::select! {
+                s = child.wait() => (s, true),
+                _ = handle.kill.notified() => (terminate(&mut child).await, false),
             };
             // Let the reader drain what the child wrote before it exited (its
             // last result), so nothing lands after the session is marked
@@ -1475,6 +1483,11 @@ impl ControlRegistry {
             }
             {
                 let mut live = handle.live();
+                if by_itself && live.turn_active && !live.started {
+                    // (Before it counts as gone: whoever starts it again asks.)
+                    let at = crate::claude::registry::now_ms();
+                    st.control.note_ended_at_start(&sid, at);
+                }
                 live.turn_active = false;
                 live.running_tools.clear();
                 for q in &mut live.queued {
@@ -3477,7 +3490,8 @@ mod tests {
             r.stopped_at_start("a"),
             Some(StoppedAtStart {
                 why: "why again".into(),
-                at: 2
+                at: 2,
+                by_itself: false,
             })
         );
         for i in 0..STOPPED_KEPT {

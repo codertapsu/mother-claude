@@ -961,6 +961,10 @@ pub fn too_long_with_held() -> ApiError {
 /// Code to take it ([`took_first_message`]).
 pub const FIRST_MESSAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// What became of a launch whose process ended before it took its first
+/// message.
+pub const ENDED_AT_START: &str = "Claude Code ended before it took the message.";
+
 /// Whether the session just launched as `id` took its first message: it has
 /// once Claude Code starts on it (`system/init`), not when its process ends
 /// first (a resume it refused, a crash at startup; the reaper's notice says
@@ -976,12 +980,7 @@ pub async fn took_first_message(
         match live_state(state, id) {
             Some(l) if l.started => return Ok(()),
             Some(l) if l.activity.kind != super::model::ActivityKind::Ended => {}
-            _ => {
-                return Err(ApiError::unprocessable(
-                    "spawn_failed",
-                    "Claude Code ended before it took the message.",
-                ))
-            }
+            _ => return Err(ApiError::unprocessable("spawn_failed", ENDED_AT_START)),
         }
         if tokio::time::Instant::now() >= deadline {
             return Ok(());

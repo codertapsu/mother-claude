@@ -48,7 +48,7 @@ use super::router::{self, ModelChoice, RoleChoice, TaskClass, TaskFacts};
 use super::runner;
 use super::teams::{liveness, RoleSlot, Team, Waiting};
 use super::templates::RoleDef;
-use crate::claude::control::SpawnOptions;
+use crate::claude::control::{SpawnOptions, StoppedAtStart};
 use crate::claude::model::{ImageInput, NoticeLevel};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS};
 use crate::claude::usage_guard;
@@ -1339,7 +1339,9 @@ pub(super) async fn launch(
         .is_some()
         .then(|| usage_guard::mark_message(state, &id));
     let unmark = || usage_guard::unmark_message(state, &id, mark.flatten());
-    let must = taken || written || kept.is_some();
+    // Its last start ended before it began: this one is waited for.
+    let ended = state.teams.runtime(&team.id, &role.id).last_error;
+    let must = taken || written || kept.is_some() || ended.is_some();
     let must = must && (!opts.prompt.trim().is_empty() || !opts.images.is_empty());
     match state.control.spawn(state, opts).await {
         Ok(new_id) => {
@@ -1561,8 +1563,17 @@ pub(crate) fn give_back(state: &AppState, team: &Team, session: &str, why: &str)
     });
 }
 
+/// How long after `stop` its role is started again: each try is a Claude Code
+/// start, and what stopped the last one may still be so.
+pub(crate) fn retry_ms(stop: &StoppedAtStart) -> i64 {
+    match stop.by_itself {
+        true => RETRY_AFTER_MS,
+        false => PLUGIN_RETRY_MS,
+    }
+}
+
 /// A role's last error once Mother Claude stopped its session as it
-/// started, for `why` ([`crate::claude::control::StoppedAtStart`]).
+/// started, for `why` ([`StoppedAtStart`]).
 pub fn plugin_missing(why: &str) -> String {
     format!(
         "Its session stopped as it started: {why}. Mother Claude tries again in {} min, or when \
