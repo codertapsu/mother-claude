@@ -797,7 +797,9 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     });
     launcher::tick(&f.st).await;
     wait_for("the idle frontend stopped", || !f.st.control.controls(&fe)).await;
-    // A transcript on disk makes it resumable (the fake writes none).
+    // Its worktree, and a transcript on disk, make it resumable (the fake
+    // makes neither).
+    made_worktree(&f, "frontend");
     let transcript = f.st.home.transcript_path(&f.project(), &fe);
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "").unwrap();
@@ -3358,6 +3360,19 @@ fn write_conversation(f: &Fixture, cwd: &str, id: &str) {
                     "content": [{"type": "text", "text": "hi"}],
                     "usage": {"input_tokens": 1, "output_tokens": 2}}});
     std::fs::write(path, format!("{user}\n{assistant}\n")).unwrap();
+}
+
+/// The worktree Claude Code makes for a role that starts with `-w` (the fake
+/// makes none), what the fake logs there in the project's own log.
+fn made_worktree(f: &Fixture, role: &str) -> PathBuf {
+    let made = f.project.join(".claude/worktrees").join(role);
+    std::fs::create_dir_all(&made).unwrap();
+    #[cfg(unix)]
+    {
+        let log = "fake-claude.log";
+        std::os::unix::fs::symlink(f.project.join(log), made.join(log)).unwrap();
+    }
+    made
 }
 
 /// A session Mother Claude runs in `cwd`, started by `caller` in `mode`,
@@ -18652,7 +18667,9 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
     });
     launcher::tick(&f.st).await;
     wait_for("the frontend stopped", || !f.st.control.controls(&fe)).await;
-    // (The fake writes no transcript: with one it can be resumed.)
+    // (The fake makes no worktree and no transcript: with them it can be
+    // resumed.)
+    made_worktree(&f, "frontend");
     let transcript = f.st.home.transcript_path(&project, &fe);
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "").unwrap();
@@ -19696,6 +19713,51 @@ async fn a_message_to_a_stopped_worker_hands_it_nothing_new() {
     assert_eq!((s, &v["state"]), (StatusCode::OK, &json!("started")), "{v}");
     let (_, t) = f.call("GET", &task(t3), &desk, None).await;
     assert_eq!(t["claimedBy"], re.as_str(), "{t}");
+}
+
+/// A role whose worktree somebody deleted goes on with its conversation in a new
+/// one, never in the project's own folder, and hears where the commits it had
+/// made are: Claude Code sets their branch back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_whose_worktree_is_gone_goes_on_in_a_new_one() {
+    let f = boot().await;
+    std::fs::create_dir_all(f.st.home.base().join("sessions")).unwrap();
+    repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    write_conversation(&f, &f.project(), &fe);
+    // (As Claude Code makes it, and the role commits in it.)
+    let made = f.project.join(".claude/worktrees/frontend");
+    let at = made.to_str().unwrap();
+    git(
+        &f.project,
+        &["worktree", "add", "-q", "-b", "worktree-frontend", at],
+    );
+    std::fs::write(made.join("form.ts"), "export const form = 1;\n").unwrap();
+    git(&made, &["add", "-A"]);
+    git(&made, &["commit", "-q", "-m", "the form"]);
+    let tip = git(&made, &["rev-parse", "HEAD"]);
+    idle(&f, &fe).await;
+    role_stopped(&f, &team_id, "frontend", &fe).await;
+    std::fs::remove_dir_all(&made).unwrap();
+
+    tick_until(&f.st, "the frontend to start again", || {
+        launches_of(&f, &fe).len() == 2
+    })
+    .await;
+    assert_eq!(f.role_session(&team_id, "frontend").as_ref(), Some(&fe));
+    let argv = f.argv_of(&fe);
+    assert_eq!(flag(&argv, "--resume").as_deref(), Some(&*fe), "{argv:?}");
+    assert_eq!(flag(&argv, "-w").as_deref(), Some("frontend"), "{argv:?}");
+    let path = format!("/teams/{team_id}/tasks/{t1}");
+    let (_, t) = f.call("GET", &path, &f.desktop(), None).await;
+    assert_eq!(t["claimedBy"], fe.as_str(), "{t}");
+    wait_for("its first message", || f.messages(&fe).len() == 2).await;
+    let first = f.messages(&fe).pop().unwrap();
+    let told = "[Mother Claude] Somebody deleted your worktree while you were stopped";
+    assert!(first.starts_with(told), "{first}");
+    let back = format!("\n    git merge --no-edit {tip}\n\n[Mother Claude · resumed]");
+    assert!(first.contains(&back), "{first}");
 }
 
 /// A prompt scheduled for a role's session waits while the role cannot start —

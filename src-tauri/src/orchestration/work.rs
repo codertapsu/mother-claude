@@ -272,6 +272,34 @@ async fn read_git<T: Send + 'static>(
     }
 }
 
+/// What a role is told whose worktree somebody deleted, as Claude Code makes it
+/// again for the task it goes on with (`-w <role>`): it stands at the commit
+/// `folder` is at, and so does its branch then (verified on CLI 2.1.358). What
+/// the role had committed stays in the repository, on no branch: named, as long
+/// as the folder does not have it.
+pub async fn left_behind(state: &AppState, folder: &str, role: &str) -> Option<String> {
+    let repo = PathBuf::from(folder);
+    let branch = format!("refs/heads/worktree-{role}");
+    let what = "what a deleted worktree had";
+    let tip = read_git(state, what, move |git| {
+        let Some(tip) = code::tip_of(git, &repo, &branch)? else {
+            return Ok(None);
+        };
+        let there = match code::head_of(git, &repo)? {
+            Some(head) => code::contains(git, &repo, &tip, &head)?,
+            None => false,
+        };
+        Ok((!there).then_some(tip))
+    });
+    let tip = tip.await??;
+    Some(format!(
+        "[Mother Claude] Somebody deleted your worktree while you were stopped, so it was made \
+         again, at the commit the project's folder is at. What you had not committed is gone. \
+         Your own commits end at {tip} and are on no branch now: before you go on, bring them \
+         back with\n    git merge --no-edit {tip}"
+    ))
+}
+
 /// What is left of a task's start for the role that holds it, as its
 /// session starts again ([`lines::left`]). `None`: as the board says.
 pub async fn still_to_run(

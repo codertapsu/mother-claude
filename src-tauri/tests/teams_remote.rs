@@ -2304,6 +2304,49 @@ async fn a_message_to_a_stopped_role_session_elsewhere_resumes_it_with_its_role(
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
+/// A role that works in a folder of this computer in a worktree of its own goes
+/// on in a new one when somebody deleted that, and hears where its commits are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_in_place_whose_worktree_is_gone_goes_on_in_a_new_one() {
+    let w = world_with(true).await;
+    let there = folders_on_b(&w);
+    trust(&w.b, &[&there.api]);
+    w.save_template(in_place_template("cross-platform", true))
+        .await;
+    let folders = json!({ "api": { "path": s(&there.api), "machine": w.b.id() } });
+    let (st, v) = w.start_team("cross-platform", folders).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let start = || launcher::start_role(&w.a.st, &team, "windows", Some(task), &[]);
+    let session = start().await.expect("started on B");
+    let first = spawned(&w.b, 1).await;
+    assert_eq!(first["worktree"], "windows", "{first:#}");
+    // Claude Code makes it, the role commits in it, and somebody deletes it.
+    let made = there.api.join(".claude/worktrees/windows");
+    let add = ["worktree", "add", "-q", "-b", "worktree-windows"];
+    git(&there.api, &[&add[..], &[&s(&made)]].concat());
+    put(&made, "build.ps1", "cargo build\n");
+    git(&made, &["add", "-A"]);
+    git(&made, &["commit", "-q", "-m", "a build script"]);
+    let tip = git(&made, &["rev-parse", "HEAD"]);
+    leave_conversation(&w.b, &session, &s(&made)).await;
+    launcher::stop_role(&w.a.st, &team, "windows", "it sat idle").await;
+    std::fs::remove_dir_all(&made).unwrap();
+
+    assert_eq!(start().await.expect("started again"), session);
+    let spawn = spawned(&w.b, 2).await;
+    assert_eq!(spawn["resume"], session.as_str(), "{spawn:#}");
+    assert_eq!(spawn["worktree"], "windows", "{spawn:#}");
+    assert_eq!(spawn["cwd"], s(&there.api));
+    let prompt = spawn["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("[Mother Claude] Somebody deleted your worktree"));
+    assert!(
+        prompt.contains(&format!("git merge --no-edit {tip}")),
+        "{prompt}"
+    );
+}
+
 /// Team messages cross the computers both ways (docs/TEAMS.md "Team
 /// messages"): what is written to a role on another computer reaches its
 /// session there, and what that role writes with `team_send` goes into the

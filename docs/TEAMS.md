@@ -3511,6 +3511,13 @@ Notes:
   default branch: without the plan the lead committed, or the work it merged
   since (verified on CLI 2.1.354). Your project's other `worktree` settings
   still count (linked folders, for one), and so does its `.worktreeinclude`.
+* **A worktree somebody deleted** is made again by its name: the role's
+  conversation goes on in it (`--resume <id> -w <role>`), as `--resume <id>`
+  alone would go on in the main checkout, which is yours. Claude Code sets the
+  branch `worktree-<role>` to the commit the folder is at then (verified on CLI
+  2.1.358), so what the role had committed is on no branch any more: it is told
+  where that ends, and how to bring it back (`work::left_behind`). What it had
+  not committed is gone.
 * The main checkout sees `.claude/` as untracked: add `.claude/worktrees/` to
   the project's `.gitignore`.
 * An edit inside a worktree is a project file there: the approval

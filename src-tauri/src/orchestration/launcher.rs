@@ -1189,6 +1189,25 @@ pub(super) async fn launch(
         .unwrap_or_else(|| state.home.clone());
     let caller = caller_of(team);
     owned::launch_mode(Some(role.mode()), caller).map_err(fail)?;
+    // The folder it works in: its own, on this computer.
+    let folder = match team.folder_of(role) {
+        Some(f) if f.machine.is_none() => f.path,
+        Some(_) => {
+            return Err(StartError::Refused(format!(
+                "The {} role's folder is on another computer.",
+                role.title
+            )))
+        }
+        None => {
+            return Err(StartError::Refused(format!(
+                "The {} role has no folder in this team ({}).",
+                role.title,
+                role.folder_slot().unwrap_or_default()
+            )))
+        }
+    };
+    let worktree_dir = super::teams::worktree_dir(&folder, &role.id);
+    let worktree_exists = role.worktree && std::path::Path::new(&worktree_dir).is_dir();
     // Resume its last session when that is an owned one with a transcript,
     // under the same account: in place, or as a fork when another process
     // holds it. Under another account it starts a new conversation.
@@ -1212,25 +1231,6 @@ pub(super) async fn launch(
             "The session that takes the role is not one Mother Claude can resume.".into(),
         ));
     }
-    // The folder it works in: its own, on this computer.
-    let folder = match team.folder_of(role) {
-        Some(f) if f.machine.is_none() => f.path,
-        Some(_) => {
-            return Err(StartError::Refused(format!(
-                "The {} role's folder is on another computer.",
-                role.title
-            )))
-        }
-        None => {
-            return Err(StartError::Refused(format!(
-                "The {} role has no folder in this team ({}).",
-                role.title,
-                role.folder_slot().unwrap_or_default()
-            )))
-        }
-    };
-    let worktree_dir = super::teams::worktree_dir(&folder, &role.id);
-    let worktree_exists = role.worktree && std::path::Path::new(&worktree_dir).is_dir();
     let (cwd, resume, session_id, worktree) = if resumable {
         let id = previous.clone().unwrap_or_default();
         let fork = !taken && owned::live_elsewhere(state, &id).await;
@@ -1240,7 +1240,11 @@ pub(super) async fn launch(
             folder.clone()
         };
         let new_id = fork.then(|| uuid::Uuid::new_v4().to_string());
-        (cwd, Some((id, fork)), new_id, None)
+        // Somebody deleted its worktree: made again by its name, or its
+        // conversation would go on in the project's own folder.
+        let name = role.worktree && !worktree_exists;
+        let name = name.then(|| role.id.clone());
+        (cwd, Some((id, fork)), new_id, name)
     } else if worktree_exists {
         // Claude Code made it before: run in it.
         (
@@ -1264,6 +1268,13 @@ pub(super) async fn launch(
         .or_else(|| resume.as_ref().map(|(id, _)| id.clone()))
         .unwrap_or_default();
     let now = now_ms();
+    // A worktree made again stands at the folder's own commit: what the role
+    // had committed for its task is on none of its branches then.
+    let goes_on = task.is_some_and(|t| t.status.held());
+    let lost = match goes_on && worktree.is_some() {
+        true => super::work::left_behind(state, &folder, &role.id).await,
+        false => None,
+    };
     // Where its work starts, and what brings its worktree there, read
     // before its session can change anything — of a task it holds already,
     // what is left of that.
@@ -1298,7 +1309,7 @@ pub(super) async fn launch(
         true => None,
         false => usage_guard::kept_words(state, last, resume.is_none()),
     };
-    let parts = [Some(prompt), kept.clone()].into_iter().flatten();
+    let parts = [lost, Some(prompt), kept.clone()].into_iter().flatten();
     let parts: Vec<String> = parts.filter(|p| !p.trim().is_empty()).collect();
     let prompt = parts.join("\n\n");
     let prompt = said.map_or(prompt.clone(), |s| s.after(prompt));

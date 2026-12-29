@@ -769,19 +769,27 @@ async fn claude_session(
     // relative to: its worktree in our data folder; in place, as a local
     // role — its own worktree once Claude Code made it (a resumed
     // conversation is there too), else the folder, with `-w <role>` when
-    // the role uses one.
+    // the role uses one, also for a conversation whose worktree somebody
+    // deleted.
     let (cwd, worktree, dirs_in) = match place {
         None => (r.folder.clone(), None, PathBuf::from(&r.folder)),
         Some(p) => {
             let tree = p.base(&r.role);
             let made = p.worktree && Path::new(&tree).is_dir();
-            let (cwd, worktree) = match (made, b.resume.is_some()) {
-                (true, _) => (tree, None),
-                (false, true) => (p.folder.clone(), None),
-                (false, false) => (p.folder.clone(), p.worktree.then(|| r.role.clone())),
+            let (cwd, worktree) = match made {
+                true => (tree, None),
+                false => (p.folder.clone(), p.worktree.then(|| r.role.clone())),
             };
             (cwd, worktree, PathBuf::from(&p.folder))
         }
+    };
+    let lost = match place.filter(|_| worktree.is_some() && b.resume.is_some()) {
+        Some(p) => crate::orchestration::work::left_behind(state, &p.folder, &r.role).await,
+        None => None,
+    };
+    let prompt = match lost {
+        Some(lost) => format!("{lost}\n\n{}", b.prompt),
+        None => b.prompt.clone(),
     };
     let launch = RoleLaunch {
         name: b.spec.session_name.clone(),
@@ -811,7 +819,7 @@ async fn claude_session(
         b.resume.is_none().then(|| b.session_id.clone()),
         worktree,
         agents.clone(),
-        b.prompt.clone(),
+        prompt.clone(),
         b.spec.budget_usd,
     );
     opts.account_env = account_env;
@@ -848,7 +856,7 @@ async fn claude_session(
             "effort": opts.effort,
             "account": account.id,
             "accountName": account.name,
-            "prompt": b.prompt,
+            "prompt": prompt,
             "argv": argv,
         }));
     } else {
