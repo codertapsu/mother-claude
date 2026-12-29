@@ -34,8 +34,9 @@ without turning on Claude's own Remote Control.
   its own files, with reviews and your approval in between, or for a first
   version soon with one review at the end. A goal shows where its time went. A
   role may be ChatGPT's, and a team may ask sessions you already have and use the
-  tools of your other apps, without asking where you say so. Templates for
-  software, content, research and business come with worked examples. See
+  tools of your other apps, without asking where you say so. Ready-made teams
+  for software, apps and games, campaigns, content, research and business come
+  with worked examples, and you can combine them into your own. See
   [docs/TEAMS.md](docs/TEAMS.md).
 - **Your computers as one**: pair a Mac and a Windows PC, end-to-end encrypted.
   See and drive the other one's sessions, move one with its code, keep a project
