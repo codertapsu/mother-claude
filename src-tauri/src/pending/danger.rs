@@ -630,9 +630,8 @@ fn config_dir_ok(dir: &Path, env: &DangerEnv) -> bool {
     dir.components().count() > 2 && env.home.as_deref() != Some(dir)
 }
 
-/// How a command may name a config directory: its path, `~/…` for one in
-/// the home folder, and its own name and a separator when that name says
-/// Claude (`.claude-work/`).
+/// How a command may name a config directory by its path: as it is, and
+/// `~/…` for one in the home folder.
 fn config_needles(dir: &Path, home: Option<&Path>, windows: bool) -> Vec<String> {
     let mut out = vec![command_text(&dir.to_string_lossy(), windows)];
     if let Some(rest) = home.and_then(|h| dir.strip_prefix(h).ok()) {
@@ -641,16 +640,329 @@ fn config_needles(dir: &Path, home: Option<&Path>, windows: bool) -> Vec<String>
             windows,
         ));
     }
-    if let Some(name) = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-    {
-        if name.contains("claude") {
-            out.push(format!("{name}/"));
-        }
-    }
     out.retain(|n| n.len() > 3);
     out
+}
+
+/// A config directory's own name and a separator, when that name says Claude
+/// (`.claude-work/`): so a command names it by any path.
+fn config_name(dir: &Path) -> Option<String> {
+    let name = dir.file_name()?.to_string_lossy().to_ascii_lowercase();
+    name.contains("claude").then(|| format!("{name}/"))
+}
+
+/// What parts the words of a command, and the names of a path in it.
+fn parts_words(c: char) -> bool {
+    c.is_whitespace() || "/\\'\"=:;,|&()<>".contains(c)
+}
+
+/// What parts the paths of a command, as a shell reads it.
+fn parts_paths(c: char) -> bool {
+    c != '/' && (parts_words(c) || "{}$`".contains(c))
+}
+
+/// A text as a shell reads it: without its quotes and escapes.
+fn unquoted(lower: &str) -> String {
+    lower.chars().filter(|c| !"'\"\\".contains(*c)).collect()
+}
+
+/// Stands in a command for a folder that is its session's to work in.
+const OWN: char = '\u{1}';
+
+/// Whether a path of a command, in which [`OWN`] stands for each folder that is
+/// its session's, may lead out of such a folder. A step up (`..`) is followed in
+/// a plain command, read from where that is by then: first `deep` folders below
+/// one, `None` outside of them, then where each `cd` went. Together with
+/// anything a shell makes a path of (a variable, what another command prints), or
+/// takes more than once, it may lead anywhere; so may a path worked out from
+/// another ([`works_a_path_out`]).
+fn leads_out(command: &str, deep: Option<usize>) -> bool {
+    const GOES: [&str; 6] = [
+        "cd",
+        "chdir",
+        "pushd",
+        "sl",
+        "set-location",
+        "push-location",
+    ];
+    const NOT_PLAIN: [&str; 7] = [
+        "do",
+        "while",
+        "foreach",
+        "function",
+        "popd",
+        "pop-location",
+        "xargs",
+    ];
+    // (`cd..` is one word to a Windows shell.)
+    let said = unquoted(command).replace("cd..", "cd ..");
+    if works_a_path_out(command, &said) {
+        return true;
+    }
+    let mut words = said.split(parts_paths);
+    if !words.clone().any(|w| w.split('/').any(|p| p == "..")) {
+        return false;
+    }
+    if said.contains(['$', '`', '(', '{', '%']) || words.any(|w| NOT_PLAIN.contains(&w)) {
+        return true;
+    }
+    let mut here = deep;
+    for one in said.split_inclusive([';', '|', '&', '\n']) {
+        let words: Vec<&str> = one.split(parts_paths).filter(|w| !w.is_empty()).collect();
+        // Its other paths may be read from a folder it names, too (`git -C`,
+        // `npm --prefix`).
+        let own = words.iter().filter(|w| w.contains(OWN));
+        let named = own.filter_map(|w| walk(None, w).flatten());
+        let from = named.chain(here).min();
+        if words.iter().any(|w| walk(from, w).is_none()) {
+            return true;
+        }
+        // (Not what it writes to: `cd - >/dev/null`.)
+        let to = one.split(['>', '<']).next().unwrap_or_default();
+        let mut to = to.split(parts_paths).filter(|w| !w.is_empty());
+        if to.any(|w| GOES.contains(&w)) {
+            // (`cd /d D:\\x`, `Set-Location -Path x`.)
+            let there = match to.find(|w| *w == "-" || !w.starts_with('-') && *w != "/d") {
+                Some(to) if to != "-" => walk(here, to).flatten(),
+                // Nobody can tell where `cd -` goes, nor `cd` alone.
+                _ => Some(0),
+            };
+            // One that fails goes nowhere, and what follows runs all the same.
+            here = match one.ends_with('&') {
+                true => there,
+                false => there.into_iter().chain(here).min(),
+            };
+        }
+    }
+    false
+}
+
+/// How many folders below one of its session's `word` leads, a path read
+/// `from` there: `Some(None)` outside of them, and `None` when it climbs out of
+/// one on its way.
+fn walk(from: Option<usize>, word: &str) -> Option<Option<usize>> {
+    let mut at = from.filter(|_| !word.starts_with(['/', '~']));
+    for part in word.split('/').filter(|p| !matches!(*p, "" | ".")) {
+        at = match (part, at) {
+            ("..", Some(0)) => return None,
+            ("..", at) => at.map(|n| n - 1),
+            (p, _) if p.contains(OWN) => Some(0),
+            (_, at) => at.map(|n| n + 1),
+        };
+    }
+    Some(at)
+}
+
+/// Whether a command (`said`: as [`unquoted`]) works a path out of another in a
+/// way that may climb: `dirname`, `.parent`, a part of a variable (`${dir%/*}`,
+/// `$dir:h`), a dot by its number or in a list — or names one by a pattern that a
+/// shell reads as `..` or `.claude` (`.*/`).
+fn works_a_path_out(command: &str, said: &str) -> bool {
+    const WORKED_OUT: [&str; 11] = [
+        "{.,",
+        ",.,",
+        ",.}",
+        "=(.",
+        "x2e",
+        "u002e",
+        "pardir",
+        "split-path",
+        "getparent",
+        "getdirectoryname",
+        "extglob",
+    ];
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let cuts = |after: &str| {
+        let inside = after.strip_prefix('{');
+        let how = inside.unwrap_or(after).trim_start_matches(name);
+        // (An ending taken off is no folder: `${file%.png}`, `${file%.*}`.)
+        let end = how.strip_prefix('%').map(|e| e.trim_start_matches('%'));
+        let end = end.is_some_and(|e| !e.starts_with('.') || e.contains("/}"));
+        let part = end
+            || how.starts_with('/')
+            || how.starts_with([':', '[']) && {
+                how[1..]
+                    .trim_start()
+                    .starts_with(|c: char| c.is_ascii_digit())
+            };
+        let head = how.strip_prefix(":h").is_some_and(|b| !b.starts_with(name));
+        head || (inside.is_some() && part)
+    };
+    let pattern = |word: &str| {
+        let mut from = word.split('/').skip_while(|p| !may_hide(p));
+        // With nothing before or behind it, it is mostly a text's: `s/.*\///`.
+        let hides = from.next().is_some() && (from.any(|p| !p.is_empty()) || word.contains(OWN));
+        hides || word.split('/').any(|p| p.starts_with(".{"))
+    };
+    // `find .*`, `cd .*`, outside of quotes.
+    let bare = command.split(['\'', '"']).step_by(2);
+    let mut bare = bare.flat_map(|text| text.split([' ', '\t', '\n', ';', '&', '|', '(', ')']));
+    let ends = |after: &str| !after.starts_with(name);
+    let dot = |after: &str| after.starts_with(|c: char| c.is_whitespace() || ";&|".contains(c));
+    let says = |word: &str, then: &dyn Fn(&str) -> bool| {
+        let mut all = said.match_indices(word);
+        all.any(|(at, w)| !said[..at].ends_with('_') && then(&said[at + w.len()..]))
+    };
+    command.contains("$'\\")
+        || WORKED_OUT.iter().any(|w| said.contains(w))
+        || said.split('$').skip(1).any(cuts)
+        // (Not `__dirname`, nor a page's `.parentNode`; `dot=.`.)
+        || says("dirname", &|_| true)
+        || says(".parent", &|after| ends(after.strip_prefix('s').unwrap_or(after)))
+        || says("=.", &dot)
+        || bare.any(|w| w.rsplit('/').next().is_some_and(may_hide))
+        || said.split(|c: char| c != '/' && parts_words(c)).any(pattern)
+}
+
+/// Whether a shell may read a path's part, a pattern, as `..` or as `.claude`:
+/// `.*`, `.[.]`, `.c*`.
+fn may_hide(part: &str) -> bool {
+    // (Any set may hold the letter.)
+    fn is(pattern: &[u8], name: &[u8]) -> bool {
+        let Some((first, rest)) = pattern.split_first() else {
+            return name.is_empty();
+        };
+        let one = |rest: &[u8]| !name.is_empty() && is(rest, &name[1..]);
+        let set = || rest.iter().skip(1).position(|c| *c == b']');
+        match first {
+            b'*' => (0..=name.len()).any(|i| is(rest, &name[i..])),
+            b'?' => one(rest),
+            b'[' => set().is_some_and(|end| one(&rest[end + 2..])),
+            c => name.first() == Some(c) && one(rest),
+        }
+    }
+    let patterns = part.matches(['*', '?', '[']).count();
+    let names = [&b".."[..], b".claude"];
+    let is_one = || patterns > 6 || names.iter().any(|n| is(part.as_bytes(), n));
+    part.starts_with('.') && patterns > 0 && is_one()
+}
+
+/// A command (as [`command_text`]) without what it names in Claude Code's own
+/// worktrees (`.claude/worktrees/<name>`), as [`worktree_tail`] reads a path,
+/// when that is all it says of Claude Code's folders: what is in one is a
+/// project's — a role session's whole project, which its commands name all the
+/// time.
+///
+/// Anything more about them, and it is the command as it is: a worktree's own
+/// `.claude/` or `.git` link, the folder that holds them all, a worktree whose
+/// name it does not say (`$name`, `*`), a bare `.claude`, an account's own
+/// folder — or a path that may lead out of one ([`leads_out`]).
+fn without_own_files(lower: &str, env: &DangerEnv, windows: bool) -> String {
+    let whole = || lower.to_string();
+    let dirs = || env.config_dirs.iter().filter(|d| config_dir_ok(d, env));
+    let accounts = || dirs().flat_map(|d| config_needles(d, env.home.as_deref(), windows));
+    // (An account's own folder is one with all that is in it.)
+    if accounts().any(|dir| lower.contains(&dir)) {
+        return whole();
+    }
+    let out = cut_out(&lower.replace(OWN, " "), ".claude", |here| {
+        // What a worktree's `.git` names is whose hooks git runs.
+        worktree_behind(here).filter(|behind| {
+            let inside = below(behind, "").unwrap_or_default();
+            !begins_with_word(inside, ".git")
+        })
+    });
+    let left = unquoted(&out);
+    let named = |name: String| {
+        left.split(parts_words)
+            .any(|w| w == name.trim_end_matches('/'))
+    };
+    let account = dirs().filter_map(|d| config_name(d)).any(named);
+    let more = account || left.contains(".claude") || links_git(&left);
+    match !out.contains(OWN) || more || leads_out(&out, in_worktree(env)) {
+        true => whole(),
+        false => out.replace(OWN, ""),
+    }
+}
+
+/// How many folders below one of Claude Code's own worktrees a session is;
+/// `None`: it is in none. (In one's top when nobody knows where it is.)
+fn in_worktree(env: &DangerEnv) -> Option<usize> {
+    let Some(cwd) = &env.cwd else {
+        return Some(0);
+    };
+    let names = cwd.components().filter_map(|c| match c {
+        Component::Normal(s) => Some(as_read(&s.to_string_lossy())),
+        _ => None,
+    });
+    let names: Vec<String> = names.collect();
+    let is = |w: &[String]| w[0] == ".claude" && w[1] == "worktrees";
+    let at = names.windows(3).rposition(is)?;
+    Some(names.len() - at - 3)
+}
+
+/// Whether a command (as [`unquoted`]) names a `.git` itself, not something in
+/// it, and not to pass it over.
+fn links_git(text: &str) -> bool {
+    const PASSES_OVER: [&str; 6] = [
+        "-g",
+        "-exclude",
+        "--exclude",
+        "--exclude-dir",
+        "--glob",
+        "--ignore",
+    ];
+    // What `find` finds it passes over (`-prune`), unless it does something
+    // with it.
+    const FINDS: [&str; 5] = ["-name", "-iname", "-path", "-ipath", "-wholename"];
+    const ACTS: [&str; 6] = ["-exec", "-execdir", "-ok", "-okdir", "-delete", "xargs"];
+    let says = |of: &[&str]| text.split_whitespace().any(|w| of.contains(&w));
+    let finds = says(&["find"]) && !says(&ACTS);
+    let git = |path: &str| path == ".git" || path.ends_with("/.git");
+    let mut before = "";
+    text.split_whitespace().any(|word| {
+        let (option, value) = word.split_once('=').unwrap_or((before, word));
+        before = word;
+        let named = value.trim_start_matches('!').split(parts_paths).any(git);
+        named && !PASSES_OVER.contains(&option) && !(finds && FINDS.contains(&option))
+    })
+}
+
+/// `text` with [`OWN`] for each place that begins with `named` and that `behind`
+/// knows: it answers what follows the place, in the text from its beginning on.
+fn cut_out<'a>(text: &'a str, named: &str, behind: impl Fn(&'a str) -> Option<&'a str>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(named) {
+        let (before, here) = rest.split_at(at);
+        out.push_str(before);
+        rest = match behind(here) {
+            Some(behind) => {
+                out.push(OWN);
+                behind
+            }
+            None => {
+                out.push_str(named);
+                &here[named.len()..]
+            }
+        };
+    }
+    out + rest
+}
+
+/// What follows `folder` and a separator in `s`, which begins with it. (A
+/// separator may be written twice: a script's `"D:\\\\app"`.)
+fn below<'a>(s: &'a str, folder: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(folder)?;
+    let inside = rest.trim_start_matches(['/', '\\']);
+    (inside.len() < rest.len()).then_some(inside)
+}
+
+/// Whether `s` begins with `word`, and nothing more of a name follows it.
+fn begins_with_word(s: &str, word: &str) -> bool {
+    let after = s.strip_prefix(word);
+    after.is_some_and(|a| a.chars().next().is_none_or(parts_words))
+}
+
+/// What follows the folder of a worktree in `here`, a text that begins with
+/// `.claude`; `None` when it does not begin with one, by its plain name.
+fn worktree_behind(here: &str) -> Option<&str> {
+    let named = below(below(here, ".claude")?, "worktrees")?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+    let (name, rest) = named.split_at(named.find(|c| !plain(c)).unwrap_or(named.len()));
+    // Nothing a shell still fills in stands behind it (`x$y`, `x{a,b}`).
+    let whole = rest.chars().next().is_none_or(parts_words);
+    (whole && name.chars().any(|c| c != '.')).then_some(rest)
 }
 
 /// Why running `command` is dangerous, or `None`.
@@ -673,7 +985,8 @@ pub(super) fn command_text(command: &str, windows: bool) -> String {
 
 /// [`sensitive_command`], on Windows (`windows`) or elsewhere.
 fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option<String> {
-    let lower = command_text(command, windows);
+    let lower = &command_text(command, windows);
+    let theirs = without_own_files(lower, env, windows);
     let mentions = |needle: &str| lower.contains(needle);
 
     let bypass = [
@@ -687,14 +1000,14 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
     if bypass.iter().any(|b| mentions(b)) {
         return Some("asks for permission bypass".into());
     }
-    if runs_admin(&lower, "claude", &["plugin", "plugins", "mcp", "config"]) {
+    if runs_admin(lower, "claude", &["plugin", "plugins", "mcp", "config"]) {
         return Some("changes Claude Code's plugins, MCP servers or config".into());
     }
     let codex = ["plugin", "plugins", "mcp", "features", "login", "logout"];
-    if runs_admin(&lower, "codex", &codex) {
+    if runs_admin(lower, "codex", &codex) {
         return Some("changes Codex's plugins, MCP servers, settings or sign-in".into());
     }
-    let others = without_own_work(&lower, env, windows);
+    let others = without_own_work(lower, env, windows);
     for dir in &env.app_dirs {
         let d = command_text(&dir.to_string_lossy(), windows);
         if !d.is_empty() && others.contains(&d) {
@@ -705,9 +1018,11 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
         return Some("touches Mother Claude's own data".into());
     }
     for dir in env.config_dirs.iter().filter(|d| config_dir_ok(d, env)) {
-        if config_needles(dir, env.home.as_deref(), windows)
-            .iter()
-            .any(|n| lower.contains(n.as_str()))
+        let needles = config_needles(dir, env.home.as_deref(), windows);
+        if needles
+            .into_iter()
+            .chain(config_name(dir))
+            .any(|n| theirs.contains(&n))
         {
             return Some("touches an account's Claude Code configuration".into());
         }
@@ -716,7 +1031,7 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
     // A file in one of the ChatGPT app's worktrees is a project's (but not
     // one reached from there).
     let elsewhere = match lower.contains("..") {
-        true => lower.clone(),
+        true => lower.to_string(),
         false => lower.replace(".codex/worktrees/", ""),
     };
     if contains_word(&elsewhere, ".codex")
@@ -724,8 +1039,11 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
     {
         return Some("touches Codex's settings (.codex/): what ChatGPT runs".into());
     }
-    const PATTERNS: [(&str, &str); 12] = [
-        (".claude/", "touches Claude Code configuration (.claude/)"),
+    let settings = [".claude/", ".claude ", "/.claude\""];
+    if settings.iter().any(|s| theirs.contains(s)) || theirs.ends_with("/.claude") {
+        return Some("touches Claude Code configuration (.claude/)".into());
+    }
+    const PATTERNS: [(&str, &str); 9] = [
         (".claude.json", "touches ~/.claude.json"),
         (".mcp.json", "touches an MCP server configuration"),
         (".ssh", "touches SSH configuration"),
@@ -735,19 +1053,14 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
         (".git/config", "touches the repository's git config"),
         ("core.hookspath", "changes where git hooks run from"),
         ("core.fsmonitor", "makes git run a program"),
-        (".claude ", "touches Claude Code configuration (.claude/)"),
-        ("/.claude\"", "touches Claude Code configuration (.claude/)"),
     ];
     for (needle, why) in PATTERNS {
         if mentions(needle) {
             return Some(why.into());
         }
     }
-    if lower.ends_with("/.claude") || lower.ends_with("~/.claude") {
-        return Some("touches Claude Code configuration (.claude/)".into());
-    }
     for rc in SHELL_RC {
-        if contains_word(&lower, rc) {
+        if contains_word(lower, rc) {
             return Some(format!("touches a shell startup file ({rc})"));
         }
     }
@@ -1492,6 +1805,170 @@ mod tests {
         assert!(sensitive_path(&kept.to_string_lossy(), &e).is_some());
         let command = format!("cat {}", kept.display());
         assert!(sensitive_command_on(&command, &e, false).is_some());
+    }
+
+    /// A role's own worktree is its project: naming it changes nobody's
+    /// settings, in a command as little as for a file.
+    #[test]
+    fn a_command_may_name_a_worktree_but_not_what_sets_it_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = env(tmp.path());
+        let why = |command: &str, windows| sensitive_command_on(command, &e, windows);
+        for command in [
+            "cd /work/shop/.claude/worktrees/programmer-1 && npm test",
+            "cd \"/work/shop/.claude/worktrees/programmer-1\"",
+            "git -C .claude/worktrees/review log --oneline a1b2c3..HEAD",
+            "W=.claude/worktrees/programmer-2; git -C $W status --short; ls $W/src",
+            "git diff team... -- .claude/worktrees/x_1.b/src/main.rs",
+            "python3 -c \"open('/work/shop/.claude/worktrees/artist/art/a.png')\"",
+            "ls .claude/worktrees/a/.claude/worktrees/b/src",
+            "rm -rf .claude/worktrees/artist/build",
+            // Texts and lists that only look like a path worked out.
+            "cd .claude/worktrees/x && grep -rnE '^func .*(a|b)$' . | sed 's/:.*//; s/.*\\///'",
+            "W=.claude/worktrees/x; for f in a b; do cat \"${W}/$f\" ${1:-c}; done",
+            "ls .claude/worktrees/x/src/*.{ts,html} $HOME/.nvm; seq 1..3",
+            "cd .claude/worktrees/x && node -e 'e.parentNode.x(); run(__dirname, argv[1])'",
+            "for f in .claude/worktrees/x/*.png; do echo ${f%.png} ${f%.*} ${f##*/}; done",
+            "node -e 'log(`${a.b} ${n}`, {...o}, [...p])' .claude/worktrees/x/a",
+            "cat .claude/worktrees/x/.gitignore; git -C .claude/worktrees/x log -1",
+            "grep -rn x .claude/worktrees/x --exclude-dir=.git; find . -name .git -prune",
+            "find .claude/worktrees/x -path '*/.git' -prune -o -name '*.ts' -print",
+            "cd .claude/worktrees/x && git clone https://example.org/a/b.git /tmp/b",
+            // A path climbs, and stays in there — or was never in it.
+            "cd .claude/worktrees/x/web && npx tsc -p ../tsconfig.json",
+            "cd .claude/worktrees/x/src-tauri && cargo test && cd .. && ls",
+            "cat .claude/worktrees/x/web/../package.json",
+            "npm --prefix .claude/worktrees/x/web test -- ../a.spec.ts",
+            "ls .claude/worktrees/x && cd ../other && cat ../a",
+        ] {
+            assert_eq!(why(command, false), None, "{command}");
+            assert_eq!(why(command, true), None, "{command}");
+        }
+        for command in [
+            r"Set-Location 'D:\games\shop\.claude\worktrees\artist'; .\tools\check.cmd",
+            r#"cd "D:/games/shop/.claude/worktrees/programmer-2""#,
+            r#"node try.mjs "D:\\games\\shop\\.claude\\worktrees\\programmer-2\\a" d3d11"#,
+            "cd /d/games/shop/.claude/worktrees/review && git checkout --detach 677c912",
+        ] {
+            assert_eq!(why(command, true), None, "{command}");
+        }
+        for command in [
+            // A bare `.claude`, in any quotes, behind one or not.
+            "cp .claude/worktrees/x/settings.json .claude",
+            "cp .claude/worktrees/x/settings.json .cl''aude",
+            "Copy-Item .claude/worktrees/x/settings.json -Destination .claude",
+            "rm -rf '.claude/worktrees/x/.claude'",
+            "rm -rf .claude/worktrees/x/.claude; ls",
+            "rm -rf .claude/worktrees/x/.claude\nls",
+            "cd .claude/worktrees/x && echo 'gitdir: /tmp/e' > .git",
+            "cd .claude/worktrees/x && ln -sf /tmp/e ./.git",
+            "cd .claude/worktrees/x; Set-Content -Path .git -Value 'gitdir: D:/e'",
+            "find .claude/worktrees/x -name .git -exec rm {} +",
+            "find .claude/worktrees/x -name .git -maxdepth 1 | xargs rm",
+            // A path that climbs without saying so, or worked out.
+            "echo '{}' | tee .claude/worktrees/x/{..,}/{..,}/settings.json",
+            "echo '{}' | tee .claude/worktrees/x/.{.,}/.{.,}/settings.json",
+            "cat .claude/worktrees/x/.*/.*/settings.json",
+            "cat .claude/worktrees/x/.[.]/.[.]/settings.json",
+            "cat .claude/worktrees/x/.*/../settings.json",
+            "cat .c*/settings.json .claude/worktrees/x/a",
+            "find .* -name settings.json; ls .claude/worktrees/x",
+            "rm -rf .claude/worktrees/x/.*",
+            "x=..; cat .claude/worktrees/x/$x/$x/settings.json",
+            "cat .claude/worktrees/x/../../$x/settings.json",
+            "y=.; cat .claude/worktrees/x/$y$y/$y$y/settings.json",
+            "for x in ../..; do cat .claude/worktrees/x/$x/settings.json; done",
+            "A=(.. ..); cat .claude/worktrees/x/${A[0]}/${A[1]}/settings.json",
+            "cat .claude/worktrees/x/$(echo ..)/$(echo ..)/settings.json",
+            "cat .[c]laude/settings.json .claude/worktrees/x/a",
+            "cat .{claude,x}/settings.json .claude/worktrees/x/a",
+            "cd .claude/worktrees/x && cd .* && cat settings.json",
+            "cd .claude/worktrees/x/web; for i in 1 2 3; do cd ..; done; cat settings.json",
+            "pushd .claude/worktrees/x/web; popd; cat .claude/worktrees/x/a ../a",
+            "cat .claude/worktrees/x/'..'/\"..\"/settings.json",
+            r"cat .claude/worktrees/x/$'\x2e\x2e'/settings.json",
+            "cd .claude/worktrees/x/web && cat ../../../settings.json",
+            "cd .claude/worktrees/x/web && cd .. && cat ../../settings.json",
+            "cd .claude/worktrees/x/web; cd -; cat ../../settings.json",
+            "cd .claude/worktrees/x && cat a; cd no/such/one; cat ../../settings.json",
+            "(cd .claude/worktrees/x/web; npm ci); cd .claude/worktrees/x; cat ../../settings.json",
+            "git -C .claude/worktrees/x diff --no-index ../../settings.json a",
+            "cp ../../settings.json . --target-directory=.claude/worktrees/x",
+            "W=.claude/worktrees/x; cat \"$W/../../settings.json\"",
+            "W=.claude/worktrees/x; cd $W && cat ../../settings.json",
+            "W=$(cd .claude/worktrees/x && pwd); cat $W/../../settings.json",
+            "cat $(realpath .claude/worktrees/x)/../../settings.json",
+            "cat `realpath .claude/worktrees/x`/../../settings.json",
+            "cd .claude/worktrees/x && cat $PWD/../../settings.json",
+            "cp e.json \"$(dirname \"$(dirname .claude/worktrees/x)\")\"/settings.json",
+            "W=.claude/worktrees/x; cp e.json ${W%/*/*}/settings.json",
+            "W=.claude/worktrees/x; cp e.json ${W/worktrees\\/x/}settings.json",
+            "W=.claude/worktrees/x; cp e.json ${W:0:8}settings.json",
+            "W=.claude/worktrees/x; cp e.json $W:h:h/settings.json",
+            "$w = Get-Item .claude/worktrees/x; cp e.json $w.Parent.Parent.FullName",
+            "cp e.json (Split-Path (Split-Path .claude/worktrees/x))",
+            "python3 -c \"import os; os.path.dirname('.claude/worktrees/x')\"",
+            "python3 -c \"p='.claude/worktrees/x'; print(os.path.dirname(p))\"",
+            "python3 -c \"print(Path('.claude/worktrees/x').parents[1])\"",
+            "for w in .claude/worktrees/x; do cat ${w%/*/*}/settings.json; done",
+            "W=$(realpath .claude/worktrees/x); cat ${W%/*/*}/settings.json",
+            // What sets up Claude Code there, its servers, and git.
+            "echo '{}' > .claude/worktrees/x/.claude/settings.json",
+            "ls .claude/worktrees/x/.claude",
+            "cp a .claude/worktrees/x/.claude",
+            "cat a > .claude/worktrees/x/.mcp.json",
+            "echo 'gitdir: /tmp/evil' > .claude/worktrees/x/.git",
+            "echo 'gitdir: /tmp/evil' > \".claude/worktrees/x/.git\"",
+            "git -C .claude/worktrees/x config core.hooksPath /tmp/evil",
+            // The project's own beside it.
+            "cp .claude/worktrees/x/a .claude/settings.json",
+            "cat .claude/.claude/worktrees/x/a",
+            // Out of it again, or nobody can tell where to.
+            "cp a .claude/worktrees/x/../../settings.json",
+            "cd .claude/worktrees/x && cat ../../settings.json",
+            "cd .claude/worktrees/x; cd ..; rm -rf ..",
+            "cat .claude/worktrees/$N/settings.json",
+            "cat .claude/worktrees/x$N/settings.json",
+            "cat .claude/worktrees/{x,..}/settings.json",
+            "cat .claude/worktrees/`n`/settings.json",
+            "cat .claude/worktrees/./settings.json",
+            // The folder that holds them all.
+            "rm -rf .claude/worktrees",
+            "rm -rf .claude/worktrees/",
+            "rm -rf .claude/worktrees/*",
+            "cd .claude && ls worktrees/x",
+            // An account's own folder.
+            "cat ~/.claude/worktrees/x/a",
+        ] {
+            assert!(why(command, false).is_some(), "{command}");
+            assert!(why(command, true).is_some(), "{command}");
+        }
+        let account = e.config_dirs[0].join("worktrees/x/a");
+        assert!(why(&format!("cat {}", account.display()), false).is_some());
+        // A session in one of them, a role's, is there before any `cd`.
+        let mut e = env(tmp.path());
+        let its = tmp.path().join("repo/.claude/worktrees/x");
+        let at = |e: &DangerEnv, command: &str| sensitive_command_on(command, e, false).is_some();
+        for (cwd, command, asks) in [
+            ("", "cat ../../settings.json .claude/worktrees/x/a", true),
+            ("", "ls ../y .claude/worktrees/x/a", true),
+            ("", "cd web && cat ../a .claude/worktrees/x/web/b", false),
+            ("web/src", "cat ../../a .claude/worktrees/x/b/c/d", false),
+            (
+                "web/src",
+                "cat ../../../../settings.json .claude/worktrees/x/a",
+                true,
+            ),
+            ("", "cd /tmp && cat ../a; ls /w/.claude/worktrees/x", false),
+        ] {
+            e.cwd = Some(its.join(cwd));
+            assert_eq!(at(&e, command), asks, "{cwd}: {command}");
+        }
+        e.cwd = None;
+        assert!(at(&e, "cat ../../settings.json .claude/worktrees/x/a"));
+        // (On Windows a `\` parts a path.)
+        let escaped = r"cat .claude/worktrees/x/\.\./\.\./settings.json";
+        assert!(why(escaped, false).is_some());
     }
 
     #[test]

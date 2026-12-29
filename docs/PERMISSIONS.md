@@ -57,7 +57,16 @@ interpreter alone (`python`, `node`, `npx` — name what it runs:
   yet. Of Mother Claude's data, two things are not dangerous: the folder a
   session itself works in there (a task's or a role's, sent by another
   computer), and reading the pictures another computer's ChatGPT made for
-  this one.
+  this one. A worktree Claude Code made (`.claude/worktrees/<name>`, a team
+  role's whole project) is a project's folder, for a file as in a command that
+  names it: only its own `.claude/`, its `.mcp.json` and its `.git` link are
+  not. A command that says anything more of Claude Code's folders counts as one
+  that names `.claude/`: a bare `.claude` beside it, a worktree whose name it
+  does not say (`$name`, `*`), or a path that may lead out of one again. A step
+  up (`..`) is followed in a plain command, from where that is by then: `cd
+  <worktree>/web && tsc -p ../tsconfig.json` stays inside. Beside a variable, a
+  subshell or a loop it is not, and a path worked out from another (`dirname`,
+  `${path%/*}`) may lead anywhere.
 - Questions, plans and elicitation forms: a permission only answers a
   permission request.
 - Browser actions keep their own standing grants (docs/BROWSER.md).
