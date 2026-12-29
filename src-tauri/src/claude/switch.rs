@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use super::accounts::DEFAULT_ID;
+use super::accounts::{AccountEnv, DEFAULT_ID};
 use super::control::{CloseRefused, Closing, Driver, OwnedLive, OwnedThinking, QueuedContent};
 use super::owned::{self, Caller};
 use super::transfer::ops::{self, ContinueCopyError};
@@ -749,14 +749,15 @@ async fn run_owned(
         ));
     }
     after_resume(state, id, &closing, held).await;
-    match failure {
-        Some(e) => Err(e),
-        None => Ok(Outcome::Switched {
-            account: to.to_string(),
-            moved: job.is_some(),
-            job,
-        }),
+    if let Some(e) = failure {
+        return Err(e);
     }
+    state.teams.ran_under(id, to);
+    Ok(Outcome::Switched {
+        account: to.to_string(),
+        moved: job.is_some(),
+        job,
+    })
 }
 
 /// The error of a switch, or of a restart, that left the session stopped.
@@ -768,8 +769,55 @@ pub(crate) fn nothing_runs(mut e: ApiError) -> ApiError {
     e
 }
 
-/// Launch `id` again under `account` with what it ran with: in place
-/// (`--resume`), or with the same id when it has no transcript yet.
+/// What starts the closed session `id` again under `account` with what it ran
+/// with, in place (`--resume`), or with the same id when it has no transcript
+/// yet: its model, effort and thinking, and what its launch gave it for good —
+/// a team role stays one, with its charter, its tools and the guard of its
+/// files. The caller adds the permission mode and the right it has.
+fn started_again(
+    state: &AppState,
+    closing: &Closing,
+    id: &str,
+    resume: bool,
+    account: &str,
+    account_env: AccountEnv,
+) -> super::control::SpawnOptions {
+    let live = &closing.live;
+    let launched = &live.launched;
+    // (A cap in dollars goes with an account that pays per token.)
+    let budget = match account == closing.account {
+        true => launched.max_budget_usd,
+        false => crate::orchestration::launcher::budget_under(state, id, account),
+    };
+    // Claude Code made its worktree (`-w`): that is where it works.
+    let made = launched.worktree.as_deref();
+    let made = made.map(|name| crate::orchestration::teams::worktree_dir(&closing.cwd, name));
+    let made = made.filter(|dir| std::path::Path::new(dir).is_dir());
+    super::control::SpawnOptions {
+        worktree: launched.worktree.clone().filter(|_| made.is_none()),
+        cwd: made.unwrap_or_else(|| closing.cwd.clone()),
+        model: carried_model(live),
+        effort: carried_effort(live),
+        thinking: live.thinking.map(|t| {
+            match t {
+                OwnedThinking::Off => "off",
+                OwnedThinking::On(_) => "on",
+            }
+            .to_string()
+        }),
+        resume: resume.then(|| id.to_string()),
+        session_id: (!resume).then(|| id.to_string()),
+        account: Some(account.to_string()),
+        account_env,
+        max_budget_usd: budget,
+        // The caller says itself where it goes on.
+        quiet: true,
+        ..(**launched).clone()
+    }
+}
+
+/// Launch `id` again under `account` with what it ran with
+/// ([`started_again`]), in the permission mode it was in.
 async fn spawn_resumed(
     state: &AppState,
     caller: Caller,
@@ -785,28 +833,12 @@ async fn spawn_resumed(
     )?;
     let account_env = state.accounts.env(account).map_err(owned::account_error)?;
     let opts = super::control::SpawnOptions {
-        cwd: closing.cwd.clone(),
-        model: carried_model(live),
-        effort: carried_effort(live),
-        thinking: live.thinking.map(|t| {
-            match t {
-                OwnedThinking::Off => "off",
-                OwnedThinking::On(_) => "on",
-            }
-            .to_string()
-        }),
         permission_mode: Some(mode),
-        resume: resume.then(|| id.to_string()),
-        session_id: (!resume).then(|| id.to_string()),
         // The bypass flag only as the session had it, and only for a caller
         // who may launch with it.
         allow_bypass: live.bypass_available && caller.may_dangerous,
         caller_may_dangerous: caller.may_dangerous,
-        account: Some(account.to_string()),
-        account_env,
-        // The switch's own notice says where it goes on.
-        quiet: true,
-        ..Default::default()
+        ..started_again(state, closing, id, resume, account, account_env)
     };
     state
         .control
@@ -1271,7 +1303,8 @@ pub(crate) async fn resume_as_it_ran(
 /// place as a switch to its own account would: between turns, closed to new
 /// messages, its process stopped and reaped, then resumed (`--resume <id>`)
 /// under the same account with bypass available, in bypassPermissions, with
-/// the model, effort, thinking and ultracode it ran with. The caller holds
+/// the model, effort, thinking and ultracode it ran with — a team's role as
+/// that role ([`started_again`]). The caller holds
 /// the dangerous right (the mode route checks it). While a turn runs or
 /// messages wait: `409 turn_running`; while its background work runs (a
 /// restart would end it): `409 background_running`; while an account switch
@@ -1306,27 +1339,11 @@ pub async fn restart_for_bypass(state: &AppState, id: &str) -> ApiResult<()> {
     };
     stop_closed(state, id, &BYPASS).await?;
     let resume = has_conversation(state, &account, id);
-    let live = &closing.live;
     let opts = super::control::SpawnOptions {
-        cwd: closing.cwd.clone(),
-        model: carried_model(live),
-        effort: carried_effort(live),
-        thinking: live.thinking.map(|t| {
-            match t {
-                OwnedThinking::Off => "off",
-                OwnedThinking::On(_) => "on",
-            }
-            .to_string()
-        }),
         permission_mode: Some(mode),
-        resume: resume.then(|| id.to_string()),
-        session_id: (!resume).then(|| id.to_string()),
         allow_bypass: true,
         caller_may_dangerous: true,
-        account: Some(account.clone()),
-        account_env,
-        quiet: true,
-        ..Default::default()
+        ..started_again(state, &closing, id, resume, &account, account_env)
     };
     if let Err(mut e) = state
         .control

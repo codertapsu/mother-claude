@@ -1653,8 +1653,19 @@ pub async fn release_role(state: &AppState, team_id: &str, role_id: &str) {
 /// budget in its template, else the scheduler's cap for role sessions ($5
 /// unless you changed or switched it off on the Capacity page).
 pub fn session_budget(state: &AppState, team: &Team, role: &RoleDef) -> Option<f64> {
+    budget_with(state, team, role, team.account_of(&role.id))
+}
+
+/// [`session_budget`] of the role whose session `session` is, under `account`,
+/// which it is switched to. None for a session that is no role's here.
+pub fn budget_under(state: &AppState, session: &str, account: &str) -> Option<f64> {
+    let (team, role) = state.teams.owned_role(session)?;
+    budget_with(state, &team, team.role(&role)?, account)
+}
+
+fn budget_with(state: &AppState, team: &Team, role: &RoleDef, account: &str) -> Option<f64> {
     let project = team.project_of(&role.id);
-    if !super::budget::pays_per_token(state, Some(team.account_of(&role.id)), &project) {
+    if !super::budget::pays_per_token(state, Some(account), &project) {
         return None;
     }
     role.budget_usd

@@ -1462,6 +1462,19 @@ impl Teams {
         Some((team.clone(), team.role_of(session)?.to_string()))
     }
 
+    /// `session` goes on under `account` from now on (`claude::switch`): only
+    /// that account can resume its conversation, so its role's slot says so.
+    pub fn ran_under(&self, session: &str, account: &str) {
+        let Some((team, role)) = self.owned_role(session) else {
+            return;
+        };
+        self.update(&team.id, |t| {
+            if let Some(slot) = t.roles.get_mut(&role) {
+                slot.account = Some(account.to_string());
+            }
+        });
+    }
+
     /// The running team and the role of a session here, whoever started it:
     /// never one of a role that runs on another computer.
     pub fn role_here(&self, session: &str) -> Option<(Team, String)> {

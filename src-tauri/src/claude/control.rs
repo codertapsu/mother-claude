@@ -233,6 +233,29 @@ pub struct SpawnOptions {
     pub team_tools: bool,
 }
 
+impl SpawnOptions {
+    /// What a process has for good from its launch, which a restart in place
+    /// must give the session again (`claude::switch`): a team role's name,
+    /// charter, tools, settings and budget, and the guard of its files.
+    fn lasting(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            agents_file: self.agents_file.clone(),
+            append_system_prompt: self.append_system_prompt.clone(),
+            settings_json: self.settings_json.clone(),
+            add_dirs: self.add_dirs.clone(),
+            worktree: self.worktree.clone(),
+            max_budget_usd: self.max_budget_usd,
+            fallback_model: self.fallback_model.clone(),
+            disallowed_tools: self.disallowed_tools.clone(),
+            allowed_tools: self.allowed_tools.clone(),
+            guard_hooks: self.guard_hooks,
+            team_tools: self.team_tools,
+            ..Default::default()
+        }
+    }
+}
+
 /// A session Mother Claude stopped as it started, and why
 /// ([`ControlRegistry::stopped_at_start`]): a role session whose Claude
 /// Code did not load Mother Claude's plugin (docs/TEAMS.md "Tools").
@@ -514,6 +537,8 @@ pub struct OwnedLive {
     /// It was given the folder of its own skills (`claude::skills::live`), at
     /// its launch or since.
     pub skills_pack: bool,
+    /// What its launch gave it for good ([`SpawnOptions::lasting`]).
+    pub launched: Arc<SpawnOptions>,
 }
 
 /// Mother Claude's setting changes on an owned session, counted, so a
@@ -1257,6 +1282,7 @@ impl ControlRegistry {
                 thinking: OwnedThinking::from_option(opts.thinking.as_deref()),
                 bypass_available: opts.allow_bypass,
                 skills_pack: skills_dir.is_some() && driver == Driver::Stream,
+                launched: Arc::new(opts.lasting()),
                 activity: Activity {
                     since: Some(started_at),
                     ..Activity::new(ActivityKind::Starting, "Starting")

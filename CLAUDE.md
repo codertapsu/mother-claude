@@ -88,7 +88,9 @@ a rotating key and an undocumented protocol).
   messages, its process stopped and reaped first, its conversation moved
   into the other account's directory when that keeps its own (a move job,
   the pair's copy consent), then `--resume <id>` under the other account's
-  environment with the settings it ran with (`claude/switch.rs`,
+  environment with the settings it ran with and what its launch gave it for
+  good, a team role's charter, tools and guard above all (`claude/switch.rs`,
+  `SpawnOptions::lasting`: add there what a launch learns to give;
   docs/ACCOUNTS.md §15.1); a foreign session's process cannot change
   accounts (`409 session_not_owned`: *Continue on* forks it). Bypass
   permissions for one launched without `--allow-dangerously-skip-permissions`

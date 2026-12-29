@@ -19582,6 +19582,61 @@ async fn a_stopped_role_goes_on_as_that_role() {
     assert_eq!(flag(&argv, "--append-system-prompt"), None, "{argv:?}");
 }
 
+/// A role's session that Mother Claude restarts in place — Bypass permissions,
+/// for one that started without them — is that role still: its charter, its
+/// team's tools, its settings and the guard of its files come along. Meanwhile
+/// nobody else starts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_restarted_in_place_is_that_role_still() {
+    let f = boot().await;
+    let (team_id, lead) = research_team(&f).await;
+    // Its starter may start nothing without permission prompts.
+    f.st.teams
+        .update(&team_id, |t| t.starter.may_dangerous = false);
+    let (_, re) = task_for(&f, &team_id, &lead, "researcher", "Read the tickets").await;
+    write_conversation(&f, &f.project(), &re);
+    idle(&f, &re).await;
+    let before = f.argv_of(&re);
+    let may = |argv: &[String]| {
+        let flag = "--allow-dangerously-skip-permissions";
+        argv.iter().any(|a| a == flag)
+    };
+    assert!(!may(&before) && guarded(&f, &re), "{before:?}");
+
+    // (The loop looks all the time: a role that holds a task starts.)
+    let st = f.st.clone();
+    let looks = tokio::spawn(async move {
+        loop {
+            launcher::tick(&st).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let page = format!("/sessions/{re}/mode");
+    let body = json!({ "mode": "bypassPermissions" });
+    let (s, v) = f.call("POST", &page, &f.desktop(), Some(body)).await;
+    looks.abort();
+    let done = json!({ "ok": true, "restarted": true });
+    assert_eq!((s, v), (StatusCode::OK, done));
+    wait_for("its second launch", || launches_of(&f, &re).len() == 2).await;
+    let argv = f.argv_of(&re);
+    assert_eq!(flag(&argv, "--resume").as_deref(), Some(&*re), "{argv:?}");
+    let mode = flag(&argv, "--permission-mode");
+    assert_eq!(mode.as_deref(), Some("bypassPermissions"));
+    assert!(may(&argv), "{argv:?}");
+    for given in [
+        "-n",
+        "--settings",
+        "--agents",
+        "--append-system-prompt",
+        "--allowedTools",
+    ] {
+        let its = flag(&argv, given);
+        assert!(its.is_some() && its == flag(&before, given), "{given}");
+    }
+    assert!(guarded(&f, &re));
+    assert_eq!(f.role_session(&team_id, "researcher"), Some(re));
+}
+
 /// What somebody writes to a worker that had stopped starts it with the task
 /// it holds and no other: what is next for it the loop hands out, by its own
 /// rules. Its *Start* does, by the same ones.

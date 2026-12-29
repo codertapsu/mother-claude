@@ -264,6 +264,39 @@ fn alive(pid: u32) -> bool {
     mother_claude_lib::claude::live::pid_exists(pid)
 }
 
+/// A role's session switched to another account: its team knows under which its
+/// conversation is, as no other account can resume it.
+#[tokio::test]
+async fn a_switched_role_is_known_under_its_new_account() {
+    use mother_claude_lib::orchestration::{teams::Team, templates};
+    let f = Fixture::new();
+    let pro = f.pro();
+    let id = f
+        .spawn(SpawnRequest {
+            prompt: Some("hello".into()),
+            ..Default::default()
+        })
+        .await;
+    f.write_transcript(f.home.path(), &id);
+    let template = templates::builtins()
+        .into_iter()
+        .find(|t| t.id == "research");
+    let team: Team = serde_json::from_value(json!({
+        "id": "tm_0123456789ab", "project": f.cwd(), "label": "shop",
+        "templateId": "research", "template": template, "account": "default",
+        "createdAt": 1, "stopped": false, "starter": {},
+        "roles": { "lead": { "sessionId": id, "account": "default" } },
+    }))
+    .unwrap();
+    f.st.teams.insert(team);
+    let slot = || f.st.teams.get("tm_0123456789ab").unwrap().slot("lead");
+    f.switch(&desktop(), &id, &pro.id, None).await;
+    let known = slot();
+    assert_eq!(known.account.as_ref(), Some(&pro.id), "{known:?}");
+    assert_eq!(known.session_id.as_ref(), Some(&id));
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
 /// A token account and the Default share a directory: the session goes on
 /// in place — same id, `--resume`, the first process gone before the next
 /// starts — with the target's environment (not the source's) and the

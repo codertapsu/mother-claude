@@ -3915,6 +3915,12 @@ editor reads the team again, so the next save sends only what is left.
   request without `forRole`, as an older Mother Claude sends it, switches the
   session alone, and so does the page of a role that runs on another computer:
   *Change the team* sets the mode of that one.
+* **A session Mother Claude restarts in place** — Bypass permissions for one
+  that started without them, another account — stays the role's: what its launch
+  gave it for good, its charter, the team's tools, its settings, its budget and
+  the guard, comes along (`SpawnOptions::lasting`), and meanwhile the loop
+  leaves it alone. One switched to another account runs there until it stops;
+  its next start is under the account the team names, in a new conversation.
 * **Where a role works** — its folder, its worktree, its computer, its
   account — changes only while nothing of it runs or waits there: its
   session stopped, its tasks done, cancelled or back on the board (`409
