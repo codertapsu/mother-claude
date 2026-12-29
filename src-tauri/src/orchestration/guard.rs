@@ -728,7 +728,17 @@ fn command_targets(words: &[(String, bool)]) -> Vec<Target> {
         out
     };
     match name.as_str() {
-        "cp" | "mv" | "install" | "rsync" => {
+        // Where it goes, and what is gone from where it was.
+        "mv" => {
+            let mut all = value_of(&["-t", "--target-directory"]);
+            if all.is_empty() && plain.len() < 2 {
+                return Vec::new();
+            }
+            let suffix = value_of(&["-S", "--suffix"]);
+            all.extend(plain.into_iter().filter(|w| !suffix.contains(w)).cloned());
+            all
+        }
+        "cp" | "install" | "rsync" => {
             let explicit = value_of(&["-t", "--target-directory"]);
             if !explicit.is_empty() {
                 return explicit;
@@ -819,7 +829,17 @@ fn command_targets(words: &[(String, bool)]) -> Vec<Target> {
             }
             ps_positional(args).into_iter().take(1).collect()
         }
-        "copy-item" | "move-item" | "copy" | "move" | "cpi" | "mi" => {
+        "move-item" | "move" | "mi" => {
+            let mut rest = ps_positional(args).into_iter();
+            let mut place = |names: &[&str]| match ps_value(args, names) {
+                named if named.is_empty() => rest.next().into_iter().collect(),
+                named => named,
+            };
+            let mut all = place(&["-path", "-literalpath"]);
+            all.extend(place(&["-destination"]));
+            all
+        }
+        "copy-item" | "copy" | "cpi" => {
             let named = ps_value(args, &["-destination"]);
             if !named.is_empty() {
                 return named;
@@ -1842,7 +1862,10 @@ mod tests {
         assert_eq!(t("ls 2>/dev/null"), vec!["/dev/null"]);
         assert_eq!(t("cp a.ts b.ts src/"), vec!["/w/app/src"]);
         assert_eq!(t("cp -t dest a b"), vec!["/w/app/dest"]);
-        assert_eq!(t("mv -f old.rs new.rs"), vec!["/w/app/new.rs"]);
+        assert_eq!(
+            t("mv -f old.rs new.rs"),
+            vec!["/w/app/old.rs", "/w/app/new.rs"]
+        );
         assert_eq!(t("rm -rf build dist"), vec!["/w/app/build", "/w/app/dist"]);
         assert_eq!(
             t("mkdir -p a/b && touch a/b/c"),
@@ -1915,6 +1938,14 @@ mod tests {
             vec![r"D:\out\a.ts"]
         );
         assert_eq!(t(r"Remove-Item -Recurse build"), vec![r"C:\w\app\build"]);
+        // What is moved is gone from where it was.
+        let moved = vec![r"C:\w\app\a.ts", r"C:\w\app\old\a.ts"];
+        assert_eq!(t(r"Move-Item a.ts old\a.ts"), moved);
+        assert_eq!(
+            t(r"Move-Item -Destination old\a.ts -Force -Path a.ts"),
+            moved
+        );
+        assert_eq!(t(r"move a.ts -Destination old\a.ts"), moved);
         assert_eq!(t(r"echo x > NUL"), vec![r"C:\w\app\NUL"]);
         let r = rule(r"C:\w\app", &["src/**"]);
         let cmd = |c: &str| json!({ "command": c });
@@ -1983,6 +2014,31 @@ mod tests {
         let cmd = format!("rm -rf '/{}{rest}'", drive.to_lowercase());
         let input = json!({ "command": cmd });
         assert_eq!(check(&r, "Bash", &input, Some(r"C:\w\app"), None), None);
+    }
+
+    /// A file that is moved is gone from where it was: moving one that is not
+    /// the role's into its own folder is no way to be rid of it.
+    #[test]
+    fn a_move_changes_both_ends() {
+        let r = rule("/w/app", &["src/app/**"]);
+        let run = |c: &str| check(&r, "Bash", &json!({ "command": c }), Some("/w/app"), None);
+        for its in [
+            "mv src/app/a.ts src/app/b.ts",
+            "mv -S .bak src/app/a.ts src/app/b.ts",
+            "mv -t src/app /tmp/a.ts /tmp/b.ts",
+            "cp src/server/a.rs src/app/a.rs",
+        ] {
+            assert_eq!(run(its), None, "{its}");
+        }
+        for not_its in [
+            "mv src/server/a.rs src/app/a.rs",
+            "mv src/app/x.ts src/server/a.rs src/app/deep/",
+            "mv -t src/app src/server/a.rs",
+            "mv --target-directory=src/app src/server/a.rs",
+        ] {
+            let d = run(not_its).unwrap_or_else(|| panic!("{not_its}"));
+            assert_eq!(d.target, "/w/app/src/server/a.rs", "{not_its}");
+        }
     }
 
     #[test]

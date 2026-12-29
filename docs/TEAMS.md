@@ -3420,8 +3420,9 @@ desktop; the team page counts them.
   counts as where it leads, up to 64 links).
 * **As long as the role's session runs**: stopping a team ends its sessions
   first, and the guard lets go of them once they are closed.
-* **Shell commands**: redirections (`>`, `>>`, `&>`, `2>`), `tee`, `cp`/`mv`/
-  `install`/`rsync` destinations, `rm`, `rmdir`, `touch`, `mkdir`,
+* **Shell commands**: redirections (`>`, `>>`, `&>`, `2>`), `tee`, `cp`/
+  `install`/`rsync` destinations, both ends of `mv` (what is moved is gone from
+  where it was), `rm`, `rmdir`, `touch`, `mkdir`,
   `truncate`, `chmod`/`chown`, `ln`, `sed -i`, `perl -i`, `dd of=`,
   `curl -o`, `wget -O`, and PowerShell's `Set-Content`, `Add-Content`,
   `Out-File`, `New-Item`, `Remove-Item`, `Copy-Item`, `Move-Item`,
