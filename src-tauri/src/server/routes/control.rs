@@ -39,6 +39,7 @@ use crate::claude::owned::{self, Caller, ContinueRequest, SpawnRequest};
 use crate::claude::tmux;
 use crate::machines::work::roles::host;
 use crate::orchestration::launcher::wake::{self, Said};
+use crate::orchestration::roster;
 use crate::pending::{self, Decision, RespondBody};
 use crate::server::auth::{require_dangerous, Authed, SidecarOnly};
 use crate::server::context::ClientContext;
@@ -578,12 +579,33 @@ pub async fn set_model(
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ModeBody {
     pub mode: String,
+    /// The role the session plays in a team here keeps it: its next starts
+    /// are in that mode too.
+    pub for_role: bool,
 }
 
-/// `POST /api/sessions/{id}/mode {mode}` (bypass-class = L).
+/// [`ModeBody::for_role`], once the session is in its new mode: whether the
+/// role keeps it, and why not. `None`: nobody asked, or it plays no role.
+async fn keep_for_role(
+    state: &AppState,
+    ctx: &ClientContext,
+    id: &str,
+    body: &ModeBody,
+) -> Option<Value> {
+    if !body.for_role {
+        return None;
+    }
+    Some(match roster::keep_mode(state, ctx, id, &body.mode).await? {
+        Ok(()) => json!({ "kept": true }),
+        Err(e) => json!({ "kept": false, "code": e.code, "message": e.message }),
+    })
+}
+
+/// `POST /api/sessions/{id}/mode {mode, forRole?}` (bypass-class = L) →
+/// `{ok, restarted?, role?: {kept, code?, message?}}`.
 pub async fn set_mode(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -602,9 +624,19 @@ pub async fn set_mode(
             // switch: the session restarts in place with it (the dangerous
             // right was checked above).
             crate::claude::switch::restart_for_bypass(&state, &id).await?;
-            return Ok(Json(json!({ "ok": true, "restarted": true })));
+            let role = keep_for_role(&state, &ctx, &id, &body).await;
+            let mut out = json!({ "ok": true, "restarted": true });
+            if let Some(role) = role {
+                out["role"] = role;
+            }
+            return Ok(Json(out));
         }
-        Route::Owned => owned::set_mode(&state, &id, &body.mode).await?,
+        Route::Owned => {
+            owned::set_mode(&state, &id, &body.mode).await?;
+            if let Some(role) = keep_for_role(&state, &ctx, &id, &body).await {
+                return Ok(Json(json!({ "ok": true, "role": role })));
+            }
+        }
         Route::Bridge => {
             state
                 .bridge

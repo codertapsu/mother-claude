@@ -19,6 +19,7 @@ import {
   PendingRef,
   PermissionMode,
   SessionDetail,
+  SessionRole,
   SessionSummary,
   WorkflowRun,
 } from '../../core/models';
@@ -532,10 +533,18 @@ export class SessionContext {
     );
   }
 
+  /** The role a mode picked here is for too: the one the session plays in a
+   * team — but for *Plan*, which is for one piece of work. */
+  modeRole(mode: PermissionMode): SessionRole | undefined {
+    return mode === 'plan' ? undefined : this.session()?.role;
+  }
+
   /** `label`: the mode's name in English (`modeLabel`); shown translated. */
   setMode(mode: PermissionMode, label: string): Promise<boolean> {
     const onPrompt = this.caps()?.setMode === 'on-prompt';
     const name = tr(label);
+    const role = this.modeRole(mode);
+    if (role) return this.setRolesMode(mode, label, role);
     return this.run(
       () => this.api.setMode(this.id(), mode),
       onPrompt
@@ -543,6 +552,40 @@ export class SessionContext {
         : tr('Mode: {mode}', { mode: name }),
       tr('Mode'),
     );
+  }
+
+  /** [`setMode`] of a session that plays `role`: the role keeps it, or the
+   * notice says why it holds for this session alone. */
+  private async setRolesMode(
+    mode: PermissionMode,
+    label: string,
+    role: SessionRole,
+  ): Promise<boolean> {
+    const name = tr(label);
+    try {
+      const kept = (await this.api.setMode(this.id(), mode, true))?.role;
+      if (kept?.kept) {
+        this.notices.success(
+          tr('Mode: {mode}. The {role} role keeps it when it starts again.', {
+            mode: name,
+            role: role.title,
+          }),
+        );
+      } else {
+        const why = kept?.message ?? '';
+        this.notices.warn(
+          tr('Mode: {mode}, until this session ends. The {role} role did not keep it: {why}', {
+            mode: name,
+            role: role.title,
+            why,
+          }),
+        );
+      }
+      return true;
+    } catch (e) {
+      this.notices.error(e, () => void this.setMode(mode, label), tr('Mode'));
+      return false;
+    }
   }
 
   rename(name: string): Promise<boolean> {

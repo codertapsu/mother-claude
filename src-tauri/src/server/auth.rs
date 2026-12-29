@@ -577,16 +577,18 @@ pub fn require_manage(ctx: &ClientContext) -> Result<(), ApiError> {
 
 /// Tell the desktop what a paired device did through a [`ManageData`] route:
 /// a notice naming the device, where it called from and `what` (e.g. "moved
-/// 3 conversations from Default to Work"). Nothing for the desktop itself.
+/// 3 conversations from Default to Work") — or what a paired computer did,
+/// where one may. Nothing for the desktop itself.
 pub fn note_device_action(state: &AppState, ctx: &ClientContext, what: &str) {
-    let Some(id) = ctx.device_id() else {
-        return;
+    let name = match (ctx.device_id(), &ctx.principal) {
+        (Some(id), _) => state
+            .devices
+            .get(id)
+            .map(|d| d.name)
+            .unwrap_or_else(|| "A paired device".to_string()),
+        (None, Principal::Peer { machine, .. }) => crate::machines::peer_name(state, machine),
+        _ => return,
     };
-    let name = state
-        .devices
-        .get(id)
-        .map(|d| d.name)
-        .unwrap_or_else(|| "A paired device".to_string());
     crate::server::ws::publish_desktop_notice(
         state,
         crate::claude::model::NoticeLevel::Info,

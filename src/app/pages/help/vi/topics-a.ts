@@ -529,6 +529,7 @@ const TOPICS: HelpTopicSource[] = [
           'Hàng kế tiếp cho biết phiên chạy ở đâu và được kết nối thế nào (ví dụ **VS Code · Qua hook**), rồi đến mô hình, chế độ quyền và mức nỗ lực, mức dùng ngữ cảnh và chi phí.',
           'Chạm vào một nhãn để thay đổi nó. Nhãn nào không đổi được sẽ giải thích lý do khi bạn chạm vào.',
           'Một phiên do Mother Claude chạy mà lúc khởi động chưa có sẵn **Bỏ qua quyền** sẽ khởi động lại khi bạn chuyển nó sang chế độ đó: cuộc trò chuyện vẫn tiếp tục, giữ nguyên mô hình và mức nỗ lực. Không làm được khi Claude đang làm việc hoặc công việc nền của phiên đang chạy.',
+          'Với vai trò của một nhóm, danh sách chế độ quyền cho biết vai trò giữ những chế độ nào: chế độ bạn chọn vẫn áp dụng khi vai trò khởi động lại. **Lập kế hoạch** chỉ dành cho phiên này.',
           '**⋮** mở menu của phiên: những việc bạn có thể làm với phiên.',
         ],
       },

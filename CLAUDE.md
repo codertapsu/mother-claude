@@ -165,7 +165,9 @@ time and a team's folders on one computer never overlap (`409
 folder_in_team`, `422 folder_overlap`); a role whose optional folder was
 left out never starts and gets no task. **What you choose for a role in a team holds** (its
 model, its effort: `overrides` as it starts, or an edit since;
-`Team::chosen_for`, `TaskFacts::role_choice`): only what you choose for one
+`Team::chosen_for`, `TaskFacts::role_choice`; its permission mode, also one
+switched on its session's own page, whose list says so first: `forRole`,
+`roster::keep_mode`, never *Plan*): only what you choose for one
 task ranks above it, and the routing policy chooses what you left open — a
 template's own model and effort are defaults, asked only where the policy
 says nothing. Never let a rule replace such a choice, or a page show one

@@ -3906,6 +3906,15 @@ editor reads the team again, so the next save sends only what is left.
   once of an edit that changes its charter (`[Mother Claude · team]`: a
   role added, with what it is for, or removed; a role or a setting
   changed).
+* **A permission mode you switch on a role's own page** is the role's from
+  then on, also when it starts again: the list there says so before you pick.
+  It is this same edit, with its history and the rights it takes
+  (`POST /api/sessions/{id}/mode {mode, forRole: true}` → `role: {kept, code?,
+  message?}`, `roster::keep_mode`), made from a paired computer too, as the
+  switch itself is. *Plan* is for one piece of work and stays the session's. A
+  request without `forRole`, as an older Mother Claude sends it, switches the
+  session alone, and so does the page of a role that runs on another computer:
+  *Change the team* sets the mode of that one.
 * **Where a role works** — its folder, its worktree, its computer, its
   account — changes only while nothing of it runs or waits there: its
   session stopped, its tasks done, cancelled or back on the board (`409

@@ -271,6 +271,7 @@ import {
   PairExchangeResult,
   PairPendingStatus,
   PassphraseChange,
+  ModeResult,
   PermissionMode,
   PlanUsage,
   PlanUsageReply,
@@ -641,8 +642,10 @@ export class ApiService {
     return this.post(`/sessions/${enc(id)}/model`, { model });
   }
 
-  setMode(id: string, mode: PermissionMode): Promise<void> {
-    return this.post(`/sessions/${enc(id)}/mode`, { mode });
+  /** `forRole`: the role the session plays in a team keeps the mode at its
+   * next starts too. */
+  setMode(id: string, mode: PermissionMode, forRole = false): Promise<ModeResult | null> {
+    return this.post(`/sessions/${enc(id)}/mode`, forRole ? { mode, forRole } : { mode });
   }
 
   setEffort(id: string, effort: string): Promise<void> {

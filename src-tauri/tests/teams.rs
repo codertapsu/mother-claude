@@ -19885,3 +19885,96 @@ async fn a_left_over_role_is_stopped_only_once_it_can_go_on() {
     let last = f.messages(&lead).pop().unwrap();
     assert!(last.ends_with("Go on."), "{last}");
 }
+
+/// The permission mode a user switches a role's session to is the role's from
+/// then on, where the page that switched it says so: an edit of its team, with
+/// its history. *Plan* is for one piece of work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mode_switched_on_a_roles_page_stays_with_the_role() {
+    let f = boot().await;
+    let (team_id, lead) = research_team(&f).await;
+    let (desk, phone) = (f.desktop(), f.phone());
+    let page = format!("/sessions/{lead}/mode");
+    let mode = || {
+        let team = f.st.teams.get(&team_id).unwrap();
+        team.role("lead").unwrap().mode().to_string()
+    };
+    let to = |mode: &str, role: bool| Some(json!({ "mode": mode, "forRole": role }));
+    let live = || {
+        let live = mother_claude_lib::claude::owned::live_state(&f.st, &lead);
+        live.and_then(|l| l.permission_mode).unwrap_or_default()
+    };
+
+    // Not asked for: this session alone, as an older page asks.
+    let (s, v) = f
+        .call("POST", &page, &desk, Some(json!({ "mode": "acceptEdits" })))
+        .await;
+    assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+    assert_eq!(
+        (live().as_str(), mode().as_str()),
+        ("acceptEdits", "default")
+    );
+
+    // Asked for, from a phone: the role's too.
+    let (s, v) = f.call("POST", &page, &phone, to("acceptEdits", true)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "ok": true, "role": { "kept": true } }));
+    assert_eq!(mode(), "acceptEdits");
+    let (_, team) = f
+        .call("GET", &format!("/teams/{team_id}"), &desk, None)
+        .await;
+    let its = team["roles"].as_array().unwrap().iter();
+    let its = its.clone().find(|r| r["id"] == "lead").unwrap();
+    assert_eq!(its["permissionMode"], "acceptEdits", "{its}");
+    let revisions = format!("/teams/{team_id}/revisions");
+    let (s, v) = f.call("GET", &revisions, &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["revisions"].as_array().map(Vec::len), Some(1), "{v}");
+
+    // *Plan* is this session's; the local-script token changes no team.
+    let (s, v) = f.call("POST", &page, &desk, to("plan", true)).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+    assert_eq!((live().as_str(), mode().as_str()), ("plan", "acceptEdits"));
+    let script = f.st.auth.script_token.clone();
+    let (s, v) = f.call("POST", &page, &script, to("default", true)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["role"]["kept"], false, "{v}");
+    assert_eq!(v["role"]["code"], "desktop_only", "{v}");
+    assert_eq!(
+        (live().as_str(), mode().as_str()),
+        ("default", "acceptEdits")
+    );
+
+    // Without permission prompts: only for whoever may.
+    let bypass = "bypassPermissions";
+    let (s, e) = f.call("POST", &page, &phone, to(bypass, true)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(
+        (live().as_str(), mode().as_str()),
+        ("default", "acceptEdits")
+    );
+    let (s, v) = f.call("POST", &page, &desk, to(bypass, true)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["role"], json!({ "kept": true }), "{v}");
+    assert_eq!(mode(), bypass);
+    idle(&f, &lead).await;
+    assert_eq!(live(), bypass);
+
+    // Its next start is in it.
+    let launches = launches_of(&f, &lead).len();
+    lead_stopped(&f, &team_id, &lead).await;
+    let start = format!("/teams/{team_id}/roles/lead/start");
+    let (s, v) = f.call("POST", &start, &desk, None).await;
+    assert_eq!((s, &v["state"]), (StatusCode::OK, &json!("started")), "{v}");
+    runs_as_the_lead(&f, &lead, launches + 1, bypass).await;
+
+    // A session that plays no role has none to keep it.
+    let caller = mother_claude_lib::claude::owned::Caller {
+        may_dangerous: false,
+        desktop: true,
+    };
+    let other = own_session(&f, &f.project(), caller, "default").await;
+    let path = format!("/sessions/{other}/mode");
+    let (s, v) = f.call("POST", &path, &desk, to("acceptEdits", true)).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+}

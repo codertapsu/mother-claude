@@ -230,6 +230,12 @@ export interface SessionRole {
   title: string;
 }
 
+/** What `POST /sessions/{id}/mode` answers of the role the session plays:
+ * whether it keeps the mode, and why not. */
+export interface ModeResult {
+  role?: { kept: boolean; code?: string; message?: string };
+}
+
 export interface SessionSummary {
   id: string;
   name: string;

@@ -528,6 +528,7 @@ const TOPICS: HelpTopicSource[] = [
           'The next row shows where the session runs and how it is reached (for example **VS Code · Via hooks**), then its model, permission mode and effort, its context use and cost.',
           "Tap a chip to change it. A chip that can't be changed explains why when you tap it.",
           'A session Mother Claude runs that was started without **Bypass permissions** available restarts when you switch it to that mode: the same conversation goes on, with its model and effort. Not while Claude works or its background work runs.',
+          'For a role of a team the list of permission modes says which ones the role keeps: the one you choose holds when the role starts again, too. **Plan** is for this session only.',
           '**⋮** opens the session menu: what you can do with the session.',
         ],
       },

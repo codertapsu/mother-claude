@@ -34,7 +34,7 @@ use super::teams::{self, Decided, RoleOverride, RoleRequest, Starter, Team, Team
 use super::templates::{self, RoleDef, Template};
 use crate::claude::owned::{self, Caller};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
-use crate::server::context::ClientContext;
+use crate::server::context::{ClientContext, Principal};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
 use crate::state::AppState;
@@ -888,6 +888,56 @@ async fn apply(
     super::delegation::publish_team(state, &made.id).await;
     state.teams.nudge();
     Ok(made)
+}
+
+/// The permission mode the user switched `session` to on its own page is the
+/// mode of the role it plays in a running team here from now on: an edit of
+/// the team as any ([`apply`]), so its next starts are in it, the team's page
+/// shows it, and going back is an edit too. `None`: it plays none — or the
+/// mode is *Plan*, which is for one piece of work and none for a role to
+/// start in. Whoever may switch the session may do this, from a paired
+/// computer too, but the local-script token.
+pub async fn keep_mode(
+    state: &AppState,
+    ctx: &ClientContext,
+    session: &str,
+    mode: &str,
+) -> Option<ApiResult<()>> {
+    let (team, id) = state.teams.role_here(session)?;
+    let role = team.role(&id).filter(|r| !r.is_chatgpt())?;
+    if team.stopped || mode == "plan" {
+        return None;
+    }
+    if !matches!(
+        ctx.principal,
+        Principal::Desktop | Principal::Device { .. } | Principal::Peer { .. }
+    ) {
+        return Some(Err(ApiError::forbidden(
+            "desktop_only",
+            "A team is changed from the Mother Claude desktop app, a paired device or a paired \
+             computer.",
+        )));
+    }
+    let what = match role.mode() == mode {
+        true => Vec::new(),
+        false => vec!["permissionMode".to_string()],
+    };
+    let mut template = team.template.clone();
+    let its = template.roles.iter_mut().find(|r| r.id == id)?;
+    its.permission_mode = Some(mode.to_string());
+    let made = apply(
+        state,
+        By::Person(ctx),
+        team,
+        template,
+        Edit::Change(id),
+        what,
+        Own::default(),
+        None,
+        &BTreeMap::new(),
+    )
+    .await;
+    Some(made.map(|_| ()))
 }
 
 /// `GET /api/teams/{id}/template` → the team's template as it runs now:

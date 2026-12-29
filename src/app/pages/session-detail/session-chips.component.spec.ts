@@ -8,6 +8,7 @@ import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.t
 import { ownedCaps } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { SessionDetail, SessionSummary } from '../../core/models';
+import { NoticeService } from '../../core/notice.service';
 import { NowService } from '../../core/now.service';
 import { RealtimeService } from '../../core/realtime.service';
 import { PEER_ID, SELF_ID, machinesView, peer } from '../machines/machines.testing';
@@ -118,6 +119,71 @@ describe('SessionChipsComponent', () => {
     await flush();
     expect(backend.calls).toContain('POST /sessions/s1/ultracode');
     expect(backend.bodyOf('POST /sessions/s1/ultracode')).toEqual({ enabled: true });
+  });
+
+  describe('of a role of a team', () => {
+    const lead = { team: 'tm_a', label: 'shop', role: 'lead', title: 'Lead' };
+    const notices = () =>
+      TestBed.inject(NoticeService)
+        .toasts()
+        .map((t) => t.text);
+    const pick = async (el: HTMLElement, mode: string) => {
+      const select = el.querySelector<HTMLSelectElement>('select[aria-label="Permission mode"]')!;
+      select.value = mode;
+      select.dispatchEvent(new Event('change'));
+      await flush();
+    };
+    const running = (over: Partial<SessionSummary> = {}) =>
+      session({
+        owned: true,
+        surface: 'mother-claude',
+        permissionMode: 'default',
+        control: ownedCaps(),
+        role: lead,
+        ...over,
+      });
+
+    it('says before a mode is picked that the role keeps it, and which one it does not', () => {
+      const { el } = render(running());
+      const groups = [
+        ...el.querySelectorAll('select[aria-label="Permission mode"] optgroup'),
+      ] as HTMLOptGroupElement[];
+      expect(groups.map((g) => g.label)).toEqual([
+        'For the Lead role, also when it starts again',
+        'For this session only',
+      ]);
+      const modes = groups.map((g) => [...g.querySelectorAll('option')].map((o) => o.value));
+      expect(modes).toEqual([['default', 'acceptEdits', 'auto', 'bypassPermissions'], ['plan']]);
+    });
+
+    it('asks for the role to keep it, and says when it does not', async () => {
+      const at = 'POST /sessions/s1/mode';
+      let answer: unknown = { ok: true, role: { kept: true } };
+      backend.routes.set('/sessions/s1/mode', () => ({ status: 200, body: answer }));
+      const { el } = render(running());
+      await pick(el, 'acceptEdits');
+      expect(backend.bodyOf(at)).toEqual({ mode: 'acceptEdits', forRole: true });
+      expect(notices().at(-1)).toBe(
+        'Mode: Accept edits. The Lead role keeps it when it starts again.',
+      );
+      answer = { ok: true, role: { kept: false, code: 'team_changed', message: 'It changed.' } };
+      await pick(el, 'default');
+      expect(notices().at(-1)).toBe(
+        'Mode: Ask, until this session ends. The Lead role did not keep it: It changed.',
+      );
+      // *Plan* is for one piece of work.
+      await pick(el, 'plan');
+      expect(backend.bodyOf(at)).toEqual({ mode: 'plan' });
+      expect(notices().at(-1)).toBe('Mode: Plan');
+    });
+
+    it('has one list of modes, for the session, where it plays no role', async () => {
+      backend.routes.set('/sessions/s1/mode', () => ({ status: 200, body: { ok: true } }));
+      const { el } = render(running({ role: undefined }));
+      expect(el.querySelector('select[aria-label="Permission mode"] optgroup')).toBeNull();
+      await pick(el, 'acceptEdits');
+      expect(backend.bodyOf('POST /sessions/s1/mode')).toEqual({ mode: 'acceptEdits' });
+    });
   });
 
   describe('on the Chat tab, in two rows', () => {

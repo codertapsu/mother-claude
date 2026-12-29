@@ -35,7 +35,7 @@ use super::templates::{self, Check, Template, TemplateError, GATE_CHECK};
 use crate::claude::model::Assistant;
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, DesktopOnly, ManageData};
-use crate::server::context::ClientContext;
+use crate::server::context::{ClientContext, Principal};
 use crate::server::devices::audit::AuditEntry;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
@@ -360,6 +360,9 @@ pub(super) fn who(state: &AppState, ctx: &ClientContext) -> String {
             .get(id)
             .map(|d| d.name)
             .unwrap_or_else(|| "a paired device".into());
+    }
+    if let Principal::Peer { machine, .. } = &ctx.principal {
+        return crate::machines::peer_name(state, machine);
     }
     if ctx.is_desktop() {
         "desktop".into()

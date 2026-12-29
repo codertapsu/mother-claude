@@ -724,8 +724,10 @@ class FixtureBackend implements MockBackend {
         return empty();
       }
       if (method === 'POST' && sub === 'mode' && s) {
-        this.patch(s.id, { permissionMode: String((body as { mode?: string }).mode ?? 'default') });
-        return empty();
+        const b = body as { mode?: string; forRole?: boolean };
+        this.patch(s.id, { permissionMode: String(b.mode ?? 'default') });
+        const kept = b.forRole && s.role && b.mode !== 'plan';
+        return json({ ok: true, ...(kept ? { role: { kept: true } } : {}) });
       }
       if (method === 'POST' && sub === 'model' && s) return empty();
       if (method === 'POST' && sub === 'effort' && s) {

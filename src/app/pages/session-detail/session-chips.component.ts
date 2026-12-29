@@ -47,6 +47,7 @@ import {
 } from '../../shared/session-settings';
 import { SheetComponent } from '../../shared/sheet.component';
 import {
+  ModeOption,
   PERMISSION_MODES,
   accessLabel,
   effortLabel,
@@ -209,10 +210,22 @@ interface Why {
                 <option value="" disabled [selected]="true">
                   {{ mode(s.permissionMode) | t }}
                 </option>
-                @for (m of modes; track m.value) {
-                  <option [value]="m.value" [disabled]="m.dangerous && !ctx.canDangerous()">
-                    {{ m.label | t }} — {{ m.hint | t }}
-                  </option>
+                @for (g of modeGroups(); track g.label) {
+                  @if (g.label) {
+                    <optgroup [label]="g.label">
+                      @for (m of g.modes; track m.value) {
+                        <option [value]="m.value" [disabled]="m.dangerous && !ctx.canDangerous()">
+                          {{ m.label | t }} — {{ m.hint | t }}
+                        </option>
+                      }
+                    </optgroup>
+                  } @else {
+                    @for (m of g.modes; track m.value) {
+                      <option [value]="m.value" [disabled]="m.dangerous && !ctx.canDangerous()">
+                        {{ m.label | t }} — {{ m.hint | t }}
+                      </option>
+                    }
+                  }
                 }
               </select>
             </label>
@@ -881,6 +894,21 @@ export class SessionChipsComponent {
     sel.selectedIndex = 0;
     if (chosen) void this.ctx.setAccess(chosen.value, chosen.label);
   }
+
+  /** The modes to pick from. For a session that plays a role of a team the
+   * list says, before one is picked, which of them the role keeps. */
+  protected readonly modeGroups = computed(() => {
+    const role = this.ctx.session()?.role;
+    if (!role) return [{ label: '', modes: this.modes }];
+    const kept = (m: ModeOption) => !!this.ctx.modeRole(m.value);
+    return [
+      {
+        label: tr('For the {role} role, also when it starts again', { role: role.title }),
+        modes: this.modes.filter(kept),
+      },
+      { label: tr('For this session only'), modes: this.modes.filter((m) => !kept(m)) },
+    ];
+  });
 
   protected onMode(e: Event): void {
     const sel = e.target as HTMLSelectElement;
