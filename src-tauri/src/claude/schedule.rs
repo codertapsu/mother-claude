@@ -1019,6 +1019,7 @@ pub async fn run_now(state: &AppState, session: &str, id: &str, by: &str) -> Opt
 pub fn start(state: &AppState) {
     let st = state.clone();
     tokio::spawn(async move {
+        st.sessions_read().await;
         loop {
             tick(&st, now_ms()).await;
             let now = now_ms();

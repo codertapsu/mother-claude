@@ -1469,6 +1469,7 @@ pub fn start(state: &AppState) {
 }
 
 async fn run(state: AppState) {
+    state.sessions_read().await;
     // While a pause holds work, every change to the session list is looked
     // at within a second: a scheduled run that starts a turn is stopped at
     // once, not at the next tick.

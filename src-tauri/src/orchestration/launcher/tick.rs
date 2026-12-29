@@ -1171,6 +1171,9 @@ pub fn start(state: &AppState) {
     let weak = std::sync::Arc::downgrade(state);
     let wake = state.teams.wake.clone();
     tokio::spawn(async move {
+        if let Some(state) = weak.upgrade() {
+            state.sessions_read().await;
+        }
         loop {
             let Some(state) = weak.upgrade() else {
                 break;

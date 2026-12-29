@@ -128,6 +128,7 @@ pub async fn run(state: AppState) {
         },
     )
     .await;
+    state.first_look.send_replace(true);
     tokio::spawn(index_worker(state.clone(), idx_tx));
 
     let mut tick = tokio::time::interval(TICK);

@@ -1009,9 +1009,12 @@ read, `control` to change). Each one goes out through
 `routes::control::deliver_message` with the right of whoever last changed it
 (`dangerous`), an ended session is continued with it (`owned::continue_as`; a
 team role's as that role), and its next time is kept *before* it is sent, so a
-crash never sends it twice. A busy turn gets up to an hour; a pause holds it
-until the session is resumed (`WaitReason::Paused` near a limit, `Held` by
-hand), and a role that cannot start now until it can (`Team`); a time
+crash never sends it twice. Nothing goes on with a session by itself (this
+timer, the usage guard, the teams' loop) before the monitor has read the
+sessions once since the start (`Inner::sessions_read`): until then it knows
+none and would take each for gone. A busy turn gets up to an hour; a pause
+holds it until the session is resumed (`WaitReason::Paused` near a limit,
+`Held` by hand), and a role that cannot start now until it can (`Team`); a time
 missed while nothing ran still goes within a day (once) or 15 minutes
 (repeating), else it is recorded as missed. A miss or a failure the timer
 meets is a notice on its session. Audits keep the prompt's SHA-256, never

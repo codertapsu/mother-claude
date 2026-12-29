@@ -19760,6 +19760,39 @@ async fn a_role_whose_worktree_is_gone_goes_on_in_a_new_one() {
     assert!(first.contains(&back), "{first}");
 }
 
+/// Mother Claude has just started and has not read the sessions yet: what goes
+/// on with one by itself waits for that, instead of taking it for gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_goes_on_with_a_session_before_the_sessions_were_read() {
+    use mother_claude_lib::claude::schedule::{self, WaitReason};
+    let f = boot().await;
+    let (team_id, lead) = research_team(&f).await;
+    lead_stopped(&f, &team_id, &lead).await;
+    let at = chrono::Utc::now().timestamp_millis() + 200;
+    let body = json!({ "prompt": "What is left?", "repeat": { "kind": "once", "at": at } });
+    let path = format!("/sessions/{lead}/schedules");
+    let (s, v) = f.call("POST", &path, &f.desktop(), Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+
+    // (Its tools are off: what is sent to the role waits, and nothing starts.)
+    let st = opened_again(&f);
+    let its = || st.schedules.for_session(&lead).pop().unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    schedule::start(&st);
+    launcher::start(&st);
+    mother_claude_lib::claude::usage_guard::start(&st);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = its();
+    assert!(s.last.is_none() && s.waiting.is_none(), "{:?}", s.last);
+    assert_eq!(s.next_at, Some(at));
+    mother_claude_lib::server::monitor::refresh_once(&st).await;
+    st.first_look.send_replace(true);
+    wait_for("the first look at it", || {
+        its().waiting.is_some_and(|w| w.why == WaitReason::Team)
+    })
+    .await;
+}
+
 /// A prompt scheduled for a role's session waits while the role cannot start —
 /// its team is paused —, and goes to it once it can.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

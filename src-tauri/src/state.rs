@@ -98,6 +98,9 @@ pub struct Inner {
     /// The session list every client sees + diff bookkeeping. Write only via
     /// `server::ws::{publish_sessions, upsert_session, patch_session}`.
     pub snapshot: RwLock<Snapshot>,
+    /// `true` once the monitor has read the sessions for the first time
+    /// ([`Inner::sessions_read`]).
+    pub first_look: tokio::sync::watch::Sender<bool>,
     /// Pending human decisions. Foundation (`pending.rs`).
     pub pending: PendingStore,
     /// What Claude may do without asking (`pending::rules`,
@@ -263,6 +266,7 @@ impl Inner {
             fingerprint: RwLock::new(None),
             owned: RwLock::new(HashSet::new()),
             snapshot: RwLock::new(Snapshot::default()),
+            first_look: tokio::sync::watch::Sender::new(false),
             pending: PendingStore::new(),
             rules: crate::pending::rules::Rules::load(data_dir),
             hub: Hub::new(),
@@ -327,6 +331,15 @@ impl Inner {
 
     pub async fn is_owned(&self, id: &str) -> bool {
         self.owned.read().await.contains(id)
+    }
+
+    /// Waits until the monitor has read the sessions once since Mother Claude
+    /// started. Before, it knows none, and whatever goes on with one by itself
+    /// (a scheduled prompt, a pause that ends, a team's roles) would take it for
+    /// gone.
+    pub async fn sessions_read(&self) {
+        let mut read = self.first_look.subscribe();
+        let _ = read.wait_for(|done| *done).await;
     }
 
     /// One session from the current snapshot.

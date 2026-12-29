@@ -1335,7 +1335,9 @@ a mini-app are not followed, as in any run.
 The launcher's loop (`orchestration::launcher::tick`, every 3 s and on every
 board change) goes over every running team:
 
-1. **Reconcile**: a role session whose process ended is marked stopped.
+1. **Reconcile**: a role session whose process ended is marked stopped. The
+   first pass waits until Mother Claude has read the sessions once since it
+   started (`Inner::sessions_read`).
 2. **The lead** starts when it never ran and autostarts, when a board notice
    or a goal it has not heard of waits for it, or when someone asked for it.
    One that rests (5 below) starts again at its next move (*Whose move it
