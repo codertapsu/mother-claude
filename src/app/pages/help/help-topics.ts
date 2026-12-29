@@ -2785,7 +2785,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Claude gets the exit code, how long it took and the last 64 KiB of what it printed. A run longer than 10 minutes answers that it is still running, and Claude waits again.',
           'All it printed stays a day on the computer that ran it, and Claude can read it page by page.',
-          'Files it made are listed with their sizes. Claude can bring one, up to 64 MiB, into the project under `.mother-claude/artifacts/`, which git ignores, until the next run resets the work folder.',
+          'Files it made are listed with their sizes. Claude can bring one, up to 64 MiB, into the project under `.mother-claude/artifacts/`, which git ignores, for a day after the run.',
         ],
       },
       {

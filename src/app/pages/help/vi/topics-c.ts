@@ -1027,7 +1027,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Claude nhận mã thoát, thời gian chạy và 64 KiB cuối của những gì đã in ra. Lần chạy dài hơn 10 phút sẽ trả lời là vẫn đang chạy, và Claude chờ tiếp.',
           'Toàn bộ những gì đã in ra được giữ một ngày trên máy đã chạy lệnh, và Claude có thể đọc từng trang.',
-          'Các tệp lệnh tạo ra được liệt kê kèm kích thước. Claude có thể đưa một tệp, tối đa 64 MiB, vào dự án trong `.mother-claude/artifacts/`, thư mục mà git bỏ qua, cho đến khi lần chạy tiếp theo đặt lại thư mục làm việc.',
+          'Các tệp lệnh tạo ra được liệt kê kèm kích thước. Claude có thể đưa một tệp, tối đa 64 MiB, vào dự án trong `.mother-claude/artifacts/`, thư mục mà git bỏ qua, trong vòng một ngày sau lần chạy.',
         ],
       },
       {

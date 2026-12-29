@@ -1265,6 +1265,29 @@ async fn files_a_run_makes_are_listed_and_brought_into_the_project_where_git_ign
     // git ignores it: the session's status is its own.
     let status = git(&w.r.a, &["status", "--porcelain", "-uall"]);
     assert!(!status.contains(".mother-claude"), "{status}");
+    // Another run takes the work folder, and makes a file of that name: the
+    // first one's can be fetched all the same, for as long as its output.
+    std::fs::remove_file(&here).unwrap();
+    let r = w
+        .run(
+            json!({
+                "machine": w.b_name(),
+                "command": "echo another one > made.txt",
+                "artifacts": "made.txt",
+            }),
+            "allow",
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    assert_ne!(std::fs::read(folder.join("made.txt")).unwrap(), made);
+    let f =
+        w.a.tool(
+            "machine_output",
+            json!({ "id": id, "artifact": "made.txt" }),
+        )
+        .await;
+    assert!(!is_error(&f), "{}", text(&f));
+    assert_eq!(std::fs::read(&here).unwrap(), made, "still the first one's");
     // Only a listed file comes.
     let f =
         w.a.tool("machine_output", json!({ "id": id, "artifact": "a.txt" }))

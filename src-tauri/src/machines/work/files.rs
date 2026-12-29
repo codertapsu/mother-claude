@@ -205,6 +205,56 @@ pub fn find(top: &Path, globs: &[String], since: SystemTime, most: Most) -> Foun
     Found { files, note }
 }
 
+/// The folder in a run's own that has the files it listed, once its work
+/// folder went to another run ([`keep`]).
+pub const KEPT: &str = "files";
+/// What a run's listed files may take there together (a check's: what it may
+/// bring back, [`MAX_BYTES`]).
+pub const KEPT_BYTES: u64 = 512 << 20;
+
+/// Copies the files `listed` that `folder` has into `to`, by their paths,
+/// before `folder` is set to other code: each as it was listed — of the same
+/// size, and not touched since `ended` — none larger than `each`, and as many
+/// as fit in `all` together. `to` is there once all of them are: whoever
+/// fetches one meanwhile gets it from `folder`. How many it has now (blocking).
+pub fn keep(
+    folder: &Path,
+    to: &Path,
+    listed: &[Artifact],
+    ended: SystemTime,
+    each: u64,
+    all: u64,
+) -> usize {
+    // (What an earlier try left, as Mother Claude was closed.)
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    let (mut room, mut kept) = (all, 0);
+    for a in listed.iter().filter(|a| a.size <= each) {
+        let Some(path) = inside(folder, &a.path).filter(|_| a.size <= room) else {
+            continue;
+        };
+        let as_listed = std::fs::symlink_metadata(&path).is_ok_and(|m| {
+            let since = touched(&m).is_some_and(|t| t > ended + COARSE);
+            m.len() == a.size && !since
+        });
+        let there = part.join(&a.path);
+        let made = as_listed
+            && there
+                .parent()
+                .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::copy(&path, &there).is_ok();
+        if made {
+            room -= a.size;
+            kept += 1;
+        }
+    }
+    if kept > 0 && std::fs::rename(&part, to).is_ok() {
+        return kept;
+    }
+    let _ = std::fs::remove_dir_all(&part);
+    0
+}
+
 /// Why a team's check does not run on this computer now, or `needs` bytes
 /// more are not kept here: its disk is nearly full.
 pub(crate) fn no_room(state: &AppState, needs: u64) -> Option<String> {
@@ -264,6 +314,44 @@ mod tests {
         let f = top.join(rel);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, vec![b'x'; size]).unwrap();
+    }
+
+    /// Before a work folder goes to other code, what a run listed is copied as
+    /// it was listed, and no more than there is room for.
+    #[test]
+    fn a_runs_files_are_kept_as_they_were_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, to) = (dir.path().join("work"), dir.path().join("kept"));
+        for (rel, size) in [("out/a.png", 10), ("b.txt", 5), ("big.bin", 900)] {
+            put(&folder, rel, size);
+        }
+        let listed = |files: &[(&str, u64)]| -> Vec<Artifact> {
+            let of = |(path, size): &(&str, u64)| Artifact {
+                path: path.to_string(),
+                size: *size,
+            };
+            files.iter().map(of).collect()
+        };
+        let all = listed(&[("out/a.png", 10), ("b.txt", 5), ("big.bin", 900)]);
+        let now = SystemTime::now();
+        // (Part of an earlier try: none of this one's.)
+        let part = dir.path().join("kept.part");
+        put(&part, "old.txt", 3);
+        assert_eq!(keep(&folder, &to, &all, now, 100, 1000), 2);
+        assert!(!part.exists() && !to.join("old.txt").exists());
+        assert_eq!(std::fs::read(to.join("out/a.png")).unwrap().len(), 10);
+        assert!(to.join("b.txt").is_file() && !to.join("big.bin").exists());
+        // Not one that another run wrote since, whatever its size, one that is
+        // another now, one that is gone, nor one from outside.
+        let to = dir.path().join("none");
+        let before = now - Duration::from_secs(60);
+        assert_eq!(keep(&folder, &to, &all, before, 1000, 1000), 0);
+        let others = listed(&[("b.txt", 6), ("c.txt", 1), ("../kept/b.txt", 5)]);
+        assert_eq!(keep(&folder, &to, &others, now, 1000, 1000), 0);
+        assert!(!to.exists());
+        // As many as fit.
+        assert_eq!(keep(&folder, &to, &all, now, 1000, 905), 2);
+        assert!(to.join("out/a.png").is_file() && !to.join("big.bin").exists());
     }
 
     /// A run that begins in a minute: what is there now is an earlier

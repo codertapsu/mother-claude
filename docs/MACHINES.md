@@ -949,8 +949,10 @@ or add the shared folder it is under.
   `machine_output` with `"artifact": "target/release/app.exe"` brings one,
   up to 64 MiB, into the session's project under
   `.mother-claude/artifacts/<run>/`, where a `.gitignore` keeps git from
-  seeing it. A file can be fetched until the next run resets the work
-  folder.
+  seeing it. The files can be fetched for a day, as the output can be read:
+  when another run takes the work folder, they are copied beside that output
+  first (each up to 64 MiB, 512 MiB together; not while that computer's disk is
+  nearly full).
 
 On the session's page, a run is a background task of the session that
 asked (**Agents**, on top while it runs), labelled with its command and
@@ -1503,8 +1505,11 @@ slow relay.
   `.zprofile`, not `.zshrc`: put the `PATH` lines your tools need there
   (nvm, pyenv, …). On Windows, a run gets the `PATH` Mother Claude started
   with: restart it after installing a tool.
-- **"Another run used the work folder since: run it again to get the
-  file."** The next run reset the work folder. Run the command again and
+- **"Another run used the work folder since, and this file could not be
+  kept: run it again to get it."** What a run listed is kept beside its
+  output for a day when the next run takes the work folder: files of up to
+  64 MiB each and 512 MiB together, while that computer's disk has room. This
+  one was more than that, or had changed since. Run the command again and
   fetch the file before another run starts.
 - **"Update Mother Claude on DESKTOP-PC: it does not take tasks from other
   computers yet."** Its Mother Claude is older: update it there.

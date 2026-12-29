@@ -790,6 +790,40 @@ async fn until_true(rx: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+/// What the runs before `next` listed in its work folder goes beside their
+/// output before the folder is set to other code: whoever asked for the files
+/// has as long to fetch them (a day). Copied, as what is built there next may
+/// build on them; not while the disk is nearly full.
+async fn keep_made(state: &AppState, next: &RunRecord) {
+    let work = &state.machines.work;
+    for run in work.all() {
+        let r = run.record();
+        let its = r.direction == Direction::In && r.work == next.work && r.id != next.id;
+        let Some(ended_at) = r.ended_at.filter(|_| its && !r.artifacts.is_empty()) else {
+            continue;
+        };
+        let to = work.run_dir(&r.id).map(|d| d.join(files::KEPT));
+        let Some(to) = to.filter(|to| !to.exists() && !work.reset_since(&r.work, ended_at)) else {
+            continue;
+        };
+        let (each, all) = match r.wanted.is_empty() {
+            true => (MAX_ARTIFACT, files::KEPT_BYTES),
+            false => (files::MAX_BYTES, files::MAX_BYTES),
+        };
+        let size: u64 = r.artifacts.iter().map(|a| a.size).sum();
+        if files::no_room(state, size.min(all)).is_some() {
+            continue;
+        }
+        let ended = std::time::UNIX_EPOCH + Duration::from_millis(ended_at.max(0) as u64);
+        let kept = tokio::task::spawn_blocking(move || {
+            files::keep(Path::new(&r.folder), &to, &r.artifacts, ended, each, all)
+        });
+        if let Ok(kept @ 1..) = kept.await {
+            tracing::info!(run = %run.id, kept, "kept the files a run listed");
+        }
+    }
+}
+
 /// The run itself: its work folder's turn, the folder set to the
 /// snapshot, the command in this computer's shell, the files its glob
 /// names, the record kept and audited.
@@ -818,6 +852,7 @@ async fn runner(state: AppState, run: Arc<Run>, snap: String) {
     };
     run.update(|r| r.state = RunState::Preparing);
     publish(&state);
+    keep_made(&state, &r).await;
     let git = state.machines.moves.git();
     let (g, checkout, folder) = (
         git.clone(),
@@ -1138,18 +1173,24 @@ fn artifact_path(state: &AppState, run: &Run, rel: &str) -> ApiResult<(PathBuf, 
             "The run listed no such file.",
         ));
     }
-    if state
-        .machines
-        .work
-        .reset_since(&r.work, r.ended_at.unwrap_or(0))
-    {
-        return Err(ApiError::conflict(
+    let work = &state.machines.work;
+    let kept = work.run_dir(&r.id).map(|d| d.join(files::KEPT));
+    let kept = kept.filter(|k| k.is_dir());
+    let used = kept.is_some() || work.reset_since(&r.work, r.ended_at.unwrap_or(0));
+    let gone = || match used {
+        true => ApiError::conflict(
             "artifact_gone",
-            "Another run used the work folder since: run it again to get the file.",
-        ));
-    }
-    let gone = || ApiError::not_found("artifact_gone", "The file is not there any more.");
-    let path = files::inside(Path::new(&r.folder), rel).ok_or_else(gone)?;
+            "Another run used the work folder since, and this file could not be kept: run it \
+             again to get it.",
+        ),
+        false => ApiError::not_found("artifact_gone", "The file is not there any more."),
+    };
+    let folder = match (kept, used) {
+        (Some(kept), _) => kept,
+        (None, true) => return Err(gone()),
+        (None, false) => PathBuf::from(&r.folder),
+    };
+    let path = files::inside(&folder, rel).ok_or_else(gone)?;
     let meta = std::fs::symlink_metadata(&path).map_err(|_| gone())?;
     // A team's check brings larger ones, as many as it may in all.
     if r.wanted.is_empty() && meta.len() > MAX_ARTIFACT {
