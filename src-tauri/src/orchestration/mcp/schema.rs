@@ -67,7 +67,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 found beyond the task it holds (parent), which waits until the lead or the user \
                 accepts it — propose such work rather than doing it on the side. A proposal is \
                 for its task's goal unless it names another and never more urgent than that \
-                task; a role has at most 5 waiting. Returns the task with its number."
+                task; a role has at most 5 waiting. The answer has its number and, when it waits, \
+                for what."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -119,7 +120,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "task_get".into(),
             title: Some("Read a task".into()),
-            description: "One task's whole packet (goal, acceptance criteria, files, \
+            description: "One task whole, where the other tools answer with it in short: its \
+                packet (goal, acceptance criteria, files, \
                 constraints), its progress notes, result, verdicts and history, and the brief \
                 of the goal it is for."
                 .into(),
@@ -427,7 +429,8 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Lead only. The goals the board's work is for (the user's brief for \
                 the team is one). Without id, set a new goal: title, brief (what it is for and \
                 what done looks like), planRef (where its plan is written in the repository). \
-                With only id, read a goal, its tasks and its rulings. With id and what \
+                With only id, read a goal whole, its tasks and its rulings (a change answers \
+                with it in short). With id and what \
                 changes, change it: status active once its task packets are written (each names it with goalId; \
                 its tasks wait until then, and when your user approves the team's plans this \
                 asks them: they approve it or send it back), done once its tasks have ended \

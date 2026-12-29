@@ -158,6 +158,23 @@ impl Fixture {
         mcp::registry().call(name, ctx, args).await.unwrap()
     }
 
+    /// The task an answer names, whole, as the board has it (an answer says
+    /// it in short).
+    fn kept(&self, out: &Value) -> Value {
+        let id = out["task"]["id"].as_u64().expect("an answer with its task");
+        let boards = &self.st.teams.boards;
+        let task = boards.read(&self.project(), |b| b.get(id).cloned());
+        serde_json::to_value(task.expect("a task of this board")).unwrap()
+    }
+
+    /// The goal an answer names, whole, as the board has it.
+    fn kept_goal(&self, out: &Value) -> Value {
+        let id = out["goal"]["id"].as_u64().expect("an answer with its goal");
+        let boards = &self.st.teams.boards;
+        let goal = boards.read(&self.project(), |b| b.goal(id).cloned());
+        serde_json::to_value(goal.expect("a goal of this board")).unwrap()
+    }
+
     fn log(&self) -> Vec<Value> {
         std::fs::read_to_string(self.project.join("fake-claude.log"))
             .unwrap_or_default()
@@ -592,10 +609,10 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .await,
     );
     assert_eq!(done["task"]["status"], "review");
-    assert_eq!(done["task"]["review"]["stage"], "reviewer", "{done}");
+    assert_eq!(done["task"]["stage"], "reviewer", "{done}");
     // Its folder is no git repository: nothing was read there, and its
     // diff is the files it named.
-    assert!(done["task"].get("work").is_none(), "{}", done["task"]);
+    assert!(f.kept(&done).get("work").is_none(), "{}", f.kept(&done));
     let diff = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t1 })).await);
     assert_eq!(diff["git"], false, "{diff}");
     assert_eq!(diff["changedFiles"], json!(["src/app/login.ts"]));
@@ -638,7 +655,7 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         )
         .await,
     );
-    assert_eq!(passed["task"]["review"]["stage"], "lead", "{passed}");
+    assert_eq!(passed["task"]["stage"], "lead", "{passed}");
     // The lead's move now: its own stage.
     let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
     let moves = status["yourMoves"].as_array().unwrap();
@@ -1713,7 +1730,7 @@ async fn reviewer_passes(f: &Fixture, team: &str, id: u64) -> String {
         )
         .await,
     );
-    assert_eq!(out["task"]["review"]["stage"], "lead", "{out}");
+    assert_eq!(out["task"]["stage"], "lead", "{out}");
     reviewer
 }
 
@@ -1843,7 +1860,7 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
     );
     assert_eq!(done["task"]["status"], "review");
     assert_eq!(
-        done["task"]["work"],
+        f.kept(&done)["work"],
         json!({ "base": first, "head": head }),
         "where it started and ended, nothing left out"
     );
@@ -1966,8 +1983,9 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
         .await,
     );
     assert_eq!(failed["task"]["status"], "failed");
-    assert_eq!(failed["task"]["work"]["dirty"], true);
-    assert_eq!(failed["task"]["work"]["base"], merged.as_str(), "{failed}");
+    let work = &f.kept(&failed)["work"];
+    assert_eq!(work["dirty"], true);
+    assert_eq!(work["base"], merged.as_str(), "{work}");
     let d = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t2 })).await);
     assert_eq!(d["files"], json!([]), "nothing committed");
     assert_eq!(d["uncommitted"], true);
@@ -2070,14 +2088,22 @@ async fn a_finished_task_says_what_it_changed_as_mother_claude_read_it() {
     );
     assert_eq!(done["task"]["status"], "review", "{done}");
     assert_eq!(
-        done["task"]["result"]["changedFiles"],
+        f.kept(&done)["result"]["changedFiles"],
         json!(["src/app/form.ts"])
     );
     assert_eq!(
-        done["task"]["result"]["changed"],
+        f.kept(&done)["result"]["changed"],
         json!({
             "files": 3, "added": 3, "removed": 1,
             "names": ["package-lock.json", "src/app/form.ts", "src/app/login.ts"],
+            "outside": ["package-lock.json"], "outsideTotal": 1
+        })
+    );
+    // (Its role hears how much, and what is outside the files it was given.)
+    assert_eq!(
+        done["changed"],
+        json!({
+            "files": 3, "added": 3, "removed": 1,
             "outside": ["package-lock.json"], "outsideTotal": 1
         })
     );
@@ -2127,7 +2153,7 @@ async fn a_finished_task_says_what_it_changed_as_mother_claude_read_it() {
         .await,
     );
     assert_eq!(
-        done["task"]["result"]["changed"],
+        done["changed"],
         json!({ "files": 0, "added": 0, "removed": 0 })
     );
     wait_for("the lead hears it changed nothing", || {
@@ -2182,7 +2208,7 @@ async fn a_verdict_names_the_commit_it_read() {
         )
         .await,
     );
-    assert_eq!(done["task"]["work"]["head"], head.as_str(), "{done}");
+    assert_eq!(f.kept(&done)["work"]["head"], head.as_str(), "{done}");
     let project = f.st.teams.get(&team_id).unwrap().project;
     let review = || {
         f.st.teams.boards.read(&project, |b| {
@@ -2228,7 +2254,7 @@ async fn a_verdict_names_the_commit_it_read() {
         &f.tool(Some(&reviewer), "task_review", verdict(&head[..8]))
             .await,
     );
-    assert_eq!(out["task"]["review"]["stage"], "lead", "{out}");
+    assert_eq!(out["task"]["stage"], "lead", "{out}");
 
     // ── the user's verdict at the lead's stage ──
     let url = format!("/teams/{team_id}/tasks/{t1}/review");
@@ -7060,7 +7086,7 @@ async fn a_team_with_a_repository_of_its_own_is_reviewed_there() {
     assert!(at(Reviewer::Leading), "by the one that asked");
     let ok = json!({ "team": "pay", "goal": 1, "verdict": "approve", "head": second });
     let out = json_of(&here("task_review", ok).await);
-    assert_eq!(out["goal"]["review"]["state"], "approved", "{out}");
+    assert_eq!(out["goal"]["review"], "approved", "{out}");
     assert_eq!(
         out["next"],
         "Its lead finishes it there and closes it; then your task 1 is done."
@@ -7811,6 +7837,14 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
     );
     let whole = json_of(&f.tool(Some(&lead), "task_get", get).await);
     assert!(whole.get("goal").is_none(), "{whole}");
+    // What changes a task answers with it in short.
+    let note = json!({ "id": task_id, "note": "Half of it is in." });
+    let out = json_of(&f.tool(Some(&fe), "task_update", note).await);
+    assert_eq!(out["task"]["title"], "Login form", "{out}");
+    for long in ["goal", "progress", "history", "createdBy"] {
+        assert!(out["task"].get(long).is_none(), "{long}: {out}");
+    }
+    assert_eq!(f.kept(&out)["progress"][0]["text"], "Half of it is in.");
 
     // ── a goal the user adds while it runs reaches it once, whole ──
     let (s, g2) = f
@@ -7841,9 +7875,10 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
             json!({ "title": "Speed up the build", "brief": "Under a minute." }),
         )
         .await;
-    let g3 = json_of(&out)["goal"].clone();
-    assert_eq!(g3["id"], 3, "{g3}");
-    assert_eq!(g3["createdBy"], "lead (lead)");
+    let g3 = json_of(&out);
+    assert_eq!(g3["goal"]["id"], 3, "{g3}");
+    assert!(g3["goal"].get("brief").is_none(), "in short: {g3}");
+    assert_eq!(f.kept_goal(&g3)["createdBy"], "lead (lead)");
     assert_eq!(slot("lead").goals_told, [1, 2, 3]);
     launcher::tick(&f.st).await;
     launcher::tick(&f.st).await;
@@ -7927,7 +7962,7 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
         .await,
     );
     assert_eq!(done["goal"]["status"], "done", "{done}");
-    assert_eq!(done["goal"]["report"], "Builds in 40 s.");
+    assert_eq!(f.kept_goal(&done)["report"], "Builds in 40 s.");
     // A worker sets no goal.
     let fe = f
         .role_session(&team_id, "frontend")
@@ -8572,7 +8607,7 @@ async fn a_worker_proposes_a_task_and_the_lead_accepts_it() {
     );
     let p = made["task"]["id"].as_u64().unwrap();
     assert_eq!(made["task"]["proposedBy"], "frontend", "{made}");
-    assert_eq!(made["task"]["parent"], form);
+    assert_eq!(f.kept(&made)["parent"], form);
     assert_eq!(
         made["task"]["priority"], 2,
         "never above the task it comes from"
@@ -8603,13 +8638,11 @@ async fn a_worker_proposes_a_task_and_the_lead_accepts_it() {
     let out = f.tool(Some(&fe), "task_update", accept.clone()).await;
     assert!(error_of(&out).contains("not yours"), "{}", error_of(&out));
     let accepted = json_of(&f.tool(Some(&lead), "task_update", accept).await);
-    assert!(accepted["task"].get("wait").is_none(), "{accepted}");
+    assert!(accepted["task"].get("blocked").is_none(), "{accepted}");
+    let kept = f.kept(&accepted);
+    assert!(kept.get("wait").is_none(), "{kept}");
     assert_eq!(
-        accepted["task"]["history"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()["action"],
+        kept["history"].as_array().unwrap().last().unwrap()["action"],
         "accepted"
     );
     // The backend starts with it, and the frontend hears.
@@ -8738,7 +8771,7 @@ async fn with_plans_the_user_approves_an_accepted_proposal_names_its_goal() {
         )
         .await,
     );
-    assert_eq!(accepted["task"]["wait"]["kind"], "goal", "{accepted}");
+    assert_eq!(f.kept(&accepted)["wait"]["kind"], "goal", "{accepted}");
     assert_eq!(
         accepted["task"]["blocked"],
         "Waits for the plan of goal 1 to be approved."
@@ -9494,7 +9527,7 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
         )
         .await,
     );
-    assert_eq!(out["task"]["wait"]["need"], "decision", "{out}");
+    assert_eq!(f.kept(&out)["wait"]["need"], "decision", "{out}");
     let heard = format!(
         "[Mother Claude · board] Task {t1} (frontend) needs a decision: «Email or username?»."
     );
@@ -9614,7 +9647,7 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
     );
     assert_eq!(done["task"]["status"], "review", "{done}");
     assert_eq!(
-        done["task"]["result"]["concerns"],
+        f.kept(&done)["result"]["concerns"],
         json!(["No rate limit yet"])
     );
     wait_for("the lead hears it with its concerns", || {
@@ -9759,7 +9792,7 @@ async fn a_worker_answers_each_acceptance_criterion_and_done_needs_them_all() {
     );
     assert_eq!(done["task"]["status"], "review", "{done}");
     assert_eq!(
-        done["task"]["result"]["acceptance"],
+        f.kept(&done)["result"]["acceptance"],
         json!([
             { "item": 1, "status": "passed", "note": "Tried a wrong password" },
             { "item": 2, "status": "failed", "note": "1 test fails: login.spec.ts" }
@@ -9815,7 +9848,10 @@ async fn a_worker_answers_each_acceptance_criterion_and_done_needs_them_all() {
         .await,
     );
     assert_eq!(done["task"]["status"], "review", "{done}");
-    assert!(done["task"]["result"].get("acceptance").is_none(), "{done}");
+    assert!(
+        f.kept(&done)["result"].get("acceptance").is_none(),
+        "{done}"
+    );
 }
 
 /// Wait until session `id` sits quiet between turns (`teams::quiet`).
@@ -10223,7 +10259,7 @@ async fn the_lead_and_the_user_record_rulings_the_board_keeps() {
         )
         .await,
     );
-    let last = out["task"]["history"].as_array().unwrap().last().cloned();
+    let last = f.kept(&out)["history"].as_array().unwrap().last().cloned();
     assert_eq!(last.unwrap()["action"], "ruling", "{out}");
     let heard = format!(
         "[Mother Claude · board] Task {t1}: lead (lead) ruled: «Email sign-in only (why: No \
@@ -10444,7 +10480,7 @@ async fn a_finished_task_goes_through_review_stages_never_to_the_role_that_did_i
         .await,
     );
     assert_eq!(done["task"]["status"], "review", "{done}");
-    assert_eq!(done["task"]["review"]["stage"], "peer");
+    assert_eq!(done["task"]["stage"], "peer");
     assert!(
         done["next"]
             .as_str()
@@ -10506,7 +10542,10 @@ async fn a_finished_task_goes_through_review_stages_never_to_the_role_that_did_i
         .await,
     );
     assert_eq!(sent["task"]["status"], "todo", "{sent}");
-    assert_eq!(sent["verdict"]["by"], "impl-b");
+    assert_eq!(
+        sent["verdict"], "changes at stage peer (1 finding, 1 critical)",
+        "in short: it wrote it itself"
+    );
     assert!(
         sent["next"]
             .as_str()
@@ -10571,7 +10610,7 @@ async fn a_finished_task_goes_through_review_stages_never_to_the_role_that_did_i
         )
         .await,
     );
-    assert_eq!(passed["task"]["review"]["stage"], "final", "{passed}");
+    assert_eq!(passed["task"]["stage"], "final", "{passed}");
     wait_for("the lead's notice", || {
         f.messages(&lead).iter().any(|m| {
             m.contains(
@@ -10738,7 +10777,6 @@ async fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a
     // Round 1 is its role's last (maxRounds 1): a new session takes it.
     let sent = sent_back_by_peer(&f, &project, &a1, 2).await;
     assert_eq!(sent["task"]["status"], "todo", "{sent}");
-    assert_eq!(sent["task"]["review"]["fresh"], true, "{sent}");
     assert!(
         sent["next"]
             .as_str()
@@ -10788,7 +10826,11 @@ async fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a
 
     // Round 2, the new session's: another new one, a step higher again.
     let sent = sent_back_by_peer(&f, &project, &a2, 3).await;
-    assert_eq!(sent["task"]["review"]["fresh"], true, "{sent}");
+    let next = sent["next"].as_str().unwrap();
+    assert!(
+        next.contains("a new session of its role takes it over"),
+        "{sent}"
+    );
     tick_until(&f.st, "a third session for impl-a", || {
         session_of("impl-a").is_some_and(|s| s != a2)
     })
@@ -10813,8 +10855,9 @@ async fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a
     // Round 3, after two new sessions: it waits for the lead's ruling.
     let sent = sent_back_by_peer(&f, &project, &a3, 4).await;
     assert_eq!(sent["task"]["status"], "review", "{sent}");
-    assert_eq!(sent["task"]["review"]["needsRuling"], true, "{sent}");
-    assert_eq!(sent["task"]["review"]["reviewer"], "lead", "{sent}");
+    let review = &f.kept(&sent)["review"];
+    assert_eq!(review["needsRuling"], true, "{review}");
+    assert_eq!(review["reviewer"], "lead", "{review}");
     assert!(
         sent["next"]
             .as_str()
@@ -11049,9 +11092,8 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
         .await,
     );
     assert_eq!(done["task"]["status"], "review", "{done}");
-    assert_eq!(done["task"]["gate"]["state"], "queued", "{done}");
     assert!(
-        done["task"]["result"].get("gatePassed").is_none(),
+        f.kept(&done)["result"].get("gatePassed").is_none(),
         "Mother Claude's run decides: {done}"
     );
     let next = done["next"].as_str().unwrap();
@@ -11388,7 +11430,8 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
             .await
             .unwrap();
         let done = json_of(&out);
-        assert_eq!(done["task"]["gate"]["state"], "queued", "{done}");
+        let next = done["next"].as_str().unwrap();
+        assert!(next.starts_with("Mother Claude runs "), "{done}");
     }
     let next = |id: u64| {
         task(id).and_then(|t| t.gate).map(|g| {
@@ -11492,7 +11535,6 @@ async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
         )
         .await,
     );
-    assert_eq!(done["task"]["gate"]["thenDone"], true, "{done}");
     assert!(
         done["next"]
             .as_str()
@@ -11808,7 +11850,7 @@ async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() 
         )
         .await,
     );
-    assert_eq!(out["goal"]["base"], first.as_str(), "{out}");
+    assert_eq!(f.kept_goal(&out)["base"], first.as_str(), "{out}");
     // A pull request is named when a goal closes, never before.
     let out = f
         .tool(
@@ -11918,7 +11960,10 @@ async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() 
         .await,
     );
     assert_eq!(out["goal"], 1, "{out}");
-    assert_eq!(out["verdict"]["verdict"], "changes", "{out}");
+    assert_eq!(
+        out["verdict"], "changes at stage check (1 finding, 1 important)",
+        "{out}"
+    );
     assert!(
         out["next"]
             .as_str()
@@ -12079,7 +12124,7 @@ async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() 
     let tip = git(&f.project, &["rev-parse", "HEAD"]);
     let out = json_of(&f.tool(Some(&lead), "team_goal", close).await);
     assert_eq!(out["goal"]["status"], "done", "{out}");
-    let fin = &out["goal"]["finish"];
+    let fin = &f.kept_goal(&out)["finish"];
     assert_eq!(
         (
             fin["step"].as_str(),
@@ -12101,6 +12146,7 @@ async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() 
         "merged into main at {}, which Mother Claude checked",
         short(&c2)
     );
+    assert_eq!(out["note"], format!("Closed: {line}."), "{out}");
     assert!(goal()
         .history
         .iter()
@@ -13446,7 +13492,7 @@ async fn what_needs_you_lists_what_each_running_team_waits_for() {
         )
         .await,
     );
-    assert_eq!(done["task"]["review"]["stage"], "yours", "{done}");
+    assert_eq!(done["task"]["stage"], "yours", "{done}");
 
     // ── a question the lead passed on to you ──
     let (t2, be) = task_for(&f, &team_id, &lead, "backend", "Payments").await;
@@ -14985,7 +15031,7 @@ async fn the_lead_asks_questions_on_a_goal_and_hears_each_answer() {
         &f.tool(Some(&lead), "team_goal", json!({ "id": 1, "ask": ask }))
             .await,
     );
-    assert_eq!(asked["goal"]["questions"][1]["id"], 2, "{asked}");
+    assert_eq!(asked["goal"]["questions"], 2, "both wait: {asked}");
     assert!(asked["goal"].get("askedAt").is_none(), "{asked}");
     let note = asked["note"].as_str().unwrap();
     assert!(
@@ -15215,7 +15261,7 @@ async fn a_task_delivers_the_files_it_names() {
         .await;
     let t1 = json_of(&out)["task"]["id"].as_u64().unwrap();
     assert_eq!(
-        json_of(&out)["task"]["deliverables"],
+        f.kept(&json_of(&out))["deliverables"],
         json!(["docs/login.md", "README.md"])
     );
     // A path that leaves its role's folder is refused.
@@ -15286,10 +15332,10 @@ async fn a_task_delivers_the_files_it_names() {
     assert_eq!(done["task"]["status"], "review", "{done}");
     let blob = git(&wt, &["rev-parse", "HEAD:docs/login.md"]);
     assert_eq!(
-        done["task"]["result"]["delivered"][0],
+        done["delivered"][0],
         json!({ "path": "docs/login.md", "state": "ok", "bytes": 16, "blob": blob })
     );
-    assert_eq!(done["task"]["result"]["delivered"][1]["state"], "ok");
+    assert_eq!(done["delivered"][1]["state"], "ok");
     // Read from the task, by the phone too: as the commit held it, whatever
     // the worktree holds since.
     std::fs::write(wt.join("docs/login.md"), "Not delivered.\n").unwrap();
@@ -15374,7 +15420,7 @@ async fn a_task_delivers_the_files_it_names() {
         )
         .await,
     );
-    let found = &done["task"]["result"]["delivered"][0];
+    let found = &done["delivered"][0];
     assert_eq!(found["state"], "ok", "{done}");
     assert_eq!(found["sha256"], sha256_of(&f.project.join("docs/plan.md")));
     assert!(found.get("blob").is_none(), "{found}");
@@ -15447,7 +15493,7 @@ async fn a_delivered_file_is_read_from_its_task() {
         .await,
     );
     assert!(
-        done["task"]["result"]["delivered"]
+        done["delivered"]
             .as_array()
             .unwrap()
             .iter()
@@ -16270,7 +16316,7 @@ async fn each_task_starts_from_the_teams_newest_code() {
     let out = json_of(&done(dev.clone(), logout).await);
     assert_eq!(out["task"]["status"], "done", "{out}");
     assert_eq!(
-        out["task"]["result"]["changed"]["names"],
+        f.kept(&out)["result"]["changed"]["names"],
         json!(["src/app/logout.ts"]),
         "the plan came in with the merge, and is not its work"
     );
@@ -16542,7 +16588,7 @@ async fn a_role_goes_on_with_other_work_while_a_task_of_its_is_reviewed() {
     std::fs::remove_file(&picking).unwrap();
     let out = done(dev.clone(), 3).await;
     assert_eq!(
-        out["task"]["result"]["changed"]["names"],
+        f.kept(&out)["result"]["changed"]["names"],
         json!(["sounds.ts"]),
         "its own change alone"
     );
@@ -16565,7 +16611,7 @@ async fn a_role_goes_on_with_other_work_while_a_task_of_its_is_reviewed() {
     commit_in(&wt, &[("form.ts", "form with its name\n")], "keep the name");
     let out = done(dev.clone(), 1).await;
     assert_eq!(
-        out["task"]["result"]["changed"]["names"],
+        f.kept(&out)["result"]["changed"]["names"],
         json!(["form.ts"]),
         "without the sounds"
     );
@@ -16792,7 +16838,7 @@ async fn a_team_that_wants_a_first_version_soon_is_reviewed_once_at_the_end() {
     );
     let active = json!({ "id": 1, "status": "active" });
     let out = json_of(&f.tool(Some(&lead), "team_goal", active).await);
-    assert_eq!(out["goal"]["base"], first.as_str(), "{out}");
+    assert_eq!(f.kept_goal(&out)["base"], first.as_str(), "{out}");
     let packet = |title: &str| json!({ "title": title, "goal": title, "role": "dev", "goalId": 1, "class": "implement" });
     let create = |title: &'static str| {
         let (f, lead) = (&f, lead.clone());
@@ -17776,7 +17822,7 @@ async fn the_lead_closes_a_goal_with_suggestions_its_user_reads() {
         .await,
     );
     assert_eq!(out["goal"]["status"], "done", "{out}");
-    let kept = &out["goal"]["suggestions"];
+    let kept = &f.kept_goal(&out)["suggestions"];
     assert_eq!(kept.as_array().map(Vec::len), Some(2), "{out}");
     assert_eq!(kept[0]["kind"], "charterAppend");
     assert_eq!(
@@ -18476,7 +18522,7 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
             .starts_with("Set aside until "),
         "{out}"
     );
-    assert_eq!(out["task"]["wait"]["kind"], "later", "{out}");
+    assert_eq!(f.kept(&out)["wait"]["kind"], "later", "{out}");
     assert_eq!(out["task"]["claimedBy"], json!(fe), "{out}");
     let (_, v) = f
         .call("GET", &format!("/teams/{team_id}"), &f.desktop(), None)
@@ -18570,7 +18616,7 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
     until_quiet(&f, &fe).await;
     let again = json!({ "id": t1, "later": "2h", "note": "the third one" });
     let out = json_of(&f.tool(Some(&fe), "task_update", again.clone()).await);
-    assert!(out["task"].get("look").is_none(), "{out}");
+    assert!(f.kept(&out).get("look").is_none(), "{out}");
     ripen();
     launcher::tick(&f.st).await;
     let said = format!("[Mother Claude · board] Look at task {t1} «Render the film» again: it was");
@@ -18665,7 +18711,11 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
     // Finished, nothing of it is left.
     let done = json!({ "id": t1, "summary": "The film", "outcome": "done" });
     let out = json_of(&f.tool(Some(&fe), "task_done", done).await);
-    assert!(out["task"].get("look").is_none() && out["task"].get("wait").is_none());
+    let kept = f.kept(&out);
+    assert!(
+        kept.get("look").is_none() && kept.get("wait").is_none(),
+        "{kept}"
+    );
 }
 
 /// Tools of other apps (docs/TEAMS.md "Tools of other apps"): the template

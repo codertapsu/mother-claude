@@ -3155,6 +3155,15 @@ out of the audit log.
 | `team_send` | everyone (`to: "all"`, `"<team>/lead"`: the lead) | write to another role, to the lead or to every role (*Team messages*); to the lead of another team of the application (*The leads of an application*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
 
+**An answer is short.** A tool that changes a task or a goal answers with it
+in short — the row `task_list` and `team_status` show — and with what comes
+next (`next`, `waits`, `note`), never with the whole again: whoever changed
+it knows what it wrote, and an answer stays in its conversation.
+`task_done` adds what Mother Claude read of the work (`changed`: how much,
+and what of it is outside the files the packet names; `delivered`),
+`task_review` the verdict in a line. `task_get` has a task whole, `team_goal`
+with only its id a goal.
+
 **What somebody writes is kept whole, or refused** (`board::fits`). Each text
 on the board has a length it may have, which the tools name (`maxLength`): a
 title 200 characters, a task's goal, a summary and a report 8,000, a goal's

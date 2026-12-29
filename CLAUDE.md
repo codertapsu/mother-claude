@@ -241,7 +241,10 @@ cut one without a word. What Mother Claude files itself (`Actor::System`,
 `Actor::Led`) is never refused; only its own quotes, in a packet or a notice,
 are shortened, with a "…" and what reads the whole, and what a role acts on is
 quoted whole. A board on an older computer still cuts: `host::cut_there`
-refuses it here. **A task's acceptance criteria are answered
+refuses it here. **An answer of a tool that
+changes a task or a goal is short** (`Task::row`, `mcp::goal_in`, and what
+comes next): never the whole again, which only `task_get` and a goal read by
+its id give. **A task's acceptance criteria are answered
 one by one** (`task_done` `acceptance`: passed, failed, blocked, notRun,
 the finisher's claim): `done` needs each passed, but only from a finisher
 whose conversation was told (`charter::knows_acceptance`, its slot's

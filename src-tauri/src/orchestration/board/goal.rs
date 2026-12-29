@@ -443,7 +443,7 @@ pub(super) fn finished(
 }
 
 /// How a goal's history says it closed.
-pub(super) fn finish_line(f: &Finished) -> String {
+pub fn finish_line(f: &Finished) -> String {
     let target = f.target.as_deref().unwrap_or("its target");
     let at = f
         .commit
@@ -1544,26 +1544,27 @@ impl Board {
 
     /// [`Self::goals_in_order`], each with its tasks counted.
     pub fn goal_rows(&self) -> Vec<GoalRow> {
-        self.goals_in_order()
-            .into_iter()
-            .map(|g| {
-                let of = || self.work_of(g.id);
-                let open = g.review.as_ref().filter(|r| r.state == FinalState::Open);
-                GoalRow {
-                    id: g.id,
-                    title: g.title.clone(),
-                    status: g.status,
-                    asked_at: g.asked_at,
-                    tasks: of().count(),
-                    open: of().filter(|t| !t.status.ended()).count(),
-                    done: of().filter(|t| t.status == TaskStatus::Done).count(),
-                    review: g.review.as_ref().map(|r| r.state),
-                    stage: open.map(|r| r.at.stage.clone()),
-                    questions: g.open_questions().count(),
-                    after: g.after.clone(),
-                }
-            })
-            .collect()
+        let goals = self.goals_in_order().into_iter();
+        goals.map(|g| self.goal_row(g)).collect()
+    }
+
+    /// `g` in short, its tasks counted.
+    pub fn goal_row(&self, g: &Goal) -> GoalRow {
+        let of = || self.work_of(g.id);
+        let open = g.review.as_ref().filter(|r| r.state == FinalState::Open);
+        GoalRow {
+            id: g.id,
+            title: g.title.clone(),
+            status: g.status,
+            asked_at: g.asked_at,
+            tasks: of().count(),
+            open: of().filter(|t| !t.status.ended()).count(),
+            done: of().filter(|t| t.status == TaskStatus::Done).count(),
+            review: g.review.as_ref().map(|r| r.state),
+            stage: open.map(|r| r.at.stage.clone()),
+            questions: g.open_questions().count(),
+            after: g.after.clone(),
+        }
     }
 
     /// Set a goal: the lead or the user (Mother Claude for a team's brief).

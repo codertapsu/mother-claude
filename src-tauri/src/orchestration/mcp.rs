@@ -345,7 +345,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     audit(state, &m, "create", change.task.id);
     let task = change.task.clone();
     super::delegation::on_change(state, &m.team.id, change).await;
-    let mut out = json!({ "task": task });
+    let mut out = json!({ "task": task.row() });
     if let Some(w) = &task.wait {
         let who = match task.goal_id {
             Some(g) => approver_of(state, &m.team, g),
@@ -497,6 +497,14 @@ async fn task_get(state: &AppState, m: Member, args: Value) -> Result<ToolOutput
     Ok(ToolOutput::json(out))
 }
 
+/// A goal of `team` as an answer that changed it says it: in short, with its
+/// tasks counted (`team_goal` with its id alone has it whole, as `task_get`
+/// has a task: whoever changed it knows what it wrote).
+fn goal_in(state: &AppState, team: &Team, goal: &super::board::Goal) -> super::board::GoalRow {
+    let row = |b: &super::board::Board| b.goal_row(goal);
+    state.teams.boards.read(&team.project, row)
+}
+
 /// Goal `g` as `task_get` gives it with a task of it, whose packet quotes it
 /// in short: its brief whole and, with the review of its whole change, the
 /// verdicts that one has had.
@@ -635,7 +643,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         .boards
         .read(&m.team.project, |b| b.get(id).cloned())
         .unwrap_or(task);
-    let mut out = json!({ "task": task });
+    let mut out = json!({ "task": task.row() });
     let holds = task.claimed_by.as_deref() == Some(m.session.as_str());
     if let Some(w) = task.aside().filter(|_| aside && holds) {
         let until = w.until.map(super::board::clock).unwrap_or_default();
@@ -908,7 +916,22 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             .to_string(),
         _ => "Wait for Mother Claude's next message.".to_string(),
     };
-    let mut out = json!({ "task": task, "next": next });
+    let mut out = json!({ "task": task.row(), "next": next });
+    // What Mother Claude read of its work, which its reviewer hears too: how
+    // much changed, what of it outside the files its packet names, and what it
+    // delivers.
+    if let Some(r) = &task.result {
+        if let Some(c) = &r.changed {
+            out["changed"] = json!(super::board::Changed {
+                names: Vec::new(),
+                from: Vec::new(),
+                ..c.clone()
+            });
+        }
+        if !r.delivered.is_empty() {
+            out["delivered"] = json!(r.delivered);
+        }
+    }
     if let Some(w) = &task.remote {
         out["yourWork"] = json!(match (&w.branch, &w.note) {
             _ if w.in_place => stays_there(w),
@@ -1061,7 +1084,7 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
                 .to_string(),
         };
         return Ok(ToolOutput::json(
-            json!({ "team": team.label, "goal": goal, "next": next }),
+            json!({ "team": team.label, "goal": goal_in(state, &team, &goal), "next": next }),
         ));
     }
     // A goal's final review task stands for its goal.
@@ -1137,8 +1160,8 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         false => format!("{next} Wait for Mother Claude's next message."),
     };
     Ok(ToolOutput::json(json!({
-        "task": task,
-        "verdict": task.verdicts.last(),
+        "task": task.row(),
+        "verdict": task.verdicts.last().map(super::board::verdict_line),
         "next": next.trim(),
     })))
 }
@@ -1169,7 +1192,7 @@ async fn goal_review(
     let next = super::delegation::final_next(&m.team, &goal, m.binding.lead);
     Ok(ToolOutput::json(json!({
         "goal": goal.id,
-        "verdict": goal.review.as_ref().and_then(|r| r.verdicts.last()),
+        "verdict": goal.review.as_ref().and_then(|r| r.verdicts.last()).map(super::board::verdict_line),
         "next": next,
     })))
 }
@@ -1497,7 +1520,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             said.push(format!("Withdrawn: {}.", questions_named(&withdrawn)));
         }
         return Ok(ToolOutput::json(
-            json!({ "goal": goal, "note": said.join(" ") }),
+            json!({ "goal": goal_in(state, &m.team, &goal), "note": said.join(" ") }),
         ));
     }
     let Some(id) = id else {
@@ -1545,7 +1568,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         heard(goal.id);
         audit_goal(state, &m, "create", goal.id);
         super::delegation::on_goal_change(state, &m.team.id, change).await;
-        let mut out = json!({ "goal": goal });
+        let mut out = json!({ "goal": goal_in(state, &m.team, &goal) });
         let mut said = Vec::new();
         if asked_active && goal.status == GoalStatus::Planning {
             said.push(format!(
@@ -1652,7 +1675,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     );
     super::delegation::on_goal_change(state, &m.team.id, change).await;
     super::delegation::on_changes(state, &m.team.id, settled).await;
-    let mut out = json!({ "goal": goal });
+    let mut out = json!({ "goal": goal_in(state, &m.team, &goal) });
     if !cancelled.is_empty() {
         out["cancelledTasks"] = json!(cancelled);
     }
@@ -1669,6 +1692,11 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         }
     }
     let mut said = Vec::new();
+    // How Mother Claude found its finish step: that a push lacks the approved
+    // commit is refused nowhere, so its lead hears it here.
+    if let Some(f) = goal.finish.as_ref().filter(|_| closed) {
+        said.push(format!("Closed: {}.", super::board::finish_line(f)));
+    }
     if suggested {
         said.push(
             "Your suggestions wait for your user on the goal: they change the team only if your \
@@ -1814,7 +1842,7 @@ async fn led_goal(
         .map_err(ToolError::invalid)?;
     audit_goal(state, m, &format!("team_{what}"), id);
     Ok(ToolOutput::json(
-        json!({ "team": team.label, "goal": goal }),
+        json!({ "team": team.label, "goal": goal_in(state, team, &goal) }),
     ))
 }
 
