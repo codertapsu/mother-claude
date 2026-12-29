@@ -1192,13 +1192,18 @@ def run_turn(msg):
         if said is None or ask_too:
             request = can_use_tool("Bash", tool_input)
             request["tool_use_id"] = tid
-            if 'rm -rf "$' in rest:
-                # What Claude Code asks about whatever the permission mode.
-                request["decision_reason_type"] = "safetyCheck"
-                request["decision_reason"] = ("Dangerous rm operation on possibly-empty variable path. "
-                                              "Pass a literal path, or guard the value with ${NAME:?}.")
+            behind = re.search(r'\brm\s+-\w+\s+("\$(\w+)"/\S*)', rest)
             if ruled:
-                request["matched_ask_rule"] = {"source": "userSettings", "tool_name": "Bash"}
+                request.update({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings",
+                                "server_policy_ask_only": False})
+            elif behind:
+                # What Claude Code asks about whatever the permission mode (2.1.358, word for word).
+                path, name = behind.groups()
+                request.update({"decision_reason_type": "safetyCheck", "decision_reason_code": "wide_removal",
+                                "classifier_approvable": False, "suppress_always_allow_rule": True,
+                                "decision_reason": (f"Dangerous rm operation on possibly-empty variable path: {path} "
+                                                    f"(empty variable can remove everything) in `{rest}` "
+                                                    f'(rewrite it as "${{{name}:?}}"/* or use a literal path)')})
             _, resp = ask(request)
             behavior = (resp or {}).get("behavior")
         log({"bash": tool_input["command"], "hook": said, "behavior": behavior,

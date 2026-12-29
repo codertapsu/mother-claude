@@ -16887,7 +16887,7 @@ async fn a_question_nobody_answers_holds_no_role_without_prompts() {
     let send = |session: &str| {
         let (st, session) = (f.st.clone(), session.to_string());
         async move {
-            let rm = "bash rm -rf \"$S\"";
+            let rm = "bash rm -rf \"$S\"/*";
             mother_claude_lib::claude::owned::send(&st, &session, rm, &[])
                 .await
                 .unwrap();
@@ -16946,7 +16946,7 @@ async fn a_question_nobody_answers_holds_no_role_without_prompts() {
     let message = said["message"].as_str().unwrap();
     assert!(
         message.contains("Nobody answered in 10 minutes")
-            && message.contains("guard the value with ${NAME:?}"),
+            && message.contains("rewrite it as \"${S:?}\"/* or use a literal path"),
         "{message}"
     );
     assert!(f.st.pending.list(&free).is_empty(), "its card is gone");
@@ -17093,7 +17093,7 @@ async fn a_team_whose_user_never_wants_to_be_asked_goes_on_by_itself() {
                 .unwrap();
         }
     };
-    let risky = || "bash rm -rf \"$S\"".to_string();
+    let risky = || "bash rm -rf \"$S\"/*".to_string();
     // The card of `session`, once it is up.
     let card = |session: &str| {
         let (st, session) = (f.st.clone(), session.to_string());

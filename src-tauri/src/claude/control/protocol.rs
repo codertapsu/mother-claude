@@ -230,7 +230,9 @@ fn truncate(s: &str, max: usize) -> String {
 /// (`SDKControlPermissionRequest` in Claude Code's SDK 0.3.354: a host that
 /// answers by itself is to take a call that carries `matched_ask_rule` for one
 /// whose user wants to be asked; `classifier_approvable` is there when one of its
-/// safety checks asks, in a part of a command too).
+/// safety checks asks, in a part of a command too). In Bypass permissions CLI
+/// 2.1.358 says `safetyCheck` of a removal that may take too much, `rule` of an
+/// ask rule, also where both ask, and `hook` of a hook.
 fn asked_by(req: &Value) -> AskedBy {
     let rule = req.get("matched_ask_rule").is_some_and(|r| !r.is_null());
     let person = req.get("requires_user_interaction") == Some(&Value::Bool(true));
@@ -628,6 +630,24 @@ mod tests {
                 AskedBy::Other,
             ),
             (json!({ "decision_reason_type": "rule" }), AskedBy::Rule),
+            // As CLI 2.1.358 sent them in Bypass permissions.
+            (
+                json!({ "decision_reason": "Dangerous rm operation on critical path: /Users/me",
+                        "decision_reason_type": "safetyCheck", "decision_reason_code": "wide_removal",
+                        "classifier_approvable": false, "suppress_always_allow_rule": true }),
+                AskedBy::Check,
+            ),
+            (
+                json!({ "decision_reason_type": "rule", "decision_reason_rule_source": "userSettings",
+                        "server_policy_ask_only": false }),
+                AskedBy::Rule,
+            ),
+            (
+                json!({ "decision_reason": "my hook asks", "decision_reason_type": "hook",
+                        "decision_reason_hook_event": "PreToolUse",
+                        "decision_reason_hook_source": "settings" }),
+                AskedBy::Hook,
+            ),
             // The rule rides beside the check's own words.
             (
                 json!({ "decision_reason_type": "safetyCheck", "matched_ask_rule": rule }),
