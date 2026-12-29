@@ -1153,8 +1153,14 @@ impl Charter<'_> {
     /// The files it may change.
     fn files(&self) -> String {
         let role = self.role;
+        // Claude Code tells its sessions to keep notes in a memory of its own.
+        let has_memory = !role.is_chatgpt();
         if role.read_only {
-            return "- You change no files: report what you find.\n".to_string();
+            let memory = match has_memory {
+                true => ", not even Claude Code's own memory",
+                false => "",
+            };
+            return format!("- You change no files{memory}: report what you find.\n");
         }
         let owns = self.team.owned_by(role);
         if role.paths.is_empty() && owns.is_empty() {
@@ -1164,9 +1170,19 @@ impl Charter<'_> {
             Some(p) => p.folder.clone(),
             None => self.team.base_of(role),
         };
-        let ask = match role.lead {
-            true => "ask your user",
-            false => "ask the lead",
+        let (ask, keep) = match role.lead {
+            true => (
+                "ask your user",
+                "on the board or in the project's own files",
+            ),
+            false => ("ask the lead", "in your result"),
+        };
+        let (memory, keep) = match has_memory {
+            true => (
+                ", to Claude Code's own memory too",
+                format!(", and put what is worth keeping {keep}"),
+            ),
+            false => ("", String::new()),
         };
         let only = match (role.paths.is_empty(), owns.is_empty()) {
             (false, false) => format!(
@@ -1181,8 +1197,8 @@ impl Charter<'_> {
             _ => format!("{} (relative to {base})", role.paths.join(", ")),
         };
         format!(
-            "- You may change only {only}. Mother Claude denies changes elsewhere: {ask} when \
-             another file needs one.\n"
+            "- You may change only {only}. Mother Claude denies changes elsewhere{memory}: {ask} \
+             when another file needs one{keep}.\n"
         )
     }
 
@@ -3336,8 +3352,8 @@ mod tests {
         ] {
             assert!(!offers(never) && !offers_role(never), "{never}");
         }
-        // It hears of no skill, which only Claude Code has, and how it
-        // changes a file; Claude's roles of its team hear who it is.
+        // It hears of no skill and no memory, which only Claude Code has, and
+        // how it changes a file; Claude's roles of its team hear who it is.
         let team = with_chatgpt();
         let writer = charter(&team, team.role("copywriter").unwrap());
         assert!(!writer.contains(&format!("{PLUGIN}:")), "{writer}");
@@ -3351,6 +3367,9 @@ mod tests {
             "{lead}"
         );
         assert!(!lead.contains("apply_patch"));
+        let memory = "Claude Code's own memory";
+        assert!(!writer.contains(memory) && !reader.contains(memory));
+        assert!(lead.contains(memory), "{lead}");
     }
 
     #[test]

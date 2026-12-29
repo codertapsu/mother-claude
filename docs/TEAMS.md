@@ -3432,6 +3432,11 @@ desktop; the team page counts them.
   not read.
 * **Nobody's**: `/dev/*`, Windows' `NUL` and, outside the role's base, the OS
   temp folders.
+* **Claude Code's own memory** (`<config dir>/projects/<folder>/memory/`), which
+  Claude Code has every session keep notes in, is refused as any file elsewhere.
+  The charter of a role with paths, or a read-only one, says so, and so does the
+  refusal: what is worth keeping goes in its result, in a message or in the
+  project's own files.
 * **What its own runs left** (`guard::but_leftovers`): in a copy of its own — its
   worktree, or its copy on another computer — a role may also change and delete
   what git ignores there, such as `build/`, though none of its paths names it: it

@@ -1004,6 +1004,21 @@ pub fn write_targets(cmd: &str, cwd: Option<&Parts>, home: Option<&Parts>, ps: b
 /// How a refusal starts when it is the team's limit, not the role's.
 const TEAM_OWNS: &str = "this team owns";
 
+/// Why Claude Code's own memory is refused: nobody can give a role that one.
+const MEMORY: &str = "Claude Code's own memory is not a role's to change";
+
+/// Whether `t` is in the memory Claude Code keeps for a project
+/// (`<config dir>/projects/<its folder>/memory/`), which its instructions have
+/// every session write to.
+fn claude_memory(t: &Parts) -> bool {
+    let folder = |name: &str| match t.windows {
+        true => name.get(1..3) == Some("--"),
+        false => name.starts_with('-'),
+    };
+    let is = |w: &[String]| t.same(&w[0], "projects") && folder(&w[1]) && t.same(&w[2], "memory");
+    t.comps.windows(3).any(is)
+}
+
 /// Why a path is outside a rule, or `None` when the rule allows it. Inside
 /// the role's base its globs decide (wherever the base is, a temp folder
 /// included); outside it, the temp folders and `/dev` are nobody's.
@@ -1129,7 +1144,8 @@ fn why_not(rule: &Rule, t: &Parts) -> Option<Denial> {
         target: t.display(),
     };
     if let Some(why) = outside(rule, t) {
-        return Some(denial(why));
+        let memory = claude_memory(t).then(|| MEMORY.to_string());
+        return Some(denial(memory.unwrap_or(why)));
     }
     // The symlink-resolved form must pass too (this machine's paths).
     let real = resolved_here(t)?;
@@ -1202,6 +1218,9 @@ pub fn message(rule: &Rule, tool: &str, d: &Denial) -> String {
     // A role whose lead team_send reaches writes to it; any role can say so
     // on its task.
     let ask = match (&rule.lead_name, &rule.leading) {
+        _ if d.reason == MEMORY => " Put what is worth keeping in your result, in a message or in \
+                                    the project's own files."
+            .to_string(),
         (Some(_), _) => {
             " If the change is needed, ask the lead (team_send, to: \"lead\") or say so with \
              task_update."
@@ -1847,6 +1866,49 @@ mod tests {
         // Temp folders and /dev belong to nobody.
         let tmp = json!({ "file_path": "/tmp/scratch.txt" });
         assert_eq!(check(&ro, "Write", &tmp, None, None), None);
+    }
+
+    #[test]
+    fn a_role_that_writes_to_claude_codes_memory_hears_where_its_notes_go() {
+        for (base, note, another) in [
+            (
+                "/Users/me/app",
+                "/Users/me/.claude/projects/-Users-me-app/memory/build.md",
+                "/Users/me/projects/game/memory/build.md",
+            ),
+            (
+                r"C:\Users\Me\App",
+                r"c:\Users\Me\.claude\projects\C--Users-Me-App\memory\MEMORY.md",
+                r"C:\Users\Me\projects\game\memory\build.md",
+            ),
+        ] {
+            let worker = rule(base, &["src/**"]);
+            let lead = Rule {
+                lead_name: None,
+                ..worker.clone()
+            };
+            let reader = Rule {
+                read_only: true,
+                ..worker.clone()
+            };
+            let say = |r: &Rule, p: &str| {
+                let write = json!({ "file_path": p, "content": "x" });
+                message(r, "Write", &check(r, "Write", &write, None, None).unwrap())
+            };
+            for r in [&worker, &lead, &reader] {
+                assert_eq!(
+                    say(r, note),
+                    "Mother Claude's team guard stopped this Write: Claude Code's own memory is \
+                     not a role's to change. Put what is worth keeping in your result, in a \
+                     message or in the project's own files."
+                );
+            }
+            // Any other folder of that name is a file elsewhere, as ever.
+            assert!(say(&worker, another).contains("not in that folder. If the change is needed"));
+            // A role nothing is refused writes there as any session does.
+            let write = json!({ "file_path": note, "content": "x" });
+            assert_eq!(check(&rule(base, &[]), "Write", &write, None, None), None);
+        }
     }
 
     #[test]
