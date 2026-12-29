@@ -1106,6 +1106,7 @@ describe('MockTeams', () => {
       undefined,
       true,
     ]);
+    expect(done.body.look.userDid).toContain('Confirm storefront.example');
     expect((await call(`/teams/${id}`)).body.needs.map((n: TeamNeedOf) => n.kind)).not.toContain(
       'outside',
     );

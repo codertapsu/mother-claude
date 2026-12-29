@@ -125,6 +125,7 @@ fn it_is_looked_at_before_its_time_when_somebody_says_so() {
         assert_eq!(c.held_by.as_deref(), Some("w1"));
         let look = c.task.look.as_ref().unwrap();
         assert!(look.by.as_deref().unwrap().starts_with(by), "{look:?}");
+        assert_eq!(look.user_did, None, "it asked nothing of them");
         assert!(!c.task.waits());
     }
     // Its holder goes on itself: there is nothing to tell it.
@@ -375,12 +376,45 @@ fn what_the_user_does_elsewhere_stands_until_it_is_done() {
         }
         let c = put(&mut b, later("now", ""), &user(), 30).unwrap();
         assert!(c.is(ChangeKind::LooksAgain), "looking: {looking}");
-        assert!(c.task.look.as_ref().unwrap().by.is_some());
+        let look = c.task.look.as_ref().unwrap();
+        assert!(look.by.is_some());
+        assert_eq!(look.user_did.as_deref(), Some(line), "its role hears so");
         assert_eq!(c.task.for_user(false, 30), None);
+        // Pressed again on another screen of theirs: nothing is left to end,
+        // and what they said stays said.
+        let e = put(&mut b, later("now", ""), &user(), 31).unwrap_err();
+        assert_eq!(e.code(), "conflict", "{e}");
+        let look = b.get(1).unwrap().look.as_ref().unwrap();
+        assert_eq!(look.user_did.as_deref(), Some(line));
         let c = put(&mut b, sign_off("30m", line), &w, 40).unwrap();
         assert!(c.is(ChangeKind::ForUser));
         assert_eq!(c.task.for_user(false, 40), Some((line, 40)));
     }
+
+    // The lead had its role look before: the user's word still reaches it.
+    let (mut b, w) = held();
+    put(&mut b, sign_off("30m", line), &w, 10).unwrap();
+    put(&mut b, later("now", ""), &lead(), 20).unwrap();
+    let c = put(&mut b, later("now", ""), &user(), 30).unwrap();
+    assert!(c.is(ChangeKind::LooksAgain));
+    let look = c.task.look.as_ref().unwrap();
+    assert_eq!(look.user_did.as_deref(), Some(line));
+
+    // *Done* on a screen that still shows what was asked before says nothing
+    // of what is asked now.
+    let (mut b, w) = held();
+    put(&mut b, sign_off("30m", line), &w, 10).unwrap();
+    put(&mut b, sign_off("30m", "Sign off the film."), &w, 20).unwrap();
+    let done = |at: i64| TaskPatch {
+        told_at: Some(at),
+        ..later("now", "")
+    };
+    let e = put(&mut b, done(10), &user(), 30).unwrap_err();
+    assert_eq!(e.code(), "conflict");
+    assert!(e.to_string().contains("«Sign off the film.»"), "{e}");
+    let c = put(&mut b, done(20), &user(), 30).unwrap();
+    let look = c.task.look.as_ref().unwrap();
+    assert_eq!(look.user_did.as_deref(), Some("Sign off the film."));
 
     // It goes with a time, never alone nor with "now".
     let alone = TaskPatch {

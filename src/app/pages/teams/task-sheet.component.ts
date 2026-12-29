@@ -1157,7 +1157,8 @@ export class TaskSheetComponent {
   /** Its role looks at the task it set aside now, with what the note says. */
   protected async lookNow(): Promise<void> {
     const note = this.note().trim();
-    await this.patch({ later: 'now', ...(note ? { note } : {}) });
+    const toldAt = this.task()?.toldUser?.at;
+    await this.patch({ later: 'now', toldAt, ...(note ? { note } : {}) });
     if (!this.error()) this.note.set('');
   }
 

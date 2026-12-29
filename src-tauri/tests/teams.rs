@@ -18686,17 +18686,16 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
         mine.iter().all(|m| m["task"] != t1),
         "not the lead's: {status}"
     );
-    // *Done* is `later: "now"`: the need goes, the task goes on.
-    let now = heard("asks you to, before its time");
+    // *Done* is `later: "now"`: the need goes, the task goes on, and its role
+    // hears what is done.
+    let did = format!("again: your user says that this is done: «{line}». It was set aside");
+    assert_eq!(heard(&did), 0);
     let path = format!("/teams/{team_id}/tasks/{t1}");
     let (s, v) = f
         .call("PATCH", &path, &f.phone(), Some(json!({ "later": "now" })))
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    wait_for("the session goes on at once", || {
-        heard("asks you to, before its time") > now
-    })
-    .await;
+    wait_for("the session goes on at once", || heard(&did) == 1).await;
     let (_, v) = f.call("GET", &team_path, &f.desktop(), None).await;
     assert!(needs(v).is_empty());
     // A time that says nothing is refused, and changes nothing.

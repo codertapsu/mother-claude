@@ -2142,6 +2142,38 @@ describe('TeamComponent', () => {
       expect(el.querySelector('mc-team-needs li')).toBeNull();
     });
 
+    it('says which request of a role is done, as this screen shows it', async () => {
+      const since = Date.now() - 60_000;
+      const outside: TeamView = {
+        ...team,
+        needs: [
+          {
+            kind: 'outside',
+            since,
+            title: 'The film',
+            detail: 'The Frontend role asks you: «Sign off the script: http://pc.local/films/a»',
+            task: 3,
+            role: 'frontend',
+          },
+        ],
+      };
+      const film = `/teams/${team.id}/tasks/3`;
+      const message =
+        'Task 3 asks something else of you by now: «Sign off the film.». Say so once that is done.';
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: outside }));
+      backend.routes.set(film, () => ({
+        status: 409,
+        body: { error: { code: 'task_conflict', message } },
+      }));
+      const el = await render();
+      button(need(el, 'outside'), 'Done')?.click();
+      await settle();
+      expect(backend.bodyOf(`PATCH ${film}`)).toEqual({ later: 'now', toldAt: since });
+      expect(text(need(el, 'outside').querySelector('[role="alert"]'))).toContain(
+        'Sign off the film.',
+      );
+    });
+
     it('shows the role a stalled need is about: quiet, silent, asked for its result', async () => {
       const now = Date.now();
       const stalled: TeamView = {

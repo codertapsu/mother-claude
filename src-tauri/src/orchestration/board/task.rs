@@ -684,7 +684,12 @@ pub(super) fn check_for_whom(
 
 /// Whether `task` may be set aside as `patch` asks (`later`, read): one
 /// somebody works on, for a reason, that does not wait for an answer.
-fn check_later(task: &Task, patch: &TaskPatch, later: Option<Later>) -> Result<(), BoardError> {
+fn check_later(
+    task: &Task,
+    patch: &TaskPatch,
+    later: Option<Later>,
+    user: bool,
+) -> Result<(), BoardError> {
     let id = task.id;
     let says = |t: &Option<String>| t.as_deref().is_some_and(|t| !clean(t, NOTE_MAX).is_empty());
     let aside = task.aside().is_some();
@@ -700,9 +705,18 @@ fn check_later(task: &Task, patch: &TaskPatch, later: Option<Later>) -> Result<(
         return Ok(());
     };
     if later == Later::Now {
-        // (Or its holder looks at it just now, as its time came.)
+        // (Or its holder looks at it just now, as its time came — or as the
+        // lead asked it to, and the user says that what it asked of them is
+        // done.)
         let looks = task.look.as_ref().is_some_and(|l| l.by.is_none());
-        return match aside || looks {
+        let told = task.told_user.as_ref().filter(|_| user);
+        if let Some(t) = told.filter(|t| patch.told_at.is_some_and(|at| at != t.at)) {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} asks something else of you by now: «{}». Say so once that is done.",
+                t.line
+            )));
+        }
+        return match aside || looks || told.is_some() {
             true => Ok(()),
             false => Err(BoardError::Conflict(format!(
                 "Task {id} is not set aside: there is nothing to end."
@@ -1236,6 +1250,10 @@ pub struct TaskPatch {
     /// With `later`: what the user has to do elsewhere for it meanwhile
     /// ([`Wait::for_user`]).
     pub for_user: Option<String>,
+    /// With `later: now`, the user's: when what they did was asked of them, as
+    /// their screen has it ([`Told::at`]). Refused once their role asks
+    /// something else of them: what they did is not that.
+    pub told_at: Option<i64>,
     pub priority: Option<u8>,
     pub role: Option<String>,
     /// For any role of this kind instead of the one it names (nobody holds
@@ -2231,7 +2249,7 @@ impl Board {
             .transpose()
             .map_err(BoardError::Invalid)?;
         if later.is_some() || patch.for_user.is_some() {
-            check_later(task, &patch, later)?;
+            check_later(task, &patch, later, matches!(actor, Actor::User(_)))?;
         }
         let need =
             match patch.need.as_deref().map(str::trim) {
@@ -2558,9 +2576,10 @@ impl Board {
         // What the user does elsewhere for it is done, or was: its holder says
         // so, or they do.
         let line = patch.for_user.as_deref().map(|t| clean(t, ITEM_MAX));
-        let by_user = matches!(actor, Actor::User(_));
-        if line.as_deref() == Some("") || by_user && later == Some(Later::Now) {
-            task.told_user = None;
+        let by_user = matches!(actor, Actor::User(_)) && later == Some(Later::Now);
+        let mut did = None;
+        if line.as_deref() == Some("") || by_user {
+            did = task.told_user.take().filter(|_| by_user);
             if let Some(w) = task.wait.as_mut() {
                 w.for_user = None;
             }
@@ -2597,6 +2616,9 @@ impl Board {
                 task.look = looked;
                 if task.asked_again(&by, now) {
                     kinds.push(ChangeKind::LooksAgain);
+                }
+                if let (Some(l), Some(told)) = (task.look.as_mut(), did) {
+                    l.user_did = Some(told.line);
                 }
                 // (Who says so itself knows it.)
                 if holder {

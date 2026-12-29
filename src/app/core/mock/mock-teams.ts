@@ -2733,7 +2733,8 @@ export class MockTeams {
       if (next.wait?.kind !== 'later') {
         return fail(409, 'task_conflict', `Task ${next.id} is not set aside.`);
       }
-      next.look = { until: next.wait.until ?? 0, note: next.wait.note ?? '' };
+      const { until, note, forUser } = next.wait;
+      next.look = { until: until ?? 0, note: note ?? '', by, userDid: forUser };
       next.wait = undefined;
       next.blocked = undefined;
       log('looks again');

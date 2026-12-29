@@ -1478,8 +1478,11 @@ export interface TeamTask {
   proposedBy?: string;
   /** What it waits for. */
   wait?: TaskWait;
-  /** It was set aside and is looked at again: until when, and for what. */
-  look?: { until: number; note: string; by?: string };
+  /** It was set aside and is looked at again: until when, for what, who asked
+   * for it sooner, and what its user said is done meanwhile. */
+  look?: { until: number; note: string; by?: string; userDid?: string };
+  /** What its role asked its user to do elsewhere, and when. */
+  toldUser?: { line: string; at: number };
   priority: number;
   status: TaskStatus;
   files?: string[];
@@ -2012,6 +2015,9 @@ export interface TaskPatch {
   blocked?: string;
   /** Set aside for so long (`30m`, `2h`, `1d`), or `now`: no longer. */
   later?: string;
+  /** With `now`, where it waited for you: when that was asked of you, as this
+   * screen shows it. Refused once its role asks something else of you. */
+  toldAt?: number;
   priority?: number;
   role?: string;
   kind?: string;

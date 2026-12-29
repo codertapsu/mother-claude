@@ -12,12 +12,20 @@ fn set_aside(task: &Task, l: &Look) -> String {
         "" => String::new(),
         note => format!(", for «{}»", whole(note)),
     };
+    let did = user_says(l).map_or_else(String::new, |says| format!(" Your user {says}."));
     format!(
-        "\nIt was set aside until {}{what}. See first how that stands now, then go on from where \
-         the work is.{}\n",
+        "\nIt was set aside until {}{what}.{did} See first how that stands now, then go on from \
+         where the work is.{}\n",
         clock(l.until),
         theirs(task)
     )
+}
+
+/// What its user says of what they were to do elsewhere for it: that it is
+/// done.
+fn user_says(l: &Look) -> Option<String> {
+    let line = whole(l.user_did.as_ref()?);
+    Some(format!("says that this is done: «{line}»"))
 }
 
 /// What its user still has on their list for task `t`, for whoever holds it.
@@ -42,9 +50,12 @@ pub(crate) fn look_again(t: &Task) -> Option<String> {
         note => format!(", for «{}»", whole(note)),
     };
     let until = clock(l.until);
-    let why = match &l.by {
-        Some(by) => format!("{by} asks you to, before its time. It was set aside until {until}"),
-        None => format!("it was set aside until {until}"),
+    let why = match (user_says(l), &l.by) {
+        (Some(says), _) => format!("your user {says}. It was set aside until {until}"),
+        (None, Some(by)) => {
+            format!("{by} asks you to, before its time. It was set aside until {until}")
+        }
+        (None, None) => format!("it was set aside until {until}"),
     };
     Some(format!(
         "[Mother Claude · board] Look at task {id} «{title}» again: {why}{what}. See how that \

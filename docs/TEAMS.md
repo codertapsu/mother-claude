@@ -2088,7 +2088,9 @@ task_update {"id": 5, "later": "30m", "note": "waits for the second sign-off"}
   https://studio.example/films/a"` with `later` says in a line what you do elsewhere
   for it. It stands under *What needs you* in the role's words, with its address as
   a link, and you are told once. There is nothing to answer: *Done* there is
-  `"now"`, so that the work goes on at once. It stays on your list however often the
+  `"now"`, so that the work goes on at once, and the role reads that you say it is
+  done, with the line it asked it in; pressed on a screen that still shows what it
+  asked before, it is refused with what it asks now (`toldAt`). It stays on your list however often the
   role sets the task aside meanwhile, also when it leaves the line out, until you
   press *Done*, or the role says it is done (`"forUser": ""`) or asks for something
   else — a question in between, or its session starting again, does not lose it. A

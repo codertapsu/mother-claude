@@ -248,7 +248,7 @@ export class TeamNeedsComponent {
     this.telling.set(true);
     this.failed.set(null);
     try {
-      await this.api.updateTeamTask(n.team, n.task, { later: 'now' });
+      await this.api.updateTeamTask(n.team, n.task, { later: 'now', toldAt: n.since });
     } catch (e) {
       this.failed.set({ key: needKey(n), why: describeError(e).text });
     } finally {

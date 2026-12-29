@@ -91,6 +91,10 @@ pub struct Look {
     /// Who had it look again before that time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// What its user had to do elsewhere for it, as they were told it
+    /// ([`Told`]), once they said that it is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_did: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -155,7 +159,7 @@ impl Task {
             note: w.note.unwrap_or_default(),
             at: now,
             by: by.map(str::to_string),
-            extra: BTreeMap::new(),
+            ..Default::default()
         });
         self.wait = None;
         self.blocked = None;
