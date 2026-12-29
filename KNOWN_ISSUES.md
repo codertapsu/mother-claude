@@ -11,6 +11,28 @@ a single module absorbs version churn.
   extension of the same version) on macOS (Apple M4 Pro, `aarch64-apple-darwin`).
 - Node v24 (also checked on v26 LTS), Rust 1.99.1, git 2.50.1, Xcode CLT present.
 
+## Pending work
+
+- **Replace `chrono`, our date and time library** (noted 2026-12-29). It is no
+  longer maintained
+  ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html),
+  14 September 2026). Nothing is broken and no fault in it is known, but one
+  found later will not be fixed. A job of its own, for later; until then it
+  stays as it is.
+  - **Where it is used**: 62 source files and 18 test files. 39 of the source
+    files only ask what time it is now.
+  - **What needs care** is this computer's local time and its clock changes:
+    scheduled prompts (`claude/schedule/cron.rs`: a time a clock change skips
+    does not run that day, one it repeats runs once) and where a day begins
+    (`claude/summaries.rs`, `orchestration/budget.rs`). The dates in the
+    certificates phones trust (`server/tls.rs`) need it too.
+  - **What to use instead**: [`jiff`](https://crates.io/crates/jiff), which
+    handles local times that are skipped or repeated. The advisory also names
+    [`time`](https://crates.io/crates/time), which other dependencies bring
+    already, but it only tells the offset at a given moment.
+  - **Afterwards** `cargo audit` goes on naming `chrono` until `netwatch` (part
+    of iroh) and `wmi` stop using it, both in the Windows build only.
+
 ## Remote access and foreign sessions: current limits
 
 These are the honest edges of "control every session from the phone". The user
