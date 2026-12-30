@@ -9406,6 +9406,145 @@ async fn a_worker_whose_checks_wait_for_a_computer_gives_its_place_back() {
     .await;
 }
 
+/// What the lead writes itself is a task of its own role, and it is handed to
+/// it as to any role: between its turns, once what it builds on is done, also
+/// to one that rested. It does it with what it plans and reviews with, in the
+/// same conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_is_handed_its_own_tasks_too() {
+    use mother_claude_lib::claude::registry::now_ms;
+    let f = boot().await;
+    let desk = f.desktop();
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "two", "name": "Two",
+                "integration": { "review": true },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+                    {"id": "dev", "title": "Developer"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let body = json!({ "project": f.project(), "template": "two", "brief": "Build the login." });
+    let (s, team) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team, "lead").expect("the lead started");
+    // (Its transcript makes it resumable; the fake writes none.)
+    let transcript = f.st.home.transcript_path(&f.project(), &lead);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "").unwrap();
+    let up = || f.st.control.controls(&lead);
+    let lead_says = |name: &'static str, args: Value| {
+        let (f, lead) = (&f, lead.clone());
+        async move { json_of(&f.tool(Some(&lead), name, args).await) }
+    };
+    let packet = |title: &str, role: &str, on: Value| {
+        json!({ "title": title, "goal": "Do it.", "role": role, "goalId": 1,
+                "class": "summarize", "dependsOn": on })
+    };
+    let finish = |id: u64| {
+        let (f, dev) = (
+            &f,
+            f.role_session(&team, "dev").expect("the developer started"),
+        );
+        async move {
+            let args = json!({ "id": id, "summary": "It is in." });
+            json_of(&f.tool(Some(&dev), "task_done", args).await);
+        }
+    };
+    let task = |id: u64| {
+        let boards = &f.st.teams.boards;
+        boards.read(&f.project(), |b| b.get(id).cloned()).unwrap()
+    };
+    let handed = |id: u64| {
+        let packet = format!("[Mother Claude · assignment] Task {id}:");
+        f.messages(&lead).iter().any(|m| m.contains(&packet))
+    };
+    let runs_with = || f.st.teams.get(&team).unwrap().slot("lead").model;
+
+    lead_says("team_goal", json!({ "id": 1, "status": "active" })).await;
+    lead_says("task_create", packet("Login form", "dev", json!([]))).await;
+    lead_says("task_create", packet("Release notes", "lead", json!([1]))).await;
+    launcher::tick(&f.st).await;
+    until_quiet(&f, &lead).await;
+    launcher::tick(&f.st).await;
+    assert!(!handed(2), "it builds on the developer's");
+    let model = runs_with();
+
+    // ── what it builds on is accepted: its own turn comes ──
+    finish(1).await;
+    lead_says("task_update", json!({ "id": 1, "status": "done" })).await;
+    tick_until(&f.st, "the lead's own task", || handed(2)).await;
+    assert_eq!(task(2).claimed_by.as_deref(), Some(lead.as_str()));
+    assert_eq!(runs_with(), model, "never the model of the task's kind");
+    let status = lead_says("team_status", json!({})).await;
+    let what = status["yourMoves"][0]["what"].as_str().unwrap();
+    assert!(
+        what.starts_with("Finish task 2 «Release notes»"),
+        "{status}"
+    );
+    let done = lead_says("task_done", json!({ "id": 2, "summary": "Written." })).await;
+    assert_eq!(done["task"]["status"], "done", "nobody reviews it: {done}");
+
+    // ── a model the user chose for one is for that one ──
+    lead_says("task_create", packet("Price list", "lead", json!([1]))).await;
+    let path = format!("/teams/{team}/tasks/3");
+    let small = json!({ "model": { "model": "haiku", "effort": "low" } });
+    let (s, v) = f.call("PATCH", &path, &desk, Some(small)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let on_haiku = || runs_with().is_some_and(|m| m.model.contains("haiku"));
+    tick_until(&f.st, "the task with a model of its own", || handed(3)).await;
+    assert!(on_haiku(), "{:?}", runs_with());
+    lead_says("task_done", json!({ "id": 3, "summary": "Written." })).await;
+    wait_for("its own model again", || runs_with() == model).await;
+
+    // ── one that rested is started for it ──
+    let idles_out = || async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while up() {
+            assert!(std::time::Instant::now() < deadline, "it never stopped");
+            until_quiet(&f, &lead).await;
+            launcher::tick(&f.st).await;
+            f.st.teams.with_runtime(&team, "lead", |r| {
+                r.idle_since = r.idle_since.map(|_| now_ms() - 31 * 60_000);
+            });
+            launcher::tick(&f.st).await;
+        }
+    };
+    lead_says("task_create", packet("Login API", "dev", json!([]))).await;
+    lead_says("task_create", packet("Announcement", "lead", json!([4]))).await;
+    launcher::tick(&f.st).await;
+    idles_out().await;
+    finish(4).await;
+    let path = format!("/teams/{team}/tasks/4");
+    let accepted = json!({ "status": "done" });
+    let (s, v) = f.call("PATCH", &path, &desk, Some(accepted)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // (No notice starts it: its task alone.)
+    f.st.teams
+        .with_runtime(&team, "lead", |r| r.pending_notices.clear());
+    tick_until(&f.st, "its next own task", || up() && handed(5)).await;
+    assert_eq!(task(5).claimed_by.as_deref(), Some(lead.as_str()));
+
+    // ── with one set aside it takes no other, and no other starts it ──
+    lead_says("task_create", packet("Newsletter", "lead", json!([1]))).await;
+    let aside = json!({ "id": 5, "later": "2h", "note": "The date is not fixed yet." });
+    lead_says("task_update", aside).await;
+    idles_out().await;
+    for _ in 0..3 {
+        launcher::tick(&f.st).await;
+    }
+    assert!(!up() && !handed(6), "it rests until its time");
+}
+
 /// A lead with nothing to do gives its place back (docs/TEAMS.md "How a
 /// team runs"): idle for the template's minutes with nothing that waits for
 /// it, it stops, whoever still works; its next move starts it again, told

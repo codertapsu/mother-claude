@@ -657,6 +657,12 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     if gate_error {
         on_team_event(state, team_id, PushKind::GateError, role, &t.title);
     }
+    // A model the user chose for a task of the lead's own was for that task: it
+    // plans and reviews with its own again.
+    let own = team.lead().filter(|l| t.role.as_ref() == Some(&l.id));
+    if let Some(lead) = own.filter(|_| change.ended() && t.model_override.is_some()) {
+        super::launcher::tune_role(state, team_id, &lead.id);
+    }
     state.teams.nudge();
 }
 

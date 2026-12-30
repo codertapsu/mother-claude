@@ -189,6 +189,9 @@ pub fn choose(
     if role.is_chatgpt() {
         return chatgpt_choice(role, yours.as_ref(), effort_cap(team.quick));
     }
+    // The lead does its own tasks with what it plans and reviews with, in the
+    // same conversation, unless the user chose a model for one.
+    let task = task.filter(|t| !role.lead || t.model_override.is_some());
     let class = task
         .and_then(|t| t.class.as_deref())
         .and_then(|c| serde_json::from_value::<TaskClass>(json!(c)).ok())

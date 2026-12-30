@@ -761,7 +761,9 @@ async fn tick_team(
                     || woken
                     || untold
                     || (slot.session_id.is_none() && open)
-                    || (slot.rests && !own_moves(state, team, role).is_empty());
+                    || slot.rests
+                        && (held.is_none() && next.is_some()
+                            || !own_moves(state, team, role).is_empty());
                 if wanted {
                     wants.push(Want::of(team, role, None, 0));
                 }
@@ -825,11 +827,16 @@ async fn tick_team(
             changed |= note_stall(state, team, role, now).await;
             continue;
         }
-        if !role.lead && held.is_none() {
+        // (The lead too: what it writes itself is a task of its own role.)
+        if held.is_none() {
             if let (Some(t), Some(s)) = (next.as_ref(), sid.as_deref()) {
                 // Between two tasks: a team that has waited long and runs
                 // fewer gets its place, and the task waits for its next one.
-                if let Some(who) = place_taker(state, team, role, &slot, true, running).await {
+                let taker = match role.lead {
+                    true => None,
+                    false => place_taker(state, team, role, &slot, true, running).await,
+                };
+                if let Some(who) = taker {
                     let why = format!(
                         "{who} has waited long for a place, and its team runs fewer role \
                          sessions. Task {} waits for the next one",

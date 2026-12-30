@@ -1343,8 +1343,8 @@ board change) goes over every running team:
 2. **The lead** starts when it never ran and autostarts, when a board notice
    or a goal it has not heard of waits for it, or when someone asked for it.
    One that rests (5 below) starts again at its next move (*Whose move it
-   is*), told what waits for it. A running lead is told of a goal it has not
-   heard of (*Goals*).
+   is*), told what waits for it, or for a task of its own role (4). A running
+   lead is told of a goal it has not heard of (*Goals*).
 3. **A role with work and no live session** starts for its highest-priority
    todo task (or resumes for the task its stopped session held). Its model
    and effort come from `router::choose` (what you chose for the task, else
@@ -1370,7 +1370,10 @@ board change) goes over every running team:
 4. **An idle role session with nothing held** is handed the next task: the
    task is claimed for it and its packet sent as a message — on another
    computer once that task's code is there (*Where a task's code comes
-   from*).
+   from*). The lead too: what it writes itself is a task of its own role,
+   handed to it once what it builds on is done. It does it with the model and
+   effort it plans and reviews with; one you chose for that task holds until the
+   task ends.
 5. **Idle stop**: a role session that sat idle with nothing to do for the
    template's minutes is stopped, never mid-turn. Its conversation stays.
    A worker is kept while Mother Claude checks its finished work in its
