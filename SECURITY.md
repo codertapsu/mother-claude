@@ -1117,10 +1117,14 @@ runs a command on another of your computers at the session's code.
   own records (`machines/work/runs/<run>/run.json`, and `output.log` on the
   computer that ran it; 0600) hold the command and its output for the Runs
   card, a day after the run ends (200 runs at most), and are then deleted.
-- **Files come back only when asked**: one a run listed, at most 64 MiB,
-  checked by size and SHA-256, into the asking project's
+- **Files come back only when asked**: those a run listed, at most 64 MiB
+  each, checked by size and SHA-256, into the asking project's
   `.mother-claude/artifacts/<run>/` — never through a link, with a
-  `.gitignore` that keeps git from seeing it.
+  `.gitignore` that keeps git from seeing it. Into a folder of the project
+  the session names (`into`) they go only by the rules of any file it writes: a
+  team's guard answers for a role, never where Mother Claude guards something
+  ([Dangerous actions](#dangerous-actions)), never through a link, and over a
+  file only when it said so. That is looked at once more as each takes its place.
 - **Taking it back stops it.** Turning Machines off here, revoking a
   computer or taking back its `run` grant (the column the run came in by)
   stops what it runs here at once.

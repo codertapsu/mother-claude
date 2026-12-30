@@ -9,7 +9,7 @@
 //!   an approval here unless a permission covers it; waits up to 10
 //!   minutes.
 //! * `machine_wait {id, timeout?}`, `machine_output {id, from?, max?}` /
-//!   `{id, artifact}`, `machine_cancel {id}`.
+//!   `{id, artifact, into?, replace?}`, `machine_cancel {id}`.
 //! * `machine_task {machine, task, permissionMode?, model?, effort?}` — an
 //!   owned Claude Code session there, in its own worktree at this session's
 //!   code; an approval here every time; waits up to 10 minutes for its turn
@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{source, tasks};
+use super::{fetch, source, tasks};
 use crate::machines::grants::Grant;
 use crate::machines::resources;
 use crate::mcp::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
@@ -138,7 +138,7 @@ pub fn register(r: &mut Registry) {
                     },
                     "artifacts": {
                         "type": "string",
-                        "description": "A glob of files the run makes, relative to the project's top (e.g. target/release/*.exe): listed with their sizes when it ends; bring one here with machine_output's `artifact`."
+                        "description": "A glob of files the run makes, relative to the project's top (e.g. target/release/*.exe): listed with their sizes when it ends (500 at most); bring one here, or all of them, with machine_output's `artifact`."
                     }
                 },
                 "required": ["machine", "command"],
@@ -295,19 +295,22 @@ pub fn register(r: &mut Registry) {
     r.add_with_limit(
         def(
             "machine_output",
-            "A run's output, or a file it made",
+            "A run's output, or files it made",
             "Read a run's whole output, which the computer that ran it keeps for a day: a page \
              of at most `max` bytes (64 KiB by default) from byte `from` (0: the start; \
-             negative: from the end). Or bring one of the files the run listed (its \
-             `artifacts`, 64 MiB at most) into this project, under \
-             .mother-claude/artifacts/<run>/ (git ignores it): give `artifact` its path.",
+             negative: from the end). Or bring files the run listed (its `artifacts`, 64 MiB \
+             each at most) into this project: give `artifact` the path of one, or a glob for \
+             all that match. They go to .mother-claude/artifacts/<run>/ (git ignores it), or to \
+             the folder of this session's you name in `into`: no need to pack them first.",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The run's id (run_…)." },
                     "from": { "type": "integer", "description": "The byte to start at (0: the start; negative: that many bytes before the end)." },
                     "max": { "type": "integer", "minimum": 1024, "maximum": 262144, "description": "Bytes at most (default 65536)." },
-                    "artifact": { "type": "string", "description": "A file the run listed (its path), to bring into this project instead of reading output." }
+                    "artifact": { "type": "string", "description": "A file the run listed (its path), or a glob for several of them (out/**, *.png; a folder is all in it), to bring into this project instead of reading output." },
+                    "into": { "type": "string", "description": "With artifact: the folder they go to, inside the folder this session works in, such as material/pictures. Each keeps its path below the glob's own folders (out/** puts out/a/1.png at <into>/a/1.png), a single file its name." },
+                    "replace": { "type": "boolean", "description": "With into: write over files that are there already. Without it those stay, and the answer names them." }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -322,10 +325,22 @@ pub fn register(r: &mut Registry) {
         Some(OUTPUT_LIMIT),
         |ctx: ToolCtx, args: Value| async move {
             let id = id_of(&args)?;
-            if let Some(path) = text(&args, "artifact").filter(|p| !p.trim().is_empty()) {
-                return source::fetch(&ctx.state, &ctx.caller, &id, &path)
+            let given = |key: &str| text(&args, key).filter(|p| !p.trim().is_empty());
+            if let Some(which) = given("artifact") {
+                let want = fetch::Wanted {
+                    which,
+                    into: given("into"),
+                    replace: args.get("replace").and_then(Value::as_bool) == Some(true),
+                };
+                return fetch::fetch(&ctx.state, &ctx.caller, &id, want)
                     .await
                     .map(ToolOutput::text);
+            }
+            if given("into").is_some() {
+                return Err(ToolError::invalid(
+                    "Say which files go into that folder: artifact, a path the run listed or a \
+                     glob such as \"out/**\".",
+                ));
             }
             let from = number(&args, "from")?;
             let max = number(&args, "max")?.map(|n| n.max(0) as u64);

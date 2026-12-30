@@ -268,7 +268,7 @@ code, whose work comes back as a branch here.
 | `machine_task` | `{machine, task, permissionMode?, model?, effort?}` | text: the task's id, the computer and the folder; once its session's turn ended (with no approval waiting and nothing queued): how it ended (done; its session stopped; cancelled; could not start, and why), the branch `mother-claude/<computer>/<task>` its work became here with its commits, files changed and whether some of it is uncommitted, the `git log`/`git diff` to look with, or *It changed nothing, so no branch was made*, then its session's last message (the summary) and its session's id there — or, after 10 minutes, *still running* (or *waits for an answer* there) with the task's id |
 | `machine_wait` | `{id, timeout?}` | the same as `machine_run` or `machine_task` (by the id: `run_…` or `task_…`), after waiting up to `timeout` seconds (600 by default and at most). A task that ended answers at once; one that runs again answers its next end |
 | `machine_output` | `{id, from?, max?}` | a page of the whole output, kept a day on the computer that ran it: bytes `from`–`to` of `size`, and the call for the next page while there is more |
-| `machine_output` | `{id, artifact}` | one file the run listed (64 MiB at most) brought into the project at `.mother-claude/artifacts/<run>/<path>`, and where it is |
+| `machine_output` | `{id, artifact, into?, replace?}` | files the run listed (64 MiB each at most) brought into the project: the one of that path or, with a glob, all that match (1 GiB in one call), at `.mother-claude/artifacts/<run>/<path>`, or in the folder `into` names; and where they are |
 | `machine_cancel` | `{id}` | a run: stops it there with its whole process tree; a task: stops its session there (what it did so far still comes back as its branch). Answers how it stands |
 
 The arguments:
@@ -286,7 +286,14 @@ The arguments:
   reaches that computer, a wait for its work folder included.
 * `artifacts` — a glob relative to the project's top (`target/release/*.exe`;
   one without a `/` matches at any depth, `**` any number of folders); up to
-  100 files are listed, once the command ended by itself.
+  500 files are kept to be fetched, once the command ended by itself, and the
+  answer names the first 20.
+* `artifact` — a path as the run listed it, or a glob over those
+  (`renders/**`). `into` — a folder inside the session's own folder for them:
+  they keep their folders below the part of the glob without a wildcard, and a
+  file that is there stays unless `replace` is true. It changes the project, so
+  it goes through the rules of any file a session writes
+  ([MACHINES.md](MACHINES.md#what-comes-back)).
 * `from` — a byte offset, negative from the end; `max` — 1024–262144 bytes,
   65536 by default.
 * `task` — the task session's whole prompt, at most 64 KiB (it knows

@@ -34,8 +34,9 @@
 //! **What comes back** (`output`, decision 4): the exit code, the duration
 //! and the output's last 64 KiB; the whole output kept there a day, paged
 //! (`machine_output`); files a glob names listed with their sizes and
-//! fetched on request (64 MiB at most each) into the session's project
-//! under `.mother-claude/artifacts/<run>/`, which git ignores. A team's
+//! fetched on request (64 MiB at most each), one or all of them, into the
+//! session's project under `.mother-claude/artifacts/<run>/`, which git
+//! ignores, or into a folder of its own that it names (`fetch`). A team's
 //! check brings back the files its template names (`files`, docs/TEAMS.md
 //! "Packages") into the asking computer's data folder.
 //!
@@ -68,6 +69,7 @@
 //! what it did for a task comes back as
 //! `mother-claude/<machine>/<team>/<role>-<task>`.
 
+pub mod fetch;
 pub mod files;
 pub mod grants;
 pub mod mcp;
@@ -109,7 +111,9 @@ pub const LIVE_TAIL: usize = 16 * 1024;
 /// The largest file a run may bring back.
 pub const MAX_ARTIFACT: u64 = 64 << 20;
 /// Files a glob may list at most.
-pub const MAX_ARTIFACTS: usize = 100;
+pub const MAX_ARTIFACTS: usize = 500;
+/// Of those, how many a run's answer and a list of runs name.
+pub const LISTED: usize = 20;
 /// How long an ended run (its record, its output) is kept.
 pub const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
 /// Runs kept at most (the newest).
@@ -437,6 +441,14 @@ impl RunRecord {
         let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
         if let Some(o) = v.as_object_mut() {
             o.insert("tail".into(), json!(tail_of(&self.tail, 2048)));
+            // (A run may list hundreds: some of them, and how many there are.)
+            if self.artifacts.len() > LISTED {
+                o.insert("artifacts".into(), json!(self.artifacts[..LISTED]));
+                o.insert("artifactsTotal".into(), json!(self.artifacts.len()));
+            }
+            if self.fetched.len() > LISTED {
+                o.insert("fetched".into(), json!(self.fetched[..LISTED]));
+            }
         }
         v
     }

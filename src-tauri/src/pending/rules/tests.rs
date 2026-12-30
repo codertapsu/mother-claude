@@ -1128,6 +1128,52 @@ async fn claude_codes_own_prompt_for_a_session_tool_is_answered_by_talking_to_se
     ));
 }
 
+/// Files of a run into the session's own folder are a change of its files: what
+/// was allowed for looking at runs covers none of it, one for any file does.
+#[tokio::test]
+async fn files_of_a_run_into_the_project_count_as_a_change_of_files() {
+    let tool = format!("{}machine_output", crate::mcp::plugin::TOOL_PREFIX);
+    let call = |into: Option<&str>| PendingItem {
+        session_id: "s1".into(),
+        kind: PendingKind::Permission,
+        source: PendingSource::Owned,
+        tool_name: Some(tool.clone()),
+        input: Some(json!({ "id": "run_1", "artifact": "out/**", "into": into, "replace": true })),
+        ..Default::default()
+    };
+    let shop = Some("/Users/me/shop");
+    let allowed = |r: Rule, into: Option<&str>| {
+        let st = crate::state::Inner::new(
+            crate::claude::ClaudeHome::with_base(std::env::temp_dir()),
+            crate::state::ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+            },
+            crate::server::auth::Auth::ephemeral(),
+        );
+        st.rules.add(r);
+        crate::pending::would_be_allowed(&st, &call(into), shop)
+    };
+    let looks = || rule(RuleKind::Tool, Some(&tool), &[], RuleScope::Project);
+    let runs = || rule(RuleKind::Run, None, &[], RuleScope::Project);
+    let files = |of: &[&str]| rule(RuleKind::Tool, Some("Edit"), of, RuleScope::Project);
+    for r in [looks(), runs()] {
+        assert!(
+            allowed(r.clone(), None),
+            "{r:?}: brought where git ignores it"
+        );
+        assert!(allowed(r.clone(), Some(" ")), "{r:?}: no folder");
+        assert!(!allowed(r.clone(), Some("art")), "{r:?}");
+    }
+    assert!(allowed(files(&[]), Some("art")));
+    assert!(
+        !allowed(files(&["art/**"]), Some("art")),
+        "nobody knows which"
+    );
+    let offer = tool_offer(&call(Some("art")), shop, None).unwrap();
+    assert_eq!(offer.tool.as_deref(), Some("Edit"));
+}
+
 #[test]
 fn a_rule_for_another_computer_reads_claude_codes_own_prompt_for_its_tools() {
     let call = |tool: &str, input: Value| PendingItem {

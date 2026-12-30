@@ -225,9 +225,11 @@ Code's own prompt to use the tool. The same permissions answer it
 (`rules::machine_tool_asks`): one for runs, for the commands it covers on
 that computer; one for tasks, for a task there; and either, for the tools
 that only look at one or stop it (`machine_list`, `machine_wait`,
-`machine_output`, `machine_cancel`). It is never answered for a dangerous
-command, a task in `bypassPermissions` or `dontAsk`, or a computer that is
-not paired. Mother Claude's own card for the run or the task is decided on
+`machine_output`, `machine_cancel`). `machine_output` with a folder of the
+project for the files (`into`) is a change of files instead: only a permission
+for changing any file there covers it, and its card's **Allow for…** saves that.
+It is never answered for a dangerous command, a task in `bypassPermissions` or
+`dontAsk`, or a computer that is not paired. Mother Claude's own card for the run or the task is decided on
 its own, as before.
 
 ## Teams

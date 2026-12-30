@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 use super::grants::suggested_prefix;
 use super::target::{clean_cwd, clean_glob};
 use super::{
-    audit, is_run_id, publish, tail_of, Direction, FetchedArtifact, Run, RunRecord, RunState,
-    DEFAULT_TIMEOUT_SECS, MAX_ARTIFACT, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL, WAIT_SECS,
+    audit, is_run_id, publish, tail_of, Direction, Run, RunRecord, RunState, DEFAULT_TIMEOUT_SECS,
+    LISTED, MAX_ARTIFACT, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL, WAIT_SECS,
 };
 use crate::claude::model::{
     GrantOffer, PatternKind, PendingItem, PendingKind, PendingSource, RuleKind,
@@ -1290,18 +1290,36 @@ pub fn describe(r: &RunRecord, waited_secs: u64) -> String {
         }
     }
     if !r.artifacts.is_empty() {
+        let n = r.artifacts.len();
+        let all = match n {
+            1 => String::new(),
+            _ => format!(
+                "; all of them with \"artifact\":\"{}\", into a folder of this project's with \
+                 \"into\"",
+                r.artifacts_glob.as_deref().unwrap_or("**")
+            ),
+        };
         out.push_str(&format!(
             "Files it made (bring one into this project's .mother-claude/artifacts/{}/ with \
-             machine_output {{\"id\":\"{}\",\"artifact\":\"<path>\"}}):\n",
+             machine_output {{\"id\":\"{}\",\"artifact\":\"<path>\"}}{all}):\n",
             r.id, r.id
         ));
-        for a in &r.artifacts {
+        let shown = if n > LISTED + 5 { LISTED } else { n };
+        for a in &r.artifacts[..shown] {
             let note = if a.size > MAX_ARTIFACT {
                 " — too large to bring here"
             } else {
                 ""
             };
             out.push_str(&format!("- {} ({}){note}\n", a.path, size_text(a.size)));
+        }
+        if shown < n {
+            let bytes: u64 = r.artifacts.iter().map(|a| a.size).sum();
+            out.push_str(&format!(
+                "… and {} more, {} in all.\n",
+                n - shown,
+                size_text(bytes)
+            ));
         }
     } else if r.artifacts_glob.is_some() && matches!(r.state, RunState::Done | RunState::Failed) {
         out.push_str(&format!(
@@ -1430,55 +1448,6 @@ pub async fn output(
     out.push_str(".\n");
     out.push_str(text);
     Ok(out)
-}
-
-/// `machine_output {id, artifact}`: brings one of the run's files into the
-/// session's project, under `.mother-claude/artifacts/<run>/` (git ignores
-/// that folder: a `.gitignore` in it says `*`).
-pub async fn fetch(
-    state: &AppState,
-    caller: &Caller,
-    id: &str,
-    rel: &str,
-) -> Result<String, ToolError> {
-    let run = own_run(state, caller, id).await?;
-    let r = run.record();
-    let rel = rel.trim().replace('\\', "/");
-    let rel = rel.trim_start_matches("./");
-    if !r.artifacts.iter().any(|a| a.path == rel) || !code::safe_rel_path(rel) {
-        return Err(ToolError::invalid(format!(
-            "{rel} is not one of the files run {id} listed."
-        )));
-    }
-    let file = look(state, &r, rel, MAX_ARTIFACT).await?;
-    let dest_dir =
-        artifacts_dir(Path::new(&r.project), id).map_err(|e| ToolError::new("not_written", e))?;
-    let dest = rel.split('/').fold(dest_dir, |p, s| p.join(s));
-    let part = chunks::part_of(&dest);
-    let _ = std::fs::remove_file(&part);
-    if let Err(e) = bring(state, &r, &file, &dest).await {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    let size = file.size;
-    let to = dest.display().to_string();
-    let now = m::now();
-    run.update(|r| {
-        r.fetched.retain(|f| f.path != rel);
-        r.fetched.push(FetchedArtifact {
-            path: rel.to_string(),
-            to: to.clone(),
-            size,
-            at: now,
-        });
-    });
-    state.machines.work.save(&run);
-    publish(state);
-    Ok(format!(
-        "{rel} ({}) from {} is now at {to}.",
-        size_text(size),
-        r.machine_name
-    ))
 }
 
 /// A file a run made on another computer, as that computer has it now.

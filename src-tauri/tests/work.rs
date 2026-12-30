@@ -1229,6 +1229,12 @@ async fn machines_off_on_either_computer_refuses_a_run() {
     assert!(w.b.runs().await.is_empty());
 }
 
+/// A folder outside of every project here.
+#[cfg(unix)]
+fn other_place() -> PathBuf {
+    std::env::temp_dir()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_a_run_makes_are_listed_and_brought_into_the_project_where_git_ignores_them() {
     let w = world().await;
@@ -1293,6 +1299,119 @@ async fn files_a_run_makes_are_listed_and_brought_into_the_project_where_git_ign
         w.a.tool("machine_output", json!({ "id": id, "artifact": "a.txt" }))
             .await;
     assert!(is_error(&f));
+
+    // ── all that a glob names, into a folder of the project's own ──
+    let r = w
+        .run(
+            json!({
+                "machine": w.b_name(),
+                "command": "mkdir -p out/walk; echo one > out/1.txt; echo two > out/walk/2.txt; \
+                            echo log > out.log",
+                "artifacts": "**",
+            }),
+            "allow",
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    assert!(
+        text(&r).contains("all of them with \"artifact\":\"**\""),
+        "{}",
+        text(&r)
+    );
+    let id = World::id_of(&r);
+    let bring = |args: Value| {
+        let mut asked = json!({ "id": id, "artifact": "out/**", "into": "art/walks" });
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        w.a.tool("machine_output", asked)
+    };
+    let f = bring(json!({})).await;
+    assert!(!is_error(&f), "{}", text(&f));
+    assert!(text(&f).starts_with("2 files ("), "{}", text(&f));
+    let art = w.r.a.join("art").join("walks");
+    let says = |rel: &str| {
+        let bytes = std::fs::read(art.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        String::from_utf8_lossy(&bytes).replace('\0', "")
+    };
+    assert!(says("1.txt").contains("one"));
+    assert!(says("walk/2.txt").contains("two"), "below it as below out/");
+    let beside = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    assert_eq!(
+        (beside(&art), beside(&art.join("walk"))),
+        (2, 1),
+        "nothing left over"
+    );
+    // What is there stays, unless it is said.
+    std::fs::write(art.join("1.txt"), "mine").unwrap();
+    let f = bring(json!({ "artifact": "out/?.txt" })).await;
+    assert!(
+        text(&f).contains("1 file was there already and stays as it is: 1.txt"),
+        "{}",
+        text(&f)
+    );
+    assert_eq!(says("1.txt"), "mine");
+    let f = bring(json!({ "artifact": "out/1.txt", "replace": true })).await;
+    assert!(!is_error(&f), "{}", text(&f));
+    assert!(says("1.txt").contains("one"), "a single one by its name");
+    // A folder is all in it, and comes with its name.
+    let f = bring(json!({ "artifact": "out", "into": "art" })).await;
+    assert!(!is_error(&f), "{}", text(&f));
+    assert!(w.r.a.join("art/out/walk/2.txt").is_file());
+    // One that is gone there keeps none of the others back.
+    let there = w.a.run(&id).await["folder"].as_str().unwrap().to_string();
+    std::fs::remove_file(PathBuf::from(there).join("out/1.txt")).unwrap();
+    let f = bring(json!({ "into": "late" })).await;
+    assert!(!is_error(&f), "{}", text(&f));
+    assert!(
+        text(&f).contains("1 file did not come: out/1.txt."),
+        "{}",
+        text(&f)
+    );
+    let late = w.r.a.join("late");
+    assert!(late.join("walk/2.txt").is_file() && !late.join("1.txt").exists());
+    let own = w.r.a.join(".mother-claude/artifacts").join(&id);
+    assert!(!own.exists(), "nothing half done is left");
+    // Nothing goes where no session writes by itself, or out of its folder.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(other_place(), w.r.a.join("linked")).unwrap();
+    for (into, code) in [
+        (".claude", "not_written"),
+        ("../beside", "invalid"),
+        (".git/hooks", "invalid"),
+        #[cfg(unix)]
+        ("linked/x", "not_written"),
+    ] {
+        let f = bring(json!({ "into": into })).await;
+        assert!(
+            is_error(&f) && text(&f).contains(code),
+            "{into}: {}",
+            text(&f)
+        );
+    }
+    assert!(!w.r.a.join(".claude").exists());
+    let none = bring(json!({ "artifact": "*.png" })).await;
+    assert!(is_error(&none) && text(&none).contains("called *.png"));
+    // As a role of a team: into the files its template gives it, and no others.
+    let team = json!({
+        "id": "tm_1234567890ab", "project": w.r.a, "label": "films", "account": "default",
+        "createdAt": 0, "templateId": "films",
+        "template": { "id": "films", "name": "Films", "roles": [
+            { "id": "lead", "title": "Lead", "lead": true },
+            { "id": "maker", "title": "Filmmaker", "paths": ["art/**"] }
+        ] }
+    });
+    let teams = &w.a.st.teams;
+    teams.insert(serde_json::from_value(team).unwrap());
+    teams.bind("tm_1234567890ab", "maker", SID, false, 0);
+    let f = bring(json!({ "into": "shots" })).await;
+    assert!(is_error(&f), "{}", text(&f));
+    assert!(text(&f).contains("(not_yours)"), "{}", text(&f));
+    assert!(!w.r.a.join("shots").exists());
+    let f = bring(json!({ "into": "art/films" })).await;
+    assert!(!is_error(&f), "{}", text(&f));
+    assert!(w.r.a.join("art/films/walk/2.txt").is_file());
     // Another session's project can't reach the run.
     let w2_sid = "b0ee0000-1111-4222-8333-444455556666";
     let other = kept::tempdir().unwrap();

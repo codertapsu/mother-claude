@@ -156,6 +156,9 @@ const REFRESH_MS = 3000;
                         <span class="muted"> {{ size(a.size) }}</span>
                       </li>
                     }
+                    @if (more(r); as n) {
+                      <li class="muted">{{ 'and {n} more' | t: { n } }}</li>
+                    }
                   </ul>
                 }
               }
@@ -330,6 +333,11 @@ export class RunsCardComponent {
 
   protected duration(ms: number): string {
     return formatDuration(ms);
+  }
+
+  /** How many files it made beyond the ones listed. */
+  protected more(r: MachineRun): number {
+    return Math.max(0, (r.artifactsTotal ?? 0) - r.artifacts.length);
   }
 
   protected size(n: number): string {

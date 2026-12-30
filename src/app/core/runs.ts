@@ -76,6 +76,8 @@ export interface MachineRun {
   /** The output's end: 2 KiB in a list, 64 KiB in `GET …/runs/{id}`. */
   tail: string;
   artifacts: RunArtifact[];
+  /** How many there are, where a list of runs names only some. */
+  artifactsTotal?: number;
   fetched: FetchedArtifact[];
   approvedBy: string | null;
   /** The permission it ran under, when one allowed it without asking. */

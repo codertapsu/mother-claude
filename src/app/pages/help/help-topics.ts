@@ -2706,7 +2706,7 @@ const TOPICS: HelpTopicSource[] = [
           { term: '`machine_wait`', text: 'Waits again for a run that is still running.' },
           {
             term: '`machine_output`',
-            text: 'Reads all a run printed, page by page, or brings a file it made into the project.',
+            text: 'Reads all a run printed, page by page, or brings files it made into the project.',
           },
           { term: '`machine_cancel`', text: 'Stops a run, with everything it started.' },
         ],
@@ -2785,7 +2785,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Claude gets the exit code, how long it took and the last 64 KiB of what it printed. A run longer than 10 minutes answers that it is still running, and Claude waits again.',
           'All it printed stays a day on the computer that ran it, and Claude can read it page by page.',
-          'Files it made are listed with their sizes. Claude can bring one, up to 64 MiB, into the project under `.mother-claude/artifacts/`, which git ignores, for a day after the run.',
+          'Files it made are listed with their sizes. For a day after the run Claude can bring them into the project, up to 64 MiB each: under `.mother-claude/artifacts/`, which git ignores, or straight into a folder of the project. There a file you have already stays, unless Claude says to replace it.',
         ],
       },
       {

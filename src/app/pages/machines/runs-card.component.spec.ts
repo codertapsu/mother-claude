@@ -163,9 +163,19 @@ describe('RunsCardComponent', () => {
     expect(text(el.querySelector('pre.out'))).toBe('the whole tail: test result: ok');
     expect(text(el)).toContain('target/release/app.exe');
     expect(text(el)).toContain('3.0 MB');
+    expect(text(el.querySelector('ul.files'))).not.toContain('more');
     button(el, 'Hide output')!.click();
     fixture.detectChanges();
     expect(el.querySelector('pre.out')).toBeNull();
+  });
+
+  it('says how many files a run made beyond those a list names', async () => {
+    asDesktop({ hostOs: 'macos' });
+    const many = run({ artifacts: [{ path: 'out/1.png', size: 10 }], artifactsTotal: 130 });
+    const el = await render([many]);
+    button(el, 'Output')!.click();
+    await settle();
+    expect(text(el.querySelector('ul.files li:last-child'))).toBe('and 129 more');
   });
 
   it('sends the commands allowed without asking to Permissions', async () => {

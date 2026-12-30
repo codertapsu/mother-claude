@@ -945,7 +945,7 @@ const TOPICS: HelpTopicSource[] = [
           { term: '`machine_wait`', text: 'Chờ tiếp một lần chạy vẫn đang chạy.' },
           {
             term: '`machine_output`',
-            text: 'Đọc toàn bộ những gì một lần chạy đã in ra, từng trang một, hoặc đưa một tệp nó tạo ra vào dự án.',
+            text: 'Đọc toàn bộ những gì một lần chạy đã in ra, từng trang một, hoặc đưa các tệp nó tạo ra vào dự án.',
           },
           {
             term: '`machine_cancel`',
@@ -1027,7 +1027,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Claude nhận mã thoát, thời gian chạy và 64 KiB cuối của những gì đã in ra. Lần chạy dài hơn 10 phút sẽ trả lời là vẫn đang chạy, và Claude chờ tiếp.',
           'Toàn bộ những gì đã in ra được giữ một ngày trên máy đã chạy lệnh, và Claude có thể đọc từng trang.',
-          'Các tệp lệnh tạo ra được liệt kê kèm kích thước. Claude có thể đưa một tệp, tối đa 64 MiB, vào dự án trong `.mother-claude/artifacts/`, thư mục mà git bỏ qua, trong vòng một ngày sau lần chạy.',
+          'Các tệp lệnh tạo ra được liệt kê kèm kích thước. Trong vòng một ngày sau lần chạy, Claude có thể đưa chúng vào dự án, mỗi tệp tối đa 64 MiB: vào `.mother-claude/artifacts/`, thư mục mà git bỏ qua, hoặc thẳng vào một thư mục của dự án. Ở đó, tệp đã có sẵn được giữ nguyên, trừ khi Claude nói rõ là thay thế nó.',
         ],
       },
       {

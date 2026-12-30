@@ -804,6 +804,7 @@ pub fn machine_tool_asks<'a>(
             machine: Some(m),
             ..ask(RuleKind::Task)
         }],
+        ("machine_output", _) if brings_files(item) => Vec::new(),
         ("machine_list" | "machine_wait" | "machine_output" | "machine_cancel", _) => {
             [RuleKind::Run, RuleKind::Task]
                 .map(|kind| Ask {
@@ -813,6 +814,26 @@ pub fn machine_tool_asks<'a>(
                 .into()
         }
         _ => Vec::new(),
+    }
+}
+
+/// Mother Claude's `machine_output` with a folder for the files of a run
+/// (`into`): not a look at a run, but a change of the session's own files,
+/// whichever they are.
+fn brings_files(item: &PendingItem) -> bool {
+    let tool = item.tool_name.as_deref().unwrap_or_default();
+    let into = item.input.as_ref().and_then(|i| i.get("into"));
+    tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX) == Some("machine_output")
+        && into
+            .and_then(Value::as_str)
+            .is_some_and(|i| !i.trim().is_empty())
+}
+
+/// The tool a call counts as.
+fn tool_of(item: &PendingItem) -> Option<&str> {
+    match brings_files(item) {
+        true => Some("Write"),
+        false => item.tool_name.as_deref().filter(|t| !t.is_empty()),
     }
 }
 
@@ -829,7 +850,7 @@ pub fn ask_of<'a>(
     if !rememberable(item) {
         return None;
     }
-    let tool = item.tool_name.as_deref().filter(|t| !t.is_empty())?;
+    let tool = tool_of(item)?;
     Some(Ask {
         kind: RuleKind::Tool,
         tool: Some(tool),
@@ -854,7 +875,7 @@ pub fn tool_offer(
     if !rememberable(item) {
         return None;
     }
-    let tool = item.tool_name.as_deref().filter(|t| !t.is_empty())?;
+    let tool = tool_of(item)?;
     let project = folder.map(project_of);
     if is_session_tool(tool) {
         // Mother Claude's session tools: remembered as talking to other

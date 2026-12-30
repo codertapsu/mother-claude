@@ -907,7 +907,8 @@ or add the shared folder it is under.
   PowerShell 5.1, without your profile (`-NoProfile -NonInteractive`); the
   run's exit code is the program's own (a failed cmdlet: 1), and its errors
   and warnings are in the output as you would read them, without progress
-  bars and colours. On Linux,
+  bars and colours, in every language's letters, and by the lines of the
+  command as it was given. On Linux,
   `bash -lc`. `machine_list` names each computer's shell, so Claude writes
   the command for it.
 - **The environment** is Mother Claude's own, without what would let a
@@ -957,14 +958,27 @@ or add the shared folder it is under.
   the end.
 - **Files it made.** `artifacts` is a glob relative to the project's top
   (one without a `/` matches at any depth). When the command ends by
-  itself, up to 100 matching files are listed with their sizes;
+  itself, up to 500 matching files are kept with their sizes, and the answer
+  names the first 20;
   `machine_output` with `"artifact": "target/release/app.exe"` brings one,
   up to 64 MiB, into the session's project under
   `.mother-claude/artifacts/<run>/`, where a `.gitignore` keeps git from
-  seeing it. The files can be fetched for a day, as the output can be read:
+  seeing it. With a glob (`"artifact": "renders/**"`) one call brings all that
+  match, up to 1 GiB. The files can be fetched for a day, as the output can be
+  read:
   when another run takes the work folder, they are copied beside that output
   first (each up to 64 MiB, 512 MiB together; not while that computer's disk is
   nearly full).
+- **Into a folder of the project.** With `"into": "assets/renders"` the files go
+  there instead, a folder inside the one the session works in: `renders/**`
+  brings `renders/en/1.png` to `assets/renders/en/1.png`. A file that is there
+  already stays as it is and is named, unless `"replace": true`. This changes the
+  project, so only what may write there does it: a role of a team only within its
+  own files, nobody where Mother Claude guards something (Claude Code's settings,
+  git's own files, a shell's startup files, keys), nor through a link; and a
+  permission for `machine_output` alone does not cover it, only one for changing
+  any file there. A file takes its place only once it is whole, and one that
+  cannot come keeps none of the others back.
 
 On the session's page, a run is a background task of the session that
 asked (**Agents**, on top while it runs), labelled with its command and
