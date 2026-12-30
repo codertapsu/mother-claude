@@ -431,6 +431,14 @@ struct UAtt {
     #[serde(rename = "type")]
     ty: LStr,
     content: Option<Value>,
+    /// `queued_command`: what Claude took in the middle of a turn; whose it is
+    /// (`commandMode`, `isMeta`, `origin`).
+    prompt: UContent,
+    #[serde(rename = "commandMode")]
+    mode: LStr,
+    #[serde(rename = "isMeta")]
+    is_meta: LBool,
+    origin: Obj<UOrigin>,
 }
 
 /// Text of an attachment `content` (string or array of strings/blocks).
@@ -899,6 +907,40 @@ fn map_rec(session_id: &str, rec: URec, offset: u64, opts: MapOpts) -> Vec<UiEve
                         e.text = Some(t);
                         out.push(e);
                     }
+                } else if att.ty.is("queued_command") && att.mode.is("prompt") && !att.is_meta.yes()
+                {
+                    // A message sent while a turn ran, taken into it at its next
+                    // step: this is its only record (verified on CLI 2.1.358).
+                    let origin = att.origin.get().and_then(|o| o.kind.get());
+                    let blocks = match att.prompt {
+                        UContent::Text(text) => vec![UBlock {
+                            ty: LStr(Some("text".into())),
+                            text,
+                            ..Default::default()
+                        }],
+                        UContent::Blocks(b) => b,
+                        UContent::None => Vec::new(),
+                    };
+                    for (i, b) in blocks.into_iter().enumerate() {
+                        let idx = i.to_string();
+                        if b.ty.is("text") {
+                            let text = b.text.text.filter(|t| !t.trim().is_empty());
+                            out.extend(
+                                text.into_iter()
+                                    .flat_map(|t| user_text(&mk, &idx, &t, origin)),
+                            );
+                        } else if b.ty.is("image") {
+                            let media_type = b.source.get().and_then(|s| s.media_type.get());
+                            let mut e = mk(&idx, UiRole::User, UiKind::Image);
+                            e.image = Some(UiImage {
+                                media_type: media_type.unwrap_or("image/png").to_string(),
+                                reference: media_ref(
+                                    session_id, offset, &uuid_seg, &idx, opts.agent,
+                                ),
+                            });
+                            out.push(e);
+                        }
+                    }
                 }
             }
         }
@@ -1295,6 +1337,14 @@ pub enum MediaError {
 struct MRec {
     uuid: LStr,
     message: Obj<MMsg>,
+    /// A message taken in the middle of a turn (`queued_command`).
+    attachment: Obj<MAtt>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MAtt {
+    prompt: MContent,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1383,7 +1433,9 @@ pub fn read_media(
     if !matches {
         return Err(MediaError::NotFound);
     }
-    let mut blocks = &rec.message.get().ok_or(MediaError::NotFound)?.content.0;
+    let said = rec.message.get().map(|m| &m.content);
+    let said = said.or_else(|| rec.attachment.get().map(|a| &a.prompt));
+    let mut blocks = &said.ok_or(MediaError::NotFound)?.0;
     let mut found: Option<&MBlock> = None;
     for (depth, idx) in block_path.iter().enumerate() {
         let b = blocks.get(*idx).ok_or(MediaError::NotFound)?;
@@ -1691,6 +1743,19 @@ mod tests {
             read_media(&path, off as u64, "img-1", &[2, 1]),
             Err(MediaError::Unsupported)
         );
+        // One that came with a message taken in the middle of a turn.
+        let queued = format!(
+            r#"{{"type":"attachment","uuid":"q-1","attachment":{{"type":"queued_command","commandMode":"prompt","prompt":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{b64}"}}}}]}}}}"#
+        );
+        let later = write(&dir, &format!("{first}\n{queued}\n"));
+        let page = read_page("sid", &later, None, 100).unwrap();
+        assert_eq!(
+            page.events[1].image.as_ref().unwrap().reference,
+            format!("/api/sessions/sid/media/{off}/q-1/0")
+        );
+        let (_, bytes) = read_media(&later, off as u64, "q-1", &[0]).unwrap();
+        assert_eq!(bytes, png);
+        let path = write(&dir, &text);
         // Wrong uuid / wrong offset / not an image.
         assert_eq!(
             read_media(&path, off as u64, "other", &[1]),
@@ -1731,6 +1796,14 @@ mod tests {
             "\n",
             r#"{"type":"user","uuid":"r8","message":{"content":"<command-name>/effort</command-name>\n<command-args>low</command-args>"}}"#,
             "\n",
+            r#"{"type":"attachment","uuid":"q1","attachment":{"type":"queued_command","commandMode":"prompt","hostsOwnTurn":true,"prompt":[{"type":"text","text":"also in blue"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#,
+            "\n",
+            r#"{"type":"attachment","uuid":"q2","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"and larger"}}"#,
+            "\n",
+            r#"{"type":"attachment","uuid":"q3","attachment":{"type":"queued_command","commandMode":"prompt","isMeta":true,"origin":{"kind":"peer"},"prompt":"from a teammate"}}"#,
+            "\n",
+            r#"{"type":"attachment","uuid":"q4","attachment":{"type":"queued_command","commandMode":"task-notification","origin":{"kind":"task-notification"},"prompt":"<task-notification>\n<task-id>b78</task-id>\n</task-notification>"}}"#,
+            "\n",
             r#"{"type":"system","uuid":"r9","subtype":"api_error","error":{"formatted":"529 Overloaded"},"retryAttempt":2,"maxRetries":10}"#,
             "\n",
             r#"{"type":"assistant","uuid":"r10","message":{"content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{"plan":"1. do it"}}]}}"#,
@@ -1769,6 +1842,22 @@ mod tests {
         assert_eq!(e("r6").kind, UiKind::Relayed);
         assert_eq!(e("r7").kind, UiKind::Relayed);
         assert_eq!(e("r8").text.as_deref(), Some("/effort low"));
+        // Taken in the middle of a turn: a message like any other, but what
+        // Claude Code says to itself.
+        for (id, said) in [("q1", "also in blue"), ("q2", "and larger")] {
+            assert_eq!((e(id).kind, e(id).role), (UiKind::Prompt, UiRole::User));
+            assert_eq!(e(id).text.as_deref(), Some(said));
+        }
+        assert_eq!(
+            e("q1:1").kind,
+            UiKind::Image,
+            "with the picture it came with"
+        );
+        let own = ["q3", "q4"];
+        assert!(page
+            .events
+            .iter()
+            .all(|e| !own.iter().any(|o| e.id.starts_with(o))));
         assert_eq!(
             e("r9").text.as_deref(),
             Some("529 Overloaded (retry 2 of 10)")
