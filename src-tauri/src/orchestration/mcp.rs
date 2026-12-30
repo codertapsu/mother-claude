@@ -1293,6 +1293,10 @@ async fn team_status(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         let team = led_team(state, &m, &name)?;
         return Ok(ToolOutput::json(led_status(state, &team).await));
     }
+    // What the lead merged a moment ago is no move of its own any more.
+    if m.binding.lead && !m.team.stopped {
+        super::merged::follow(state, &m.team, now_ms()).await;
+    }
     let view = super::teams::view(state, &m.team).await;
     let roles: Vec<Value> = view
         .roles

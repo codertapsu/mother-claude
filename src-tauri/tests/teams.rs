@@ -16317,6 +16317,10 @@ async fn what_builds_on_a_task_waits_until_the_lead_merged_its_work() {
         &f.project,
         &["merge", "-q", "--no-ff", "-m", "task 1", &form],
     );
+    // (Its own look at what waits for it says so at once.)
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let moves = status["yourMoves"].to_string();
+    assert!(!moves.contains("git merge"), "{moves}");
     tick_until(&f.st, "the writer's packet", || {
         f.role_session(&team_id, "docs")
             .is_some_and(|d| f.messages(&d).iter().any(|m| m.contains("The guide")))
