@@ -279,6 +279,26 @@ fn exempt(p: &Parts) -> bool {
     .any(|t| p.below(&t).is_some())
 }
 
+/// Whether `t` is in the folder of a run whose files were brought here
+/// (`<project>/.mother-claude/artifacts/<run>/`, `machine_output`), in the
+/// project the role's folder is or lies in. Git ignores them and they are
+/// nobody's work: a role takes them from there, and tidies up.
+fn brought(rule: &Rule, t: &Parts) -> bool {
+    let run = |w: &[String]| {
+        t.same(&w[0], ".mother-claude")
+            && t.same(&w[1], "artifacts")
+            && crate::machines::work::is_run_id(&w[2])
+    };
+    let Some(at) = t.comps.windows(3).position(run) else {
+        return false;
+    };
+    let project = Parts {
+        comps: t.comps[..at].to_vec(),
+        ..t.clone()
+    };
+    Parts::absolute(&rule.base).is_some_and(|b| b.below(&project).is_some())
+}
+
 // ─────────────────────────────── globs ───────────────────────────────
 
 /// One path component against one glob segment (`*`, `?`, `[a-z]`, `[!x]`).
@@ -1021,7 +1041,8 @@ fn claude_memory(t: &Parts) -> bool {
 
 /// Why a path is outside a rule, or `None` when the rule allows it. Inside
 /// the role's base its globs decide (wherever the base is, a temp folder
-/// included); outside it, the temp folders and `/dev` are nobody's.
+/// included), but for what a run brought there; outside it, the temp folders
+/// and `/dev` are nobody's.
 fn outside(rule: &Rule, target: &Parts) -> Option<String> {
     let read_only = || {
         format!(
@@ -1029,7 +1050,7 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
             rule.role_title
         )
     };
-    if device(target) {
+    if device(target) || brought(rule, target) {
         return None;
     }
     let base = Parts::absolute(&rule.base);
@@ -2225,6 +2246,43 @@ mod tests {
         }
     }
 
+    /// What a run on another computer brought is nobody's work: every role
+    /// takes it from there and tidies up, in its own project alone.
+    #[test]
+    fn what_a_run_brought_is_nobodys() {
+        let of = |project: &str| format!("{project}/.mother-claude/artifacts/run_0123456789abcdef");
+        let shared = rule("/w/app", &["art/**"]);
+        let apart = rule("/w/app/.claude/worktrees/ui", &["art/**"]);
+        let reader = Rule {
+            read_only: true,
+            ..rule("/w/app", &[])
+        };
+        let run = |r: &Rule, c: String| {
+            let input = json!({ "command": c });
+            check(r, "Bash", &input, Some(&r.base), None)
+        };
+        for r in [&shared, &apart, &reader] {
+            let there = of("/w/app");
+            for c in [
+                format!("mv {there}/out/a.png /tmp/a.png"),
+                format!("rm -rf {there}"),
+            ] {
+                assert_eq!(run(r, c.clone()), None, "{}: {c}", r.base);
+            }
+            let elsewhere = format!("rm -rf {}", of("/w/other"));
+            assert!(run(r, elsewhere).is_some(), "{}", r.base);
+        }
+        let taken = format!("mv {}/a.png art/a.png", of("/w/app"));
+        assert_eq!(run(&shared, taken), None);
+        for not_its in [
+            "rm -rf .mother-claude/artifacts",
+            "rm -rf .mother-claude/artifacts/mine",
+            "rm .mother-claude/recipe.json",
+        ] {
+            assert!(run(&shared, not_its.into()).is_some(), "{not_its}");
+        }
+    }
+
     #[test]
     fn shell_commands_are_judged_by_their_targets() {
         let r = rule("/w/app", &["src/app/**"]);
@@ -2293,6 +2351,13 @@ mod tests {
         assert!(d.reason.contains("secret/x.ts"), "{}", d.reason);
         let plain = json!({ "file_path": root.join("src/app/x.ts").to_string_lossy() });
         assert_eq!(check(&r, "Write", &plain, None, None), None);
+        // Nor does one lead out of what a run brought.
+        let run = root.join(".mother-claude/artifacts/run_0123456789abcdef");
+        std::fs::create_dir_all(&run).unwrap();
+        std::os::unix::fs::symlink(root.join("secret"), run.join("link")).unwrap();
+        let at = |p: &str| json!({ "file_path": run.join(p).to_string_lossy() });
+        assert_eq!(check(&r, "Write", &at("x.ts"), None, None), None);
+        assert!(check(&r, "Write", &at("link/x.ts"), None, None).is_some());
     }
 
     #[test]

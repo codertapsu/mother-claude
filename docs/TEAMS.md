@@ -3477,8 +3477,10 @@ desktop; the team page counts them.
   subshell's stays inside). A target computed by a variable, a glob or a
   command substitution is not detectable and passes; `git` subcommands are
   not read.
-* **Nobody's**: `/dev/*`, Windows' `NUL` and, outside the role's base, the OS
-  temp folders.
+* **Nobody's**: `/dev/*`, Windows' `NUL`, the files a run on another computer
+  brought here (`<project>/.mother-claude/artifacts/<run>/`, `machine_output`:
+  a role takes them from there and tidies up) and, outside the role's base, the
+  OS temp folders.
 * **Claude Code's own memory** (`<config dir>/projects/<folder>/memory/`), which
   Claude Code has every session keep notes in, is refused as any file elsewhere.
   The charter of a role with paths, or a read-only one, says so, and so does the

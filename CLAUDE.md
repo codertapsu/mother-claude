@@ -420,7 +420,8 @@ sessions through the `PreToolUse` callback registered in `initialize`
 plugin's `PreToolUse` decide path. In a copy of its own (`Rule.own_copy`) a
 role may also change and delete what git ignores there (`guard::but_leftovers`,
 its own runs' output; never what `sensitive_path` or `secret_file` names, nor
-through a link, nor a read-only role). Never register a `WorktreeCreate` or
+through a link, nor a read-only role); every role what a run brought to its
+project (`guard::brought`). Never register a `WorktreeCreate` or
 `WorktreeRemove` hook in the plugin: it would replace Claude Code's worktrees
 for every session. Role sessions never get `--agent` (it replaces the system
 prompt); their `--settings` carry `crossSessionInbound: accept` and
