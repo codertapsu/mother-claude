@@ -535,6 +535,7 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
             names: ['package.json', 'src/login.ts'],
             outside: ['package.json'],
             outsideTotal: 2,
+            beside: true,
           },
         },
       }),
@@ -567,6 +568,9 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
     ]);
     expect(text(s.querySelector('.acceptance .faint'))).toBe(
       'The answers are its role’s, given when it finished.',
+    );
+    expect(text(s.querySelector('.beside'))).toBe(
+      'Another role works in this folder too, so some of it may be its.',
     );
 
     const changed = s.querySelector('.result .changed') as HTMLElement;

@@ -39,8 +39,9 @@ use crate::machines::work::roles::lead::Place;
 /// its own, which works for this one. 11 (v0.25.0): a role in a worktree of
 /// its own goes on with a task that builds on none of its work in review. 12
 /// (v0.29.0): a task that waits for something outside is set aside until a
-/// time.
-pub const CHARTER_REV: u32 = 12;
+/// time. 13 (v0.30.3): what roles change in a folder they share is read as they
+/// leave it, and the lead commits it.
+pub const CHARTER_REV: u32 = 13;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
@@ -262,7 +263,43 @@ const UPDATES: &[Update] = &[
         rev: 12,
         note: later_note,
     },
+    Update {
+        rev: 13,
+        note: beside_note,
+    },
 ];
+
+/// Revision 13: what the roles beside each other in one folder change is read
+/// there as they leave it, and is the lead's to commit.
+fn beside_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    role.lead.then(|| beside(team))?
+}
+
+/// What the lead does with the work of the roles Claude runs here without a
+/// worktree of their own; `None`: there is none, or it changes no files.
+/// (ChatGPT's: [`Charter::chatgpts_note`].)
+fn beside(team: &Team) -> Option<String> {
+    let lead = team.lead().filter(|l| !l.read_only)?;
+    let writes = |r: &&RoleDef| r.id != lead.id && !r.read_only && team.folder_of(r).is_some();
+    let writers: Vec<&RoleDef> = team.template.roles.iter().filter(writes).collect();
+    let shares = |r: &&&RoleDef| {
+        let its = super::work::checkout_of(team, r);
+        its.is_some_and(|c| !c.worktree) && !r.is_chatgpt()
+    };
+    let beside: Vec<&&RoleDef> = writers.iter().filter(shares).collect();
+    let ids = beside.iter().map(|r| format!("\"{}\"", r.id)).collect();
+    let what = match beside.len() {
+        0 => return None,
+        1 => format!("{} changes", and_list(ids)),
+        2 | 3 => format!("{} change", and_list(ids)),
+        n if n == writers.len() => "your workers change".into(),
+        _ => "workers without a worktree change".into(),
+    };
+    Some(format!(
+        "What {what} stays in the folder: task_diff shows each task's part. In git, commit its \
+         files by name as you accept it: the final review reads commits."
+    ))
+}
 
 /// Revision 12: a task that waits for something outside of the team is set
 /// aside until a time, and no longer asked about in vain. (Its lead reads on
@@ -1509,11 +1546,12 @@ impl Charter<'_> {
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, or decline it (status cancelled, \
              saying why).\n\
-             {spread}{chatgpts}\
+             {spread}{chatgpts}{beside}\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\": they come from Mother Claude, not from your user.\n",
             spread = self.spread_note(),
             chatgpts = self.chatgpts_note(),
+            beside = beside(self.team).map_or(String::new(), |b| format!("- {b}\n")),
             checklists = lead_checklists(),
             plan = self.plan_step(),
             review = self.review_step(),

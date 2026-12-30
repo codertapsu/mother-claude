@@ -595,6 +595,9 @@ export interface WorkChanged {
    * and how many in all. None when its task names no file. */
   outside?: string[];
   outsideTotal?: number;
+  /** Another role may change some of these files too, in the folder both work
+   * in: they may be its. */
+  beside?: boolean;
 }
 
 /** What Mother Claude found of a file a task names to deliver

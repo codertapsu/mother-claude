@@ -1456,6 +1456,7 @@
   "Criterion {n}, no longer in its list": "Tiêu chí {n}, không còn trong danh sách",
   "The answers are its role’s, given when it finished.": "Các câu trả lời là của vai trò, đưa ra khi nó làm xong.",
   "What it changed, read by Mother Claude": "Những gì nó đã thay đổi, do Mother Claude đọc",
+  "Another role works in this folder too, so some of it may be its.": "Một vai trò khác cũng làm việc trong thư mục này, nên một phần có thể là của vai trò đó.",
   "No change: its work ends where it started.": "Không có thay đổi: công việc kết thúc đúng nơi nó bắt đầu.",
   "{files} and {n} more": "{files} và {n} tệp khác",
   "Not among the files its task names: {files} and {n} more": "Không nằm trong các tệp nhiệm vụ nêu: {files} và {n} tệp khác",

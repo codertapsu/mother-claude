@@ -326,6 +326,11 @@ const KIND = 'kind:';
                     @if (c.outsideTotal) {
                       <div class="small warn-line wrap outside">{{ outsideLine(c) }}</div>
                     }
+                    @if (c.beside) {
+                      <div class="small muted beside">
+                        {{ 'Another role works in this folder too, so some of it may be its.' | t }}
+                      </div>
+                    }
                   } @else {
                     <div class="small muted">
                       {{ 'No change: its work ends where it started.' | t }}

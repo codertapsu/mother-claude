@@ -7,7 +7,7 @@
 use super::*;
 use crate::machines::code::review::range_diff_reading;
 use crate::machines::code::{
-    head_state, range_diff, CodeError, DiffRequest, FileChange, RangeDiff, DEFAULT_BUDGET,
+    head_state, range_diff, CodeError, DiffRequest, FileChange, Only, RangeDiff, DEFAULT_BUDGET,
     MAX_BUDGET,
 };
 
@@ -62,6 +62,7 @@ impl Repo {
                 head,
                 files: &files,
                 max,
+                only: None,
             },
         )
     }
@@ -139,6 +140,49 @@ fn a_range_lists_every_file_it_changed_then_each_patch() {
     // (The hunk's header quotes the line before it: context lines start one.)
     assert!(patch.contains("\n same line 10\n") && patch.contains("\n same line 30\n"));
     assert!(!patch.contains("\n same line 9\n") && !patch.contains("\n same line 31\n"));
+}
+
+/// Of the files a range changed the ones asked for alone, a renamed one by either
+/// of its names: counted, listed and with their patches.
+#[test]
+fn a_range_may_be_asked_for_some_of_its_files() {
+    let r = Repo::new();
+    let base = r.commit(&[
+        ("mine/one.md", "one\n"),
+        ("mine/old.md", &lines(20, "kept")),
+        ("theirs/two.md", "two\n"),
+    ]);
+    std::fs::rename(r.top.join("mine/old.md"), r.top.join("theirs/new.md")).expect("rename");
+    let head = r.commit(&[
+        ("mine/one.md", "one\nmore\n"),
+        ("theirs/two.md", &lines(9, "theirs")),
+        ("theirs/three.md", "three\n"),
+    ]);
+    let mine = |f: &str| f.starts_with("mine/");
+    let ask = |files: &[String]| {
+        let request = DiffRequest {
+            base: &base,
+            head: &head,
+            files,
+            max: None,
+            only: Some(Only(&mine)),
+        };
+        range_diff(&runner(), &r.top, &request).expect("a diff")
+    };
+    let d = ask(&[]);
+    let names: Vec<&str> = d.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, ["mine/one.md", "theirs/new.md"]);
+    assert_eq!((d.files_total, d.added, d.removed), (2, 1, 0));
+    assert!(d.omitted.is_empty(), "{:?}", d.omitted);
+    let patch = file(&d, "mine/one.md").patch.as_deref().unwrap();
+    assert!(
+        patch.contains("+more\n") && !patch.contains("theirs"),
+        "{patch}"
+    );
+    assert!(file(&d, "theirs/new.md").patch.is_some());
+    // One that is not among them has no patch either.
+    let d = ask(&["theirs/two.md".into()]);
+    assert!(d.files.iter().all(|f| f.patch.is_none()), "{:?}", d.files);
 }
 
 #[test]
@@ -265,6 +309,7 @@ fn the_patches_keep_to_the_budget() {
             head: &head,
             files: &[],
             max: None,
+            only: None,
         },
         2_000,
     )
@@ -314,6 +359,7 @@ fn nothing_that_is_not_ours_reaches_git() {
             head: &head,
             files: &[],
             max: None,
+            only: None,
         },
     )
     .unwrap_err();

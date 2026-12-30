@@ -95,6 +95,9 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                         1 => extra.push("1 of them outside the files its packet names".into()),
                         n => extra.push(format!("{n} of them outside the files its packet names")),
                     }
+                    if c.beside {
+                        extra.push("another role in that folder may have changed some".into());
+                    }
                 }
                 None if !r.changed_files.is_empty() => {
                     extra.push(format!("{} files changed", r.changed_files.len()));

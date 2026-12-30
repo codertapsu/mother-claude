@@ -630,6 +630,9 @@ pub(super) fn changed_line(work: &Task, r: &TaskReport) -> Option<String> {
         ));
     }
     let mut out = format!(" Mother Claude read its change: {}{loose}.", c.counts());
+    if c.beside {
+        out.push_str(" Another role in that folder may have changed some of it.");
+    }
     if c.outside_total > 0 {
         let shown: Vec<String> = c
             .outside

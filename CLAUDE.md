@@ -455,10 +455,14 @@ computer is read there and its diff too (`host::diff`, `POST
 `machines::code::range_diff`: `--no-ext-diff --no-textconv`, the
 repository's filters off for a status, and a path a session asks for
 matched literally after `--`; never a ref, an id or an option a session
-wrote. At each `task_done` Mother Claude reads that range's summary
-itself, before the board takes the finish (`work::changed_of`,
-`TaskReport.changed`: files, lines, names, and the ones the packet's
-`files` do not match by the guard's matcher) — for the lead and the
+wrote. What a role leaves uncommitted in a folder it shares here is kept as a
+commit of ours at each task's start and end (`machines::code::keep`, its own
+files alone: `work::Its`), and its diff shows those files, whatever others
+commit there meanwhile; the lead commits what it accepts (`charter::beside`).
+At each `task_done` Mother Claude reads that range's summary itself, before
+the board takes the finish (`work::changed_of`, `TaskReport.changed`: files,
+lines, names, and the ones the packet's `files` do not match by the guard's
+matcher) — for the lead and the
 reviewer, never a refusal. **A task's deliverables** (`Task.deliverables`,
 at most 10 paths in its role's checkout) are checked then too
 (`work::delivered_of`, `TaskReport.delivered`): in the commit the board

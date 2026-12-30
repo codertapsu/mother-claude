@@ -251,6 +251,17 @@ pub struct RangeDiff {
     pub budget: usize,
 }
 
+/// Which of the files a range changed are asked for, by their path from the
+/// repository's top: the others are no part of the answer.
+#[derive(Clone, Copy)]
+pub struct Only<'a>(pub &'a dyn Fn(&str) -> bool);
+
+impl std::fmt::Debug for Only<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Only(…)")
+    }
+}
+
 /// What [`range_diff`] is asked.
 #[derive(Clone, Copy, Debug)]
 pub struct DiffRequest<'a> {
@@ -262,6 +273,9 @@ pub struct DiffRequest<'a> {
     /// The patches' byte budget: [`DEFAULT_BUDGET`] when none, at most
     /// [`MAX_BUDGET`]; 0 for the summary alone.
     pub max: Option<usize>,
+    /// Of the files the range changed, these alone (a renamed one by either of
+    /// its names); every one when none.
+    pub only: Option<Only<'a>>,
 }
 
 /// One entry of `diff-tree --name-status -z`.
@@ -384,23 +398,26 @@ pub(super) fn range_diff_reading(
             }
         })
         .collect();
-    let (added, removed) = files.iter().fold((0, 0), |(a, r), f| {
+    let is_asked = |e: &Entry| req.only.is_none_or(|only| e.paths().any(only.0));
+    let mut shown: Vec<usize> = (0..files.len())
+        .filter(|&i| is_asked(&entries[i]))
+        .collect();
+    let (added, removed) = shown.iter().fold((0, 0), |(a, r), &i| {
+        let f = &files[i];
         (a + f.added.unwrap_or(0), r + f.removed.unwrap_or(0))
     });
-    let files_total = files.len();
-    files.truncate(MAX_FILES);
+    let files_total = shown.len();
+    shown.truncate(MAX_FILES);
 
     // The files whose patches are wanted: the asked ones, else every one.
-    let wanted: Vec<usize> = if req.files.is_empty() {
-        (0..files.len()).collect()
-    } else {
-        (0..files.len())
-            .filter(|&i| entries[i].paths().any(|p| req.files.iter().any(|f| f == p)))
-            .collect()
-    };
+    let mut wanted = shown.clone();
+    if !req.files.is_empty() {
+        wanted.retain(|&i| entries[i].paths().any(|p| req.files.iter().any(|f| f == p)));
+    }
     let mut omitted = Vec::new();
     if !wanted.is_empty() && budget > 0 {
-        let mut patches = patches(&op, &top, req, &entries, &wanted, read_max)?;
+        let read = &wanted[..named_at_once(req, &entries, &wanted)];
+        let mut patches = patches(&op, &top, req, &entries, read, read_max)?;
         let mut left = budget;
         for &i in &wanted {
             match patches.of.remove(&i) {
@@ -427,13 +444,18 @@ pub(super) fn range_diff_reading(
             }
         }
     }
+    let omitted = omitted.iter().map(|&i| files[i].path.clone()).collect();
+    let each = files.into_iter().enumerate();
     Ok(RangeDiff {
         base: req.base.to_string(),
         head: req.head.to_string(),
         commits,
         linear,
-        omitted: omitted.iter().map(|&i| files[i].path.clone()).collect(),
-        files,
+        omitted,
+        files: each
+            .filter(|(i, _)| shown.binary_search(i).is_ok())
+            .map(|(_, f)| f)
+            .collect(),
         files_total,
         added,
         removed,
@@ -540,6 +562,23 @@ fn numstat(op: &GitOp, top: &Path, req: &DiffRequest<'_>) -> Result<Vec<Count>, 
     Ok(rows)
 }
 
+/// Whether the files whose patches git is asked for are named to it.
+fn named(req: &DiffRequest<'_>) -> bool {
+    !req.files.is_empty() || req.only.is_some()
+}
+
+/// How many of `wanted`, the first ones, git is asked the patches of: as many
+/// as their names fit one command line (Windows'), all when none is named.
+fn named_at_once(req: &DiffRequest<'_>, entries: &[Entry], wanted: &[usize]) -> usize {
+    const NAMES_MAX: usize = 20_000;
+    let mut long = 0;
+    let fits = |i: &&usize| {
+        long += entries[**i].paths().map(|p| p.len() + 3).sum::<usize>();
+        !named(req) || long <= NAMES_MAX
+    };
+    wanted.iter().take_while(fits).count()
+}
+
 /// The patches git printed, by the index of their file.
 #[derive(Default)]
 struct Patches {
@@ -560,10 +599,9 @@ fn patches(
     // by name, and the list git gives for those names, so each section is
     // matched to the file git printed it for (a rename found among fewer
     // files may pair differently).
-    let paths: Vec<&str> = if req.files.is_empty() {
-        Vec::new()
-    } else {
-        wanted.iter().flat_map(|&i| entries[i].paths()).collect()
+    let paths: Vec<&str> = match named(req) {
+        false => Vec::new(),
+        true => wanted.iter().flat_map(|&i| entries[i].paths()).collect(),
     };
     let listed = if paths.is_empty() {
         entries.to_vec()

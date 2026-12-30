@@ -9406,6 +9406,151 @@ async fn a_worker_whose_checks_wait_for_a_computer_gives_its_place_back() {
     .await;
 }
 
+/// Roles that share a folder commit nothing there: what a task changed is read as
+/// its role left it, whatever others leave or commit beside it meanwhile, and a
+/// goal's diff, which holds commits alone, names what is not in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_role_leaves_in_a_folder_others_share_is_read_as_its_own() {
+    let f = boot().await;
+    repository(&f.project);
+    let desk = f.desktop();
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "beside", "name": "Beside",
+                "integration": { "review": true },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "paths": ["plan/**"]},
+                    {"id": "writer", "title": "Writer", "paths": ["copy/**"]},
+                    {"id": "painter", "title": "Painter", "paths": ["art/**"]}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let body = json!({ "project": f.project(), "template": "beside", "brief": "Two pieces." });
+    let (s, team) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team, "lead").expect("the lead started");
+    wait_for("the lead's brief", || !f.messages(&lead).is_empty()).await;
+    let charter = flag(&f.argv_of(&lead), "--append-system-prompt").unwrap();
+    let commits = "What \"writer\" and \"painter\" change stays in the folder";
+    assert!(charter.contains(commits), "{charter}");
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    for (title, role, file) in [
+        ("The post", "writer", "copy/post.md"),
+        ("Its picture", "painter", "art/post.svg"),
+    ] {
+        let task = json!({ "title": title, "goal": "Do it.", "role": role, "goalId": 1,
+                           "files": [file] });
+        json_of(&f.tool(Some(&lead), "task_create", task).await);
+    }
+    launcher::tick(&f.st).await;
+    let writer = f.role_session(&team, "writer").expect("the writer started");
+    let painter = f
+        .role_session(&team, "painter")
+        .expect("the painter started");
+    let put = |name: &str, text: &str| {
+        let to = f.project.join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    };
+    let finish = |id: u64, session: String| {
+        let f = &f;
+        async move {
+            let done = json!({ "id": id, "summary": "It is there." });
+            json_of(&f.tool(Some(&session), "task_done", done).await)
+        }
+    };
+    let diff = |args: Value| {
+        let (f, lead) = (&f, lead.clone());
+        async move { json_of(&f.tool(Some(&lead), "task_diff", args).await) }
+    };
+
+    // ── both at work in the folder, beside something of the user's ──
+    put("README.md", "The user's own change.\n");
+    put("copy/post.md", "A post.\nIts second line.\n");
+    put("art/post.svg", "<svg/>\n");
+    let done = finish(2, painter.clone()).await;
+    assert_eq!(done["changed"]["files"], 1, "{done}");
+    let shown = diff(json!({ "id": 2 })).await;
+    assert_eq!(paths_in(&shown), ["art/post.svg"], "{shown}");
+    // The lead commits the painter's while the writer is still at work.
+    git(&f.project, &["add", "art/post.svg"]);
+    git(&f.project, &["commit", "-q", "-m", "the picture"]);
+    let done = finish(1, writer.clone()).await;
+    assert_eq!(
+        (&done["changed"]["files"], &done["changed"]["added"]),
+        (&json!(1), &json!(2)),
+        "{done}"
+    );
+    let shown = diff(json!({ "id": 1 })).await;
+    assert_eq!(paths_in(&shown), ["copy/post.md"], "{shown}");
+    let patch = shown["files"][0]["patch"].as_str().unwrap();
+    assert!(patch.contains("+Its second line.\n"), "{patch}");
+    let notes = shown["notes"].to_string();
+    assert!(notes.contains("the files it may change there"), "{notes}");
+    assert!(!notes.contains("rebase"), "{notes}");
+    let heard = |what: &str| f.messages(&lead).iter().any(|m| m.contains(what));
+    wait_for("the lead's notice", || {
+        heard("Task 1 (writer) is ready for review (1 file changed by Mother Claude's read")
+    })
+    .await;
+    // Nothing of it touched the checkout.
+    let left = git(&f.project, &["status", "--porcelain=v1"]);
+    assert_eq!(left, "M README.md\n?? copy/", "as they left it");
+
+    // ── sent back: its next round goes on from there ──
+    let back = json!({ "id": 1, "verdict": "changes", "summary": "Too long.",
+                       "findings": [{ "severity": "important", "text": "One line." }] });
+    json_of(&f.tool(Some(&lead), "task_review", back).await);
+    launcher::tick(&f.st).await;
+    until_quiet(&f, &writer).await;
+    launcher::tick(&f.st).await;
+    put("copy/post.md", "A better post.\n");
+    finish(1, writer.clone()).await;
+    let since = diff(json!({ "id": 1, "from": "lastReview" })).await;
+    let patch = since["files"][0]["patch"].as_str().unwrap();
+    assert!(patch.contains("-Its second line.\n"), "{patch}");
+
+    // ── the goal's change holds commits alone, and says what it lacks ──
+    let whole = diff(json!({ "goal": 1 })).await;
+    assert_eq!(paths_in(&whole), ["art/post.svg"], "{whole}");
+    let notes = whole["notes"].to_string();
+    let lacks = "1 file this goal's tasks changed in the folder is not committed, so it is not in \
+                 this diff: read it there (copy/post.md).";
+    assert!(notes.contains(lacks), "{notes}");
+    git(&f.project, &["add", "copy/post.md"]);
+    git(&f.project, &["commit", "-q", "-m", "the post"]);
+    let whole = diff(json!({ "goal": 1 })).await;
+    assert_eq!(
+        paths_in(&whole),
+        ["art/post.svg", "copy/post.md"],
+        "{whole}"
+    );
+    let notes = whole["notes"].to_string();
+    assert!(!notes.contains("not committed"), "{notes}");
+    let shown = diff(json!({ "id": 1 })).await;
+    assert_eq!(
+        paths_in(&shown),
+        ["copy/post.md"],
+        "the same once committed"
+    );
+}
+
 /// What the lead writes itself is a task of its own role, and it is handed to
 /// it as to any role: between its turns, once what it builds on is done, also
 /// to one that rested. It does it with what it plans and reviews with, in the
@@ -9543,6 +9688,78 @@ async fn the_lead_is_handed_its_own_tasks_too() {
         launcher::tick(&f.st).await;
     }
     assert!(!up() && !handed(6), "it rests until its time");
+}
+
+/// Roles that may change the same files of one folder: what another did there is
+/// never held against one of them, and one that only reads changed nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_does_not_answer_for_what_others_did_in_its_folder() {
+    let f = boot().await;
+    repository(&f.project);
+    let desk = f.desktop();
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "loose", "name": "Loose",
+                "integration": { "review": true },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "paths": ["plan/**"]},
+                    {"id": "one", "title": "One"},
+                    {"id": "two", "title": "Two"},
+                    {"id": "reader", "title": "Reader", "readOnly": true}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let body = json!({ "project": f.project(), "template": "loose", "brief": "Two pages." });
+    let (s, team) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team, "lead").expect("the lead started");
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    for (role, file) in [("one", "one.md"), ("two", "two.md"), ("reader", "one.md")] {
+        let task = json!({ "title": file, "goal": "Do it.", "role": role, "goalId": 1,
+                           "files": [file] });
+        json_of(&f.tool(Some(&lead), "task_create", task).await);
+    }
+    launcher::tick(&f.st).await;
+    for file in ["one.md", "two.md"] {
+        std::fs::write(f.project.join(file), "A page.\n").unwrap();
+    }
+    let finish = |id: u64, role: &'static str| {
+        let (f, session) = (&f, f.role_session(&team, role).expect("the role started"));
+        async move {
+            let done = json!({ "id": id, "summary": "It is there." });
+            json_of(&f.tool(Some(&session), "task_done", done).await)["changed"].clone()
+        }
+    };
+    let one = finish(1, "one").await;
+    assert_eq!(
+        (&one["files"], &one["beside"]),
+        (&json!(2), &json!(true)),
+        "{one}"
+    );
+    assert!(one["outside"].is_null(), "{one}");
+    let read = finish(3, "reader").await;
+    assert_eq!(read, json!({ "files": 0, "added": 0, "removed": 0 }));
+    let heard = |what: &str| f.messages(&lead).iter().any(|m| m.contains(what));
+    wait_for("the lead's notice", || {
+        heard("2 files changed by Mother Claude's read, another role in that folder may have")
+    })
+    .await;
 }
 
 /// A lead with nothing to do gives its place back (docs/TEAMS.md "How a

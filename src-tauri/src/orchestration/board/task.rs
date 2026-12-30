@@ -530,6 +530,10 @@ pub struct Changed {
     /// a glob written from that folder matches a name from there too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// Another role may change some of these files too, in the folder both
+    /// work in: they may be its.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub beside: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

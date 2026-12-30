@@ -948,6 +948,13 @@ async fn whole_teams_work_from_their_brief_to_done_and_ask_nobody() {
             assert_eq!(t["status"], "done", "{t}");
             // Nobody stopped without a word.
             assert!(t["resultAskedAt"].is_null(), "{t}");
+            // What it changed, but for the film git ignores: also in a folder
+            // others work and commit in.
+            if let Some(p) = play.piece(t["title"].as_str().unwrap()) {
+                let its = p.files.iter().filter(|f| !f.ends_with(".mp4")).count();
+                let read = t["result"]["changed"]["files"].as_u64().unwrap_or(0);
+                assert_eq!(read, its as u64, "{t}");
+            }
         }
     }
     for (at, play) in [(&shop_at, &SHOP), (&studio_at, &STUDIO)] {

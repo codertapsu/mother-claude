@@ -31,7 +31,7 @@ use super::lines::{self, CameIn, Place};
 use super::teams::Team;
 use super::templates::RoleDef;
 use crate::machines::code::{
-    self, CodeError, DiffRequest, GitRunner, HeadState, MAX_ASKED, MAX_BUDGET,
+    self, CodeError, DiffRequest, GitRunner, HeadState, Left, Want, MAX_ASKED, MAX_BUDGET,
 };
 use crate::state::AppState;
 
@@ -92,7 +92,7 @@ pub fn goes_on(team: &Team, role: &RoleDef) -> Option<i64> {
 /// whose results say; no repository, no commit yet, that computer could not
 /// say, or git failed, which is logged).
 ///
-/// For a role ChatGPT runs here it is what stands in the folder, committed
+/// For a role that shares its folder here it is what stands there, committed
 /// or not ([`kept`]): what it finished before is none of this task's.
 pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(String, bool)> {
     if team.in_place_on(role).is_some() {
@@ -101,8 +101,11 @@ pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(
             .map(|head| (head, !role.worktree));
     }
     let c = checkout_of(team, role)?;
-    if let Some(commit) = kept(state, team, role).await {
-        return Some((commit, !c.worktree));
+    if shares(&c, role) {
+        // (Nobody can say: from HEAD, which shows more, never less.)
+        if let Some(Left::Commit(commit)) = kept(state, team, role, START_WAIT).await {
+            return Some((commit, true));
+        }
     }
     let git = state.machines.moves.git();
     let path = c.path.clone();
@@ -119,36 +122,118 @@ pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(
     }
 }
 
-/// The files of a role ChatGPT runs here that nobody committed, as they
-/// stand in its folder: it cannot commit, so Mother Claude keeps them as a
-/// commit of its own ([`code::keep_work`]), which a review reads as any
-/// other role's. `None`: another role, nothing of its own changed there, no
-/// repository, or git failed (logged).
-async fn kept(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
-    if !role.is_chatgpt() || role.read_only {
-        return None;
-    }
-    let folder = checkout_of(team, role)?.path;
-    let git = state.machines.moves.git();
-    let (of, id) = (team.id.clone(), role.id.clone());
-    let (paths, owns) = (role.paths.clone(), team.owned_by(role).to_vec());
-    let read = tokio::task::spawn_blocking(move || {
-        let its = |file: &str| {
-            let at: Vec<String> = file.split('/').map(str::to_string).collect();
-            let names = |g: &String| super::guard::glob_matches(g, &at, cfg!(windows));
-            let any = |globs: &[String]| globs.is_empty() || globs.iter().any(names);
-            any(&paths) && any(&owns)
-        };
-        code::keep_work(&git, &folder, &of, &id, &its)
-    });
-    match read.await.ok()? {
-        Ok(commit) => commit,
-        Err(CodeError::NotARepository(_)) => None,
-        Err(e) => {
-            tracing::warn!(role = %role.id, error = %e, "what a role left in its folder could not be kept");
-            None
+/// The files of a folder others share that are a role's: what it may change
+/// there, by its paths and by what its team owns.
+#[derive(Debug, Clone)]
+struct Its {
+    paths: Vec<String>,
+    owns: Vec<String>,
+    /// It changes nothing.
+    none: bool,
+    /// Where its folder is below the repository's top ([`prefix_in`]).
+    below: Option<String>,
+}
+
+impl Its {
+    fn of(team: &Team, role: &RoleDef) -> Self {
+        Self {
+            paths: role.paths.clone(),
+            owns: team.owned_by(role).to_vec(),
+            none: role.read_only,
+            below: None,
         }
     }
+
+    /// Whether every file there is.
+    fn all(&self) -> bool {
+        !self.none && self.paths.is_empty() && self.owns.is_empty()
+    }
+
+    /// Whether `file` is, by its path from the folder.
+    fn has(&self, file: &str) -> bool {
+        let at: Vec<String> = file.split('/').map(str::to_string).collect();
+        let names = |g: &String| super::guard::glob_matches(g, &at, cfg!(windows));
+        let any = |globs: &[String]| globs.is_empty() || globs.iter().any(names);
+        !self.none && any(&self.paths) && any(&self.owns)
+    }
+
+    /// [`Self::has`], by its path from the repository's top.
+    fn has_from_top(&self, file: &str) -> bool {
+        let rel = match self.below.as_deref() {
+            None => Some(file),
+            Some(b) => file.strip_prefix(b).and_then(|f| f.strip_prefix('/')),
+        };
+        rel.is_some_and(|f| self.has(f))
+    }
+}
+
+/// Of the range of a task whose role shares its folder (`work`), the files that
+/// are the role's: what others committed there meanwhile is none of the
+/// task's. `None`: the whole range is — its checkout is its own, or it may
+/// change everything there.
+async fn its_part(state: &AppState, team: &Team, role: &RoleDef, work: &Work) -> Option<Its> {
+    let its = Its::of(team, role);
+    if !work.shared || its.all() {
+        return None;
+    }
+    let below = prefix_in(state, Path::new(&team.project_of(&role.id))).await;
+    Some(Its { below, ..its })
+}
+
+/// Whether `role`, which works in `c`, leaves what it changes in a folder others
+/// work in too, for Mother Claude to read there ([`kept`]): in a worktree of its
+/// own it commits.
+fn shares(c: &Checkout, role: &RoleDef) -> bool {
+    !c.worktree && !role.read_only
+}
+
+/// The other roles that leave what they change in the folder `role` works in.
+fn beside<'a>(team: &'a Team, role: &RoleDef) -> Vec<&'a RoleDef> {
+    let Some(at) = checkout_of(team, role) else {
+        return Vec::new();
+    };
+    let there = |r: &&RoleDef| {
+        let c = checkout_of(team, r).filter(|c| shares(c, r));
+        r.id != role.id && c.is_some_and(|c| c.path == at.path)
+    };
+    team.template.roles.iter().filter(there).collect()
+}
+
+/// How long reading what a role left may take as its task starts, where the
+/// loop that hands out every team's tasks waits for it…
+const START_WAIT: Duration = Duration::from_secs(10);
+/// … and as it ends, or as somebody asks for its diff.
+const END_WAIT: Duration = Duration::from_secs(60);
+
+/// What `role` left uncommitted in a folder it shares here ([`shares`]), as it
+/// stands there: Mother Claude keeps it as a commit of its own
+/// ([`code::keep_work`]), which a review reads as any other role's — ChatGPT
+/// cannot commit, and a role beside others leaves that to the lead. `None`:
+/// nobody can say (more files than are kept, git failed or took longer than
+/// `wait`), which is logged and never the same as nothing.
+async fn kept(state: &AppState, team: &Team, role: &RoleDef, wait: Duration) -> Option<Left> {
+    use crate::extension::upload::secret_file;
+    let folder = checkout_of(team, role)?.path;
+    let git = state.machines.moves.git();
+    let (of, id, its) = (team.id.clone(), role.id.clone(), Its::of(team, role));
+    let read = tokio::task::spawn_blocking(move || {
+        let wants = |file: &str| match its.has(file) {
+            false => Want::No,
+            true if file.split('/').any(secret_file) => Want::Named,
+            true => Want::Whole,
+        };
+        code::keep_work(&git, &folder, &of, &id, &wants)
+    });
+    let why = match tokio::time::timeout(wait, read).await {
+        Ok(Ok(Ok(Left::TooMany))) => "too many files are changed there".to_string(),
+        Ok(Ok(Ok(kept))) => return Some(kept),
+        Ok(Ok(Err(CodeError::NotARepository(_)))) => return Some(Left::Nothing),
+        Ok(Ok(Err(e))) => e.to_string(),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => format!("it took longer than {} s", wait.as_secs()),
+    };
+    tracing::warn!(role = %role.id, %why, "what a role left in its folder could not be kept");
+    None
 }
 
 /// `team` is gone, and what was kept of its roles' work with it ([`kept`]):
@@ -445,9 +530,17 @@ pub async fn end_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<End
         .ok()?;
     match read {
         Ok(mut head) => {
-            // What it leaves is all in the commit kept of it.
-            if let Some(commit) = kept(state, team, role).await {
-                head.head = Some(commit);
+            // What it leaves in a folder it shares is in the commit kept of it,
+            // and whatever else is changed there somebody else's. Where nobody
+            // can say what it left, no end is recorded: never one without it.
+            if shares(&c, role) {
+                match kept(state, team, role, END_WAIT).await {
+                    Some(Left::Commit(commit)) => head.head = Some(commit),
+                    Some(_) => {}
+                    None => head.head = None,
+                }
+            }
+            if !c.worktree {
                 (head.dirty, head.dirty_count) = (Vec::new(), 0);
             }
             Some(End::Read {
@@ -660,15 +753,22 @@ pub async fn task_diff(
     let (head, now) = match work.head.clone() {
         Some(h) => (h, false),
         None => {
-            let left = match role {
-                Some(r) => kept(state, team, r).await,
-                None => None,
+            let here = role.and_then(|r| Some((r, checkout_of(team, r)?)));
+            let left = match &here {
+                Some((r, c)) if shares(c, r) => kept(state, team, r, END_WAIT).await,
+                _ => Some(Left::Nothing),
             };
-            let here = role.and_then(|r| checkout_of(team, r));
             let head = match (left, here) {
-                (Some(commit), _) => Some(commit),
-                (None, Some(c)) => head_now(state, &c.path).await,
-                (None, None) => None,
+                (Some(Left::Commit(commit)), _) => Some(commit),
+                (None, Some((r, c))) => {
+                    return Err(DiffError::Failed(format!(
+                        "What the {} role left in {} could not be read: look at its files there.",
+                        r.id,
+                        c.path.display()
+                    )))
+                }
+                (_, Some((_, c))) => head_now(state, &c.path).await,
+                (_, None) => None,
             };
             let head = head.ok_or_else(|| {
                 DiffError::NotRecorded(match elsewhere {
@@ -681,7 +781,18 @@ pub async fn task_diff(
             (head, true)
         }
     };
-    let diff = range(state, &repo, &base, &head, &files, asked.max).await?;
+    let its = match role {
+        Some(r) => its_part(state, team, r, &work).await,
+        None => None,
+    };
+    let part = its.as_ref().map(|its| match its.none {
+        true => "Its role only reads: it changes no file.",
+        false => {
+            "Its role works in a folder others share: this shows the files it may change there, \
+             with what nobody committed yet."
+        }
+    });
+    let diff = range(state, &repo, (&base, &head), &files, asked.max, its).await?;
     let mut out = json!({
         "task": id,
         "title": task.title,
@@ -694,7 +805,7 @@ pub async fn task_diff(
             out["branch"] = json!(b);
         }
     }
-    let mut notes = flags(&mut out, &task, &work, now, "");
+    let mut notes = flags(&mut out, &task, &work, now, part, "");
     if reviewed {
         notes.insert(0, from_review(&mut out, &task));
     }
@@ -832,7 +943,7 @@ async fn in_place_diff(
             out["branch"] = json!(b);
         }
     }
-    let mut notes = flags(&mut out, task, &work, now, &format!(" on {computer}"));
+    let mut notes = flags(&mut out, task, &work, now, None, &format!(" on {computer}"));
     if reviewed {
         notes.insert(0, from_review(&mut out, task));
     }
@@ -840,8 +951,16 @@ async fn in_place_diff(
 }
 
 /// A task diff's flags (`now`, `shared`, `uncommitted`) set on `out`, and
-/// their notes. `on`: where its role's checkout is, when not here.
-fn flags(out: &mut Value, task: &Task, work: &Work, now: bool, on: &str) -> Vec<String> {
+/// their notes. `part`: what to say of one that shows the files of its role
+/// alone ([`its_part`]); `on`: where its role's checkout is, when not here.
+fn flags(
+    out: &mut Value,
+    task: &Task,
+    work: &Work,
+    now: bool,
+    part: Option<&str>,
+    on: &str,
+) -> Vec<String> {
     let id = task.id;
     let mut notes = Vec::new();
     if now {
@@ -860,11 +979,15 @@ fn flags(out: &mut Value, task: &Task, work: &Work, now: bool, on: &str) -> Vec<
     }
     if work.shared {
         out["shared"] = json!(true);
-        notes.push(
-            "Its role works in a checkout others share (no worktree of its own): the range may \
-             hold their commits too."
+        notes.push(match (part, on.is_empty()) {
+            (Some(part), _) => part.to_string(),
+            (None, true) => "Its role works in a folder others share (no worktree of its own): \
+                             what they changed there meanwhile may be in this too."
                 .to_string(),
-        );
+            (None, false) => "Its role works in a checkout others share (no worktree of its \
+                              own): the range may hold their commits too."
+                .to_string(),
+        });
     }
     if work.dirty {
         out["uncommitted"] = json!(true);
@@ -953,7 +1076,10 @@ pub async fn goal_diff(
                 DiffError::Failed("Where the team's branch is now could not be read.".into())
             })?,
     };
-    let diff = range(state, &repo, &base, &head, &files, asked.max).await?;
+    let diff = range(state, &repo, (&base, &head), &files, asked.max, None).await?;
+    if goal.status != super::board::GoalStatus::Done {
+        notes.extend(left_uncommitted(state, team, &tasks).await);
+    }
     let mut out = json!({
         "goal": id,
         "title": goal.title,
@@ -973,6 +1099,54 @@ pub async fn goal_diff(
     Ok(merge(out, diff, &files, notes))
 }
 
+/// At most this many files are named in a note.
+const LEFT_NAMED: usize = 10;
+
+/// What `tasks` changed in the home folder their roles share and nobody
+/// committed yet, in a sentence for whoever reads their goal's change: that
+/// holds commits alone. By what Mother Claude read of each as it was finished,
+/// so nothing of the user's is named, nor a file that usually holds a secret.
+/// `None`: nothing.
+async fn left_uncommitted(state: &AppState, team: &Team, tasks: &[Task]) -> Option<String> {
+    use crate::extension::upload::secret_file;
+    let here = |t: &&Task| {
+        let role = t.role.as_deref().and_then(|r| team.role(r));
+        let folder = role.and_then(|r| team.folder_of(r));
+        folder.is_some_and(|f| f.slot.is_none()) && t.work.as_ref().is_some_and(|w| w.shared)
+    };
+    let read = tasks.iter().filter(here).filter_map(|t| t.result.as_ref());
+    let names = read
+        .filter_map(|r| r.changed.as_ref())
+        .flat_map(|c| &c.names);
+    let names: std::collections::BTreeSet<String> = names
+        .filter(|f| !f.split('/').any(secret_file))
+        .cloned()
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let (git, repo) = (state.machines.moves.git(), PathBuf::from(&team.project));
+    let read = tokio::task::spawn_blocking(move || code::uncommitted(&git, &repo));
+    let mut left = read.await.ok()?.ok()?;
+    left.retain(|f| names.contains(f));
+    let more = match left.len().saturating_sub(LEFT_NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let (files, them) = match left.len() {
+        0 => return None,
+        1 => ("1 file".to_string(), ["is", "it is", "it"]),
+        n => (format!("{n} files"), ["are", "they are", "them"]),
+    };
+    let [are, they, it] = them;
+    left.truncate(LEFT_NAMED);
+    Some(format!(
+        "{files} this goal's tasks changed in the folder {are} not committed, so {they} not in \
+         this diff: read {it} there ({}{more}).",
+        left.join(", ")
+    ))
+}
+
 /// How long the computer a role works in place on gets to read what a
 /// task changed: inside that role's `task_done`, which waits there.
 const CHANGED_WAIT: Duration = Duration::from_secs(15);
@@ -981,11 +1155,15 @@ const CHANGED_WAIT: Duration = Duration::from_secs(15);
 /// with git between the two commits its [`Work`] keeps — `task` as its
 /// `task_done` records them — in its role's repository here, or there for
 /// a role that works in place on another computer. `None`: nothing to read
-/// (no role, no start or end recorded), or the read failed (logged).
+/// (no role, no start or end recorded), or the read failed (logged). A role
+/// that only reads changed nothing.
 pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Changed> {
     let work = task.work.as_ref()?;
     let (base, head) = (work.base.as_deref()?, work.head.as_deref()?);
     let role = task.role.as_deref().and_then(|r| team.role(r))?;
+    if role.read_only {
+        return Some(Changed::default());
+    }
     let folder = team.folder_of(role).map(|f| f.path);
     let in_place = match &task.remote {
         Some(w) => w.in_place,
@@ -1031,7 +1209,8 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
         return Some(changed_from(&diff, &task.files, &roots, None, fold));
     }
     let repo = PathBuf::from(team.project_of(&role.id));
-    let diff = match range(state, &repo, base, head, &[], Some(0)).await {
+    let its = its_part(state, team, role, work).await;
+    let diff = match range(state, &repo, (base, head), &[], Some(0), its).await {
         Ok(diff) => diff,
         Err(e) => {
             tracing::warn!(task = task.id, error = %e, "what a task changed could not be read");
@@ -1041,13 +1220,30 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
     let prefix = prefix_in(state, &repo).await;
     let mut roots = vec![team.base_of(role)];
     roots.extend(folder);
-    Some(changed_from(
-        &diff,
-        &task.files,
-        &roots,
-        prefix.as_deref(),
-        cfg!(windows),
-    ))
+    // Of the files others may change in the folder it shares, none is held
+    // against it.
+    let others = match work.shared {
+        true => beside(team, role),
+        false => Vec::new(),
+    };
+    let mut files = task.files.clone();
+    match others.iter().any(|r| r.paths.is_empty()) {
+        true => files.clear(),
+        false if !files.is_empty() => files.extend(others.iter().flat_map(|r| r.paths.clone())),
+        false => {}
+    }
+    let theirs: Vec<Its> = others
+        .iter()
+        .map(|r| Its {
+            below: prefix.clone(),
+            ..Its::of(team, r)
+        })
+        .collect();
+    let theirs = |f: &code::DiffFile| theirs.iter().any(|its| its.has_from_top(&f.path));
+    Some(Changed {
+        beside: diff.files.iter().any(theirs),
+        ..changed_from(&diff, &files, &roots, prefix.as_deref(), cfg!(windows))
+    })
 }
 
 /// What a goal's whole change touched — the home folder's repository from
@@ -1062,7 +1258,7 @@ pub async fn goal_changed(
 ) -> Option<Changed> {
     let (base, head) = (base?, head?);
     let repo = PathBuf::from(&team.project);
-    let diff = match range(state, &repo, base, head, &[], Some(0)).await {
+    let diff = match range(state, &repo, (base, head), &[], Some(0), None).await {
         Ok(diff) => diff,
         Err(e) => {
             tracing::warn!(error = %e, "what a goal's whole change touched could not be read");
@@ -1240,6 +1436,7 @@ pub fn changed_from(
             .filter(|p| !p.is_empty()),
         outside,
         outside_total,
+        beside: false,
         extra: Default::default(),
     }
 }
@@ -1329,14 +1526,14 @@ async fn is_repository(state: &AppState, repo: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The diff from `base` to `head` in `repo`.
+/// The diff from `base` to `head` in `repo`; `its`: of a role's files alone.
 async fn range(
     state: &AppState,
     repo: &Path,
-    base: &str,
-    head: &str,
+    (base, head): (&str, &str),
     files: &[String],
     max: Option<usize>,
+    its: Option<Its>,
 ) -> Result<code::RangeDiff, DiffError> {
     let git = state.machines.moves.git();
     let (repo, base, head, files) = (
@@ -1347,6 +1544,7 @@ async fn range(
     );
     let max = max.map(|m| m.min(MAX_BUDGET));
     tokio::task::spawn_blocking(move || {
+        let has = its.map(|its| move |file: &str| its.has_from_top(file));
         code::range_diff(
             &git,
             &repo,
@@ -1355,6 +1553,7 @@ async fn range(
                 head: &head,
                 files: &files,
                 max,
+                only: has.as_ref().map(|has| code::Only(has)),
             },
         )
     })
@@ -1393,7 +1592,9 @@ fn merge(
                 .any(|f| f.path == **a || f.from.as_deref() == Some(a.as_str()))
         })
         .collect();
-    if !diff.linear {
+    // (What was kept of a folder others share here may be committed by now.)
+    let kept = head["shared"] == true && head["computer"].is_null();
+    if !diff.linear && !kept {
         notes.push(
             "Where it started is not in the history of where it ended (a rebase or a reset): \
              this compares the two commits' files."
@@ -1659,6 +1860,7 @@ mod tests {
             head: &head,
             files: &[],
             max: Some(0),
+            only: None,
         };
         let diff = code::range_diff(&git, &app, &ask).unwrap();
         assert!(diff.files.iter().all(|f| f.patch.is_none()), "{diff:?}");
@@ -1694,6 +1896,7 @@ mod tests {
             head: &head,
             files: &[],
             max: Some(0),
+            only: None,
         };
         let none = changed_from(
             &code::range_diff(&git, &app, &same).unwrap(),

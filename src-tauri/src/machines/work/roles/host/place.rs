@@ -479,6 +479,7 @@ pub async fn diff(
                 head: &until,
                 files: &files,
                 max,
+                only: None,
             },
         )
     })

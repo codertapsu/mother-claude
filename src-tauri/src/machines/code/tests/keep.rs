@@ -2,7 +2,9 @@
 //! commit of ours: its own files alone, read and never touched.
 
 use super::*;
-use crate::machines::code::{drop_kept_work, keep_work, range_diff, CodeError, DiffRequest};
+use crate::machines::code::{
+    drop_kept_work, keep_work, range_diff, uncommitted, CodeError, DiffRequest, Left, Want,
+};
 
 const TEAM: &str = "tm_0123456789ab";
 
@@ -29,9 +31,15 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// What `role` left below `copy/` of `folder`.
+    /// What `role` left below `copy/` of `folder`; of a `.env` there only that
+    /// it changed.
     fn kept_in(&self, folder: &Path, role: &str) -> Result<Option<String>, CodeError> {
-        keep_work(&runner(), folder, TEAM, role, &|f| f.starts_with("copy/"))
+        let wants = |f: &str| match f.starts_with("copy/") {
+            true if f.ends_with(".env") => Want::Named,
+            true => Want::Whole,
+            false => Want::No,
+        };
+        keep_work(&runner(), folder, TEAM, role, &wants).map(commit)
     }
 
     fn kept(&self) -> Option<String> {
@@ -44,6 +52,7 @@ impl Repo {
             head,
             files: &[],
             max: None,
+            only: None,
         };
         let diff = range_diff(&runner(), &self.top, &asked).expect("a diff");
         diff.files.into_iter().map(|f| f.path).collect()
@@ -57,6 +66,14 @@ impl Repo {
             self.git(&["ls-files", "--stage"]),
             self.git(&["for-each-ref", "refs/heads"]),
         ]
+    }
+}
+
+fn commit(kept: Left) -> Option<String> {
+    match kept {
+        Left::Commit(id) => Some(id),
+        Left::Nothing => None,
+        Left::TooMany => panic!("too many"),
     }
 }
 
@@ -118,7 +135,8 @@ fn what_it_left_is_a_commit_and_the_checkout_is_as_it_was() {
 
     // Gone with its team, whoever else keeps work there.
     put(&r.top, "copy/third.md", "Third.\n");
-    let other = keep_work(&runner(), &r.top, "tm_other", "writer", &|_| true).unwrap();
+    let all = |_: &str| Want::Whole;
+    let other = commit(keep_work(&runner(), &r.top, "tm_other", "writer", &all).unwrap());
     assert_eq!(drop_kept_work(&runner(), &r.top, TEAM).unwrap(), 1);
     let left = r.git(&[
         "for-each-ref",
@@ -152,4 +170,70 @@ fn a_folder_below_the_top_has_only_its_own_and_no_filter_runs() {
         matches!(none, Err(CodeError::NotARepository(_))),
         "{none:?}"
     );
+}
+
+/// A film is no patch anybody reads, and a secret is nobody's to copy: that they
+/// changed is kept, not what is in them, nor what a filter of the repository's
+/// keeps. Thousands of files are no role's own work.
+#[test]
+fn some_files_are_only_named_and_very_many_are_not_kept() {
+    let r = Repo::new();
+    put(&r.top, "copy/post.md", "A post.\n");
+    put(&r.top, "copy/data.csv", "1\n");
+    put(&r.top, "notes.md", "Notes.\n");
+    put(&r.top, ".gitattributes", "*.psd filter=lfs\n");
+    r.commit();
+    let file = |name: &str, mb: u64| {
+        let f = std::fs::File::create(r.top.join(name)).unwrap();
+        f.set_len(mb * 1024 * 1024).unwrap();
+    };
+    file("copy/data.csv", 9);
+    let start = r.kept().expect("a commit");
+    put(&r.top, "copy/post.md", "Better.\n");
+    put(&r.top, "copy/.env", "TOKEN=hush\n");
+    put(&r.top, "copy/cover.psd", "layers\n");
+    put(&r.top, "notes.md", "The user's own.\n");
+    // (Under the limit before, over it now: changed, never gone.)
+    file("copy/data.csv", 11);
+    let kept = r.kept().expect("a commit");
+    let asked = DiffRequest {
+        base: &start,
+        head: &kept,
+        files: &[],
+        max: None,
+        only: None,
+    };
+    let diff = range_diff(&runner(), &r.top, &asked).unwrap();
+    let read: Vec<_> = diff
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.change, f.added))
+        .collect();
+    use crate::machines::code::FileChange::{Added, Modified};
+    assert_eq!(
+        read,
+        [
+            ("copy/.env", Added, None),
+            ("copy/cover.psd", Added, None),
+            ("copy/data.csv", Modified, None),
+            ("copy/post.md", Modified, Some(1)),
+        ]
+    );
+    let all = r.git(&["cat-file", "--batch-check", "--batch-all-objects"]);
+    let ids = all.lines().filter(|l| l.contains(" blob "));
+    for id in ids.map(|l| l.split(' ').next().unwrap()) {
+        let size = r.git(&["cat-file", "-s", id]).parse::<u64>().unwrap();
+        let small = size < 1024 && !r.git(&["cat-file", "-p", id]).contains("hush");
+        assert!(small || size == 9 * 1024 * 1024, "{id}: {size}");
+    }
+    assert_eq!(r.kept(), Some(kept), "the same while they are");
+    // All of it is named to whoever asks what nobody committed.
+    let left = uncommitted(&runner(), &r.top).unwrap();
+    assert_eq!(left.len(), 5, "{left:?}");
+    for i in 0..2_000 {
+        put(&r.top, &format!("copy/made/{i}.txt"), "x\n");
+    }
+    let all = |_: &str| Want::Whole;
+    let kept = keep_work(&runner(), &r.top, TEAM, "writer", &all).unwrap();
+    assert_eq!(kept, Left::TooMany);
 }

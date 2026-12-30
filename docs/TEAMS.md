@@ -786,13 +786,11 @@ its team was stopped is back to reading as the team goes on, and one you opened
 again meanwhile is closed: it was offered none of a role's tools. It starts as the
 role when there is work for it, in the same conversation (`runner::held_again`).
 
-**What it changed** is read though it commits nothing: at each task's start and
-end Mother Claude keeps what stands in the role's folder as a commit of its own
-(`machines::code::keep`; `refs/mother-claude/work/<team>/<role>` in the
-project's repository, on no branch, gone with the team). The lead, a reviewer and
-*What a task changed* see from it what this task did, apart from what the role
-did before and from what others wrote in the same folder outside its paths. The
-lead commits those files before it accepts the task; its charter says so.
+**What it changed** is read though it commits nothing, as for any role that
+shares its folder (*A task's diff*, "Work in a shared folder"): the lead, a
+reviewer and *What a task changed* see what this task did, apart from what the
+role did before and from what others wrote in the same folder outside its paths.
+The lead commits those files before it accepts the task; its charter says so.
 
 **What it is told.** Its charter, as the instructions its conversation begins
 with, after the user's own instructions for ChatGPT. Codex takes no other
@@ -2260,8 +2258,8 @@ anybody names. The task keeps them as `work`:
   merge into its role's finished work, that is the merge, which its
   `task_done` finds (`code::came_in`); a role that changed something before
   it ran the merge has its diff start before that, so it shows more, never
-  less. A role without a worktree of its own: the commit its folder is at,
-  which other roles share (`shared`: the range may hold their commits too).
+  less. A role without a worktree of its own here: what stands in its folder,
+  which other roles share (`shared`, *Work in a shared folder* below).
   A later round, after a send-back or a release, goes on from the same
   base; one never finished that begins anew elsewhere starts there. A task
   first handed out before Mother Claude kept this has none, rather than one
@@ -2270,9 +2268,27 @@ anybody names. The task keeps them as `work`:
   is finished (`task_done`). A worker that leaves tracked files changed
   and not committed **in its own worktree** is refused (`uncommitted`:
   *Commit your work first …*, naming up to 20 of them), since its review
-  reads commits; `failed` is never refused. Anywhere else (a shared
-  checkout, the lead finishing a worker's task) they are recorded
-  (`dirty`) and the diff says it does not hold them.
+  reads commits; `failed` is never refused. When the lead finishes such a
+  worker's task they are recorded (`dirty`) and the diff says it does not hold
+  them. What a role leaves in a folder it shares is in the diff.
+* **Work in a shared folder**: a role beside others commits nothing by itself,
+  so at each task's start and end Mother Claude keeps what it left there, new,
+  changed and removed, as a commit of its own (`machines::code::keep`,
+  `refs/mother-claude/work/<team>/<role>` in the project's repository: on no
+  branch, gone with the team; the checkout and its index stay as they are).
+  Only the role's own files go in, by its paths and what its team owns. Of a
+  file that usually holds a secret, of one over 10 MB (or past 50 MB in all)
+  and of one a filter of the repository's keeps (Git LFS, git-crypt), only that
+  it changed: the diff shows it as a changed binary file. When nobody can say
+  what a role left (more than 2,000 files, git failed or took too long), no end
+  is recorded, and the diff says so rather than show nothing. The diff between
+  the two shows the role's files alone, whatever the others leave or commit
+  beside it meanwhile; a role that may change everything there has the others'
+  in it too, and the diff says so. The lead commits a task's files as it accepts
+  it (its charter says so), and a goal's diff, which holds commits alone, names
+  what its tasks changed and nobody committed. (In a folder of another computer
+  nothing is kept: there the range runs between commits, and says what it does
+  not hold.)
 * **A role on another computer, in a worktree of Mother Claude's**: its
   range starts at the commit that worktree was set to for the task, and
   ends at the commit its `task_done` brought back (*A role on another
@@ -2311,7 +2327,9 @@ role's checkout is now (`now`). `notes` says in words what to keep in mind.
 from where the team's branch was when its plan was approved (`Goal.base`)
 to where it is now — once the goal is done, to where its work ended when it
 closed (`finish.commit`: the commit its final review approved), since the
-branch goes on with the team's later goals.
+branch goes on with the team's later goals. While it is open, a note names the
+files its tasks changed in the home folder their roles share that nobody
+committed yet, as Mother Claude read them: never the user's own.
 
 Git runs as for a move (argv only, an empty hooks folder, no optional
 locks), with `--no-ext-diff --no-textconv` and, for the status of a
@@ -2333,7 +2351,10 @@ match none of the files the task's packet names (`outside`: the first 20,
 `outsideTotal` all of them; none when the packet names no file). A
 packet's files match as the guard's paths do (*The guard*): from the
 repository's top or from the role's folder below it, a renamed file by
-either of its names, without case on Windows only.
+either of its names, without case on Windows only. In a folder it shares, a file
+another role may change is never counted as outside, and none is where another
+may change everything; when one of its files may be another's, that is said
+(`beside`).
 
 It is a fact for the lead and the reviewer, never a refusal: a lock file
 or a test beside the change is an honest extra. The lead's notice counts

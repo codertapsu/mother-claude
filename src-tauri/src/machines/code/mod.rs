@@ -76,12 +76,12 @@ pub use git::{Git, GitOp, GitOutput, GitRunner};
 pub use hashed::{hash_within, Hash, HASHED_MAX};
 pub use include::{Carried, LOCAL_SETTINGS, WORKTREE_INCLUDE};
 pub use init::{init_repository, FIRST_COMMIT};
-pub use keep::{drop_kept_work, keep_work};
+pub use keep::{drop_kept_work, keep_work, uncommitted, Left, Want};
 pub use preflight::{
     branch_relation, checkout_state, target_check, BranchRelation, CheckoutState, TargetCheck,
 };
 pub use review::{
-    head_state, range_diff, DiffFile, DiffRequest, FileChange, HeadState, RangeDiff,
+    head_state, range_diff, DiffFile, DiffRequest, FileChange, HeadState, Only, RangeDiff,
     DEFAULT_BUDGET, DIRTY_LISTED, MAX_ASKED, MAX_BUDGET, MAX_FILES,
 };
 pub use share::{line_since, merge_base, share_commit, LineCommit, APPLICATION_REF};
