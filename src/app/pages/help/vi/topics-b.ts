@@ -1172,6 +1172,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Mỗi vai trò chỉ được sửa các tệp mà mẫu giao cho nó (danh sách **sở hữu …**); vai trò chỉ đọc thì không sửa gì. Lần ghi bị từ chối sẽ hiện thông báo, và ô của vai trò đếm số **lần bị chặn**.',
           'Đây là hàng rào, không phải môi trường cách ly (sandbox): ghi qua script, công cụ build hay git sẽ không bị chặn.',
           'Vai trò dùng worktree làm việc trong `<project>/.claude/worktrees/<role>` trên nhánh riêng, được Mother Claude giữ lại. Trưởng nhóm sẽ gộp các nhánh.',
+          'Các vai trò khác dùng chung thư mục làm việc. **Những gì nó đã thay đổi** chỉ hiện các tệp của riêng nhiệm vụ đó, dù đã commit hay chưa, và trưởng nhóm commit những gì mình chấp nhận.',
         ],
         tips: ['Thêm `.claude/worktrees/` vào `.gitignore` của bạn.'],
       },

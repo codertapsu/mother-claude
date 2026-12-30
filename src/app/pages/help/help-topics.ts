@@ -4123,6 +4123,7 @@ const TOPICS: HelpTopicSource[] = [
           'A role may change only the files its template gives it (its **owns …** list); read-only roles change nothing. A denied write shows a notice, and the role card counts **guard denials**.',
           "It is a fence, not a sandbox: writes through scripts, build tools or git aren't caught.",
           'Worktree roles work in `<project>/.claude/worktrees/<role>` on their own branch, which Mother Claude keeps. The lead merges.',
+          "The other roles share the folder they work in. **What it changed** shows each task's own files there, committed or not, and the lead commits what it accepts.",
         ],
         tips: ['Add `.claude/worktrees/` to your `.gitignore`.'],
       },
