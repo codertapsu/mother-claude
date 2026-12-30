@@ -115,7 +115,7 @@ fn member(ctx: &ToolCtx) -> Result<Member, ToolError> {
         // Its role's folder: the team's project unless the role names
         // another one.
         let folder = team.project_of(&b.role);
-        if !crate::claude::paths::is_within_recorded(cwd, &folder) {
+        if !crate::claude::paths::is_within_here(cwd, &folder) {
             return Err(ToolError::new(
                 "denied",
                 format!("This session works in {cwd}, outside the team's project {folder}."),

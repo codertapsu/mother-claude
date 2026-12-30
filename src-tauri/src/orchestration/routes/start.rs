@@ -227,6 +227,17 @@ async fn assistants(
     out
 }
 
+/// The folders of this computer a start names, as Claude Code will report them
+/// ([`crate::claude::paths::as_reported`]): the board, a role's place in its team
+/// and a project's budget are told apart by them.
+pub(super) fn settle_folders(project: &mut String, folders: &mut BTreeMap<String, FolderBody>) {
+    let settled = |p: &str| crate::claude::paths::as_reported(p.trim());
+    *project = settled(project);
+    for f in folders.values_mut().filter(|f| f.is_here()) {
+        f.path = settled(&f.path);
+    }
+}
+
 /// `POST /api/teams/assistants {template, adapted?, project, folders?,
 /// overrides?}` → `{assistants: {<role>: "chatgpt" | "claude"}}`: who would
 /// run each role that is ChatGPT's where a computer has it, for a team started
@@ -234,8 +245,9 @@ async fn assistants(
 pub async fn who_runs(
     Authed(ctx): Authed,
     State(state): State<AppState>,
-    Body(mut body): Body<SheetBody>,
+    Body(body): Body<SheetBody>,
 ) -> ApiResult<Json<Value>> {
+    let mut body = body.settled();
     let adapted = body.adapted.take();
     let template = template_of(&state, &ctx, &body.template, adapted)?;
     let can = assistants(
@@ -262,6 +274,14 @@ pub struct FolderBody {
     /// The paired computer it is on (its id or its name); absent or empty:
     /// this computer.
     pub machine: Option<String>,
+}
+
+impl FolderBody {
+    /// It is on this computer.
+    pub(super) fn is_here(&self) -> bool {
+        let machine = self.machine.as_deref();
+        machine.is_none_or(|m| m.trim().is_empty())
+    }
 }
 
 /// The paired computer a folder's `machine` names: by its id, else by the
@@ -646,6 +666,7 @@ pub async fn start_team(
     State(state): State<AppState>,
     Body(mut body): Body<StartBody>,
 ) -> ApiResult<Response> {
+    settle_folders(&mut body.project, &mut body.folders);
     // A role's own account, as given; an empty one is the team's.
     for o in body.overrides.values_mut() {
         o.account = o

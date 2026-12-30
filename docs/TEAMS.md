@@ -528,7 +528,9 @@ Everything else of the template can be changed for that one team too
   desktop window), or a new one (*New project…*: *A team on a new
   project*).
 * **The server checks** the folder as for any owned launch (absolute,
-  existing; trusted for a caller other than the desktop), that it is a git
+  existing; trusted for a caller other than the desktop) and keeps it as
+  Claude Code will report it once it works there — on a Mac and Linux with
+  every link resolved (`paths::as_reported`) —, that it is a git
   repository when a role uses a worktree, that the account's environment
   is available (a token account's token on this machine), and the
   dangerous right when a role would run without permission prompts. One

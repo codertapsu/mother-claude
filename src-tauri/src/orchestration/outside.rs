@@ -505,8 +505,9 @@ async fn views(
 pub async fn before_start(
     Authed(ctx): Authed,
     State(state): State<AppState>,
-    Body(mut body): Body<SheetBody>,
+    Body(body): Body<SheetBody>,
 ) -> ApiResult<Json<Value>> {
+    let mut body = body.settled();
     let adapted = body.adapted.take();
     let template = template_of(&state, &ctx, &body.template, adapted)?;
     let given = |a: &Option<String>| {

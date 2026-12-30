@@ -330,6 +330,25 @@ pub fn canonical_or_given(p: &Path) -> PathBuf {
     canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// A folder of this machine as Claude Code reports it once it works there. On a
+/// Mac and Linux a process sees where it is with every link resolved, and by its
+/// real name on a disk that takes `dev` for `Dev`; on Windows as it was given.
+pub fn as_reported(dir: &str) -> String {
+    let there = Path::new(dir);
+    match cfg!(windows) || !there.is_absolute() {
+        true => dir.to_string(),
+        false => canonical_or_given(there).to_string_lossy().into_owned(),
+    }
+}
+
+/// `path` is `dir` or inside it, both of this machine: as they are written
+/// ([`is_within_recorded`]), or where they lead ([`as_reported`] says why the two
+/// may differ).
+pub fn is_within_here(path: &str, dir: &str) -> bool {
+    let leads = |p: &str| canonical_or_given(Path::new(p));
+    is_within_recorded(path, dir) || is_within(&leads(path), &leads(dir))
+}
+
 /// Two folders of this machine are one: by their canonical forms where they
 /// exist, without regard to case on Windows.
 pub fn same_dir(a: &Path, b: &Path) -> bool {
@@ -746,6 +765,31 @@ pub fn set_local_pairs(owner: &str, pairs: Vec<LocalPair>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code reports where it works with every link resolved, and by the
+    /// folder's real name.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_named_through_a_link_is_the_one_it_leads_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonicalize(tmp.path()).unwrap();
+        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+        std::fs::create_dir_all(base.join("Dev/shop/src")).unwrap();
+        std::os::unix::fs::symlink(base.join("Dev"), base.join("work")).unwrap();
+        assert_eq!(as_reported(&at("work/shop")), at("Dev/shop"));
+        assert!(is_within_here(&at("Dev/shop/src"), &at("work/shop")));
+        assert!(is_within_here(&at("work/shop"), &at("Dev/shop")));
+        assert!(!is_within_here(&at("Dev"), &at("work/shop")));
+        // A disk that takes one for the other.
+        if base.join("dev").is_dir() {
+            assert_eq!(as_reported(&at("dev/shop")), at("Dev/shop"));
+            assert!(is_within_here(&at("Dev/shop/src"), &at("dev/shop")));
+        }
+        // What is not there, or no whole path, stays as it is.
+        assert_eq!(as_reported(&at("gone/shop")), at("gone/shop"));
+        assert_eq!(as_reported("shop"), "shop");
+        assert_eq!(as_reported(""), "");
+    }
 
     #[test]
     fn a_drive_as_git_bash_writes_it() {

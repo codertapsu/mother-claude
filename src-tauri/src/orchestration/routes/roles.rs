@@ -144,7 +144,7 @@ pub async fn take_role(
         ));
     }
     // The role's folder: the team's project unless the role names another.
-    if !crate::claude::paths::is_within_recorded(&s.cwd, &team.project_of(&role)) {
+    if !crate::claude::paths::is_within_here(&s.cwd, &team.project_of(&role)) {
         return Err(ApiError::conflict(
             "other_project",
             "That session works in another folder than the team's project.",

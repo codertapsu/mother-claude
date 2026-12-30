@@ -22,6 +22,14 @@ pub struct SheetBody {
     pub quick: bool,
 }
 
+impl SheetBody {
+    /// With its folders as the start itself keeps them.
+    pub(in crate::orchestration) fn settled(mut self) -> Self {
+        super::start::settle_folders(&mut self.project, &mut self.folders);
+        self
+    }
+}
+
 /// The template a start names (`id`), or what its starter made of it for this
 /// team alone (`adapted`): theirs to give as saving one is, and checked as a
 /// save is. What it says of a role's model and effort is a default, as in any
@@ -84,8 +92,9 @@ pub struct RoleModels {
 pub async fn models(
     Authed(ctx): Authed,
     State(state): State<AppState>,
-    Body(mut body): Body<SheetBody>,
+    Body(body): Body<SheetBody>,
 ) -> ApiResult<Json<Value>> {
+    let mut body = body.settled();
     let adapted = body.adapted.take();
     let template = template_of(&state, &ctx, &body.template, adapted)?;
     let policy = state.scheduler.policy();
@@ -103,7 +112,7 @@ pub async fn models(
         let role = o.apply(&def);
         let chosen = teams::chosen(&role, &o);
         let own = role.folder_slot().and_then(|slot| body.folders.get(slot));
-        let here = own.filter(|f| f.machine.as_deref().is_none_or(|m| m.trim().is_empty()));
+        let here = own.filter(|f| f.is_here());
         let folder = here.map_or(project, |f| f.path.trim());
         let account = given(&o.account).unwrap_or_else(|| account.clone());
         let named = |c: &String| serde_json::from_value::<TaskClass>(json!(c)).ok();

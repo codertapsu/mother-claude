@@ -19715,6 +19715,25 @@ async fn a_message_to_a_stopped_worker_hands_it_nothing_new() {
     assert_eq!(t["claimedBy"], re.as_str(), "{t}");
 }
 
+/// A person names a project as they know it, through a link here; Claude Code
+/// reports where it leads. The team is of that folder, and its roles are let in.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_named_through_a_link_is_the_folder_it_leads_to() {
+    let f = boot().await;
+    let link = f.project.with_file_name("shop-as-i-call-it");
+    std::os::unix::fs::symlink(&f.project, &link).unwrap();
+    let body = json!({ "project": link, "template": "research", "brief": "Read the tickets." });
+    let (s, team) = f.call("POST", "/teams", &f.desktop(), Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    assert_eq!(team["project"], f.project().as_str(), "{team}");
+    let team_id = team["id"].as_str().unwrap();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(team_id, "lead").expect("the lead started");
+    let out = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    assert_eq!(out["goals"][0]["id"], 1, "{out}");
+}
+
 /// A role whose worktree somebody deleted goes on with its conversation in a new
 /// one, never in the project's own folder, and hears where the commits it had
 /// made are: Claude Code sets their branch back.

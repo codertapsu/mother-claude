@@ -892,15 +892,8 @@ pub fn folders_overlap(a: &str, b: &str) -> bool {
 /// [`folders_overlap`] for two folders of this computer: as they are
 /// written, or as they resolve (one reached through a link into the other).
 pub fn folders_overlap_here(a: &str, b: &str) -> bool {
-    use crate::claude::paths::{canonical_or_given, is_within};
-    if folders_overlap(a, b) {
-        return true;
-    }
-    let (a, b) = (
-        canonical_or_given(Path::new(a)),
-        canonical_or_given(Path::new(b)),
-    );
-    is_within(&a, &b) || is_within(&b, &a)
+    use crate::claude::paths::is_within_here;
+    is_within_here(a, b) || is_within_here(b, a)
 }
 
 /// Where Claude Code puts a role's worktree (`-w <role>`: verified,
