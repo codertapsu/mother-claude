@@ -407,7 +407,7 @@ too.
 | The session says | What to do |
 |---|---|
 | *No browser is paired* (`no_browser`) | Pair one (§2). |
-| *No paired browser is connected* | Open the browser; the extension reconnects by itself. |
+| *No paired browser is connected* | Open the browser; the extension reconnects by itself. For a page anybody may read the session is told how to do without: Chrome (or Edge) on this computer reads one without a window, in an empty profile that is signed in nowhere, as a command of its own that Mother Claude does not run. |
 | *Browsing … is off* (`site_off`) / *read-only* (`site_read_only`) | Set the site's mode (§4) if you want the session there. |
 | *The user pressed Stop* (`stopped`) | Resume it on the Browser page, or wait a minute. |
 | *Nobody approved …* (`approval_timeout`) | Answer approvals sooner, or add a grant. |

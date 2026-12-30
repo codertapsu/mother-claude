@@ -152,6 +152,20 @@ impl Installed {
         }
     }
 
+    /// The program of a browser here that can read a page without a window
+    /// (Chrome, else Edge), by the name a person knows it by.
+    pub fn chromium(&self, platform: Platform) -> Option<(&'static str, PathBuf)> {
+        let of = |app: &Option<PathBuf>, name: &'static str| {
+            let app = app.as_ref()?;
+            let program = match platform {
+                Platform::MacOs => app.join("Contents").join("MacOS").join(name),
+                _ => app.clone(),
+            };
+            Some((name, program))
+        };
+        of(&self.chrome, "Google Chrome").or_else(|| of(&self.edge, "Microsoft Edge"))
+    }
+
     pub fn has(&self, browser: Browser) -> bool {
         match browser {
             Browser::Default => true,
@@ -687,6 +701,15 @@ mod tests {
             ..chrome_at("/x")
         };
         assert_eq!(both.list(), Browser::ALL);
+        // The program itself, which reads a page without a window: Chrome's
+        // where both are, inside its bundle on a Mac.
+        let chrome = both.chromium(Platform::MacOs).unwrap();
+        assert_eq!(chrome.0, "Google Chrome");
+        assert_eq!(chrome.1, Path::new("/x/Contents/MacOS/Google Chrome"));
+        let edge = edge_only.chromium(Platform::Windows).unwrap();
+        assert_eq!(edge.0, "Microsoft Edge");
+        assert_eq!(Some(edge.1), edge_only.edge);
+        assert_eq!(Installed::default().chromium(Platform::Linux), None);
         let asked: Browser = serde_json::from_value(serde_json::json!("chrome-private")).unwrap();
         assert_eq!(asked, Browser::ChromePrivate);
         let asked: Browser = serde_json::from_value(serde_json::json!("edge-private")).unwrap();
