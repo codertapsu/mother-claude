@@ -1092,11 +1092,14 @@ runs a command on another of your computers at the session's code.
   another repository are removed; `MOTHER_CLAUDE_RUN=1` and
   `GIT_TERMINAL_PROMPT=0` are added; its input is empty. The work folder is
   not a sandbox: the command runs as you, with your rights.
-- **It ends whole.** The shell starts in a process group of its own (Mac,
-  Linux) or a job object (Windows). A cancel or the time limit (30 minutes
-  by default, 2 hours at most) ends the whole tree (`SIGTERM`, `SIGKILL` 3 s
-  later; the job terminated), and when the command ends by itself, what it
-  left running in the background is ended too.
+- **It ends whole, and nothing else does.** The shell starts in a process
+  group of its own (Mac, Linux) or a job object (Windows). A cancel or the
+  time limit (30 minutes by default, 2 hours at most) ends the whole tree
+  (`SIGTERM`, `SIGKILL` 3 s later; on Windows at once), and when the command
+  ends by itself, what it left running in the background is ended too. On
+  Windows some programs start outside of the job and are found by their
+  parent's number, which Windows gives away again: so never a program that
+  ran before the command did, or that is older than its parent.
 - **The audit holds no command line.** Both computers write
   `machine.run.asked`, `machine.run.start` (the computer that runs it) and
   `machine.run` (its end), with the program's name and the SHA-256 of the
