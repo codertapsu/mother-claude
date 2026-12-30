@@ -67,6 +67,10 @@ pub const MEDIA_MAX: usize = 20 * 1024 * 1024;
 /// The relay marker Mother Claude's hook relay prefixes messages with.
 pub const RELAY_MARKER: &str = "[[MC-RELAY";
 
+/// What Claude Code writes as Claude's words when it goes on with a
+/// conversation that was cut off in the middle of a turn: Claude never said it.
+pub const NO_RESPONSE: &str = "No response requested.";
+
 /// Truncate to at most `max` bytes on a char boundary. Returns (text, cut?).
 pub fn truncate_bytes(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
@@ -306,6 +310,7 @@ struct UOrigin {
 struct UMsg {
     id: LStr,
     content: UContent,
+    model: LStr,
 }
 
 #[derive(Debug, Default)]
@@ -761,6 +766,7 @@ fn map_rec(session_id: &str, rec: URec, offset: u64, opts: MapOpts) -> Vec<UiEve
                 out.push(e);
                 return out;
             }
+            let by_cli = super::pricing::is_synthetic(msg.model.get().unwrap_or_default());
             let blocks = match msg.content {
                 UContent::Blocks(b) => b,
                 UContent::Text(t) => vec![UBlock {
@@ -774,7 +780,8 @@ fn map_rec(session_id: &str, rec: URec, offset: u64, opts: MapOpts) -> Vec<UiEve
                 let idx = i.to_string();
                 match b.ty.get().unwrap_or("") {
                     "text" => {
-                        if let Some(t) = b.text.text.filter(|t| !t.trim().is_empty()) {
+                        let text = b.text.text.filter(|t| !t.trim().is_empty());
+                        if let Some(t) = text.filter(|t| !(by_cli && t == NO_RESPONSE)) {
                             let mut e = mk(&idx, UiRole::Assistant, UiKind::Text);
                             e.text = Some(t);
                             out.push(e);
@@ -1531,6 +1538,25 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The events of a message with one text.
+    fn message(model: &str, stop: &str, text: &str) -> Vec<UiEvent> {
+        let v = serde_json::json!({"type":"assistant","uuid":"a1","message":{"id":"m1",
+            "model":model,"role":"assistant","stop_reason":stop,
+            "content":[{"type":"text","text":text}]}});
+        map_line("s", v.to_string().as_bytes(), 0, MapOpts::default())
+    }
+
+    /// Claude Code closes a turn that was cut off so, before it goes on.
+    #[test]
+    fn what_the_cli_writes_as_claudes_words_is_left_out() {
+        assert!(message("<synthetic>", "stop_sequence", NO_RESPONSE).is_empty());
+        assert_eq!(message("<synthetic>", "stop_sequence", "Hm").len(), 1);
+        assert_eq!(
+            message("claude-haiku-4-5", "end_turn", NO_RESPONSE).len(),
+            1
+        );
+    }
 
     #[test]
     fn relay_text_takes_the_messages_only() {

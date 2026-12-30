@@ -775,7 +775,9 @@ line; lines can be tens of MB, so never read a whole file. A main transcript
 flushes each API message only when it completes (no live token stream for
 foreign sessions); subagent files are written per block. A message Claude took in
 the middle of a turn has no `user` record: an `attachment` `queued_command`
-(`commandMode: prompt`) is all there is of it. Transcripts are pruned
+(`commandMode: prompt`) is all there is of it. When Claude Code goes on with a
+conversation that was cut off in the middle of a turn, it writes `No response
+requested.` first, as Claude's (`<synthetic>`): never an answer. Transcripts are pruned
 after 30 days. Our code deletes one only when the user deletes it
 (docs/ACCOUNTS.md §14.3), into an undo copy unless they chose otherwise, and
 shows one in Finder or File Explorer only for the desktop, by the index's path.
