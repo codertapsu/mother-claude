@@ -20092,6 +20092,10 @@ async fn a_project_named_through_a_link_is_the_folder_it_leads_to() {
     let lead = f.role_session(team_id, "lead").expect("the lead started");
     let out = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
     assert_eq!(out["goals"][0]["id"], 1, "{out}");
+    // A team from before, which knows its project by the link, has its tools.
+    f.st.teams
+        .update(team_id, |t| t.project = link.to_string_lossy().into_owned());
+    json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
 }
 
 /// A role whose worktree somebody deleted goes on with its conversation in a new

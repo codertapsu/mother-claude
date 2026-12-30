@@ -1158,13 +1158,37 @@ fn refused(
     targets.into_iter().filter_map(no).collect()
 }
 
+/// `t` as a path in the role's folder, when it names that folder by another
+/// name: a team may know its folder by a link to it, and Claude Code names it by
+/// where that leads. `None`: it does not.
+fn by_its_base(rule: &Rule, t: &Parts) -> Option<Parts> {
+    let base = Parts::absolute(&rule.base)?;
+    if t.below(&base).is_some() {
+        return None;
+    }
+    let real = resolved_here(&base)?;
+    let leads_there = |n: &usize| {
+        let folder = Parts {
+            comps: t.comps[..*n].to_vec(),
+            ..t.clone()
+        };
+        resolved_here(&folder).is_some_and(|f| f == real)
+    };
+    let at = (1..=t.comps.len()).find(leads_there)?;
+    let mut named = base;
+    named.comps.extend_from_slice(&t.comps[at..]);
+    Some(named)
+}
+
 /// Why `rule` refuses a change of `t`.
 fn why_not(rule: &Rule, t: &Parts) -> Option<Denial> {
     let denial = |reason: String| Denial {
         reason,
         target: t.display(),
     };
-    if let Some(why) = outside(rule, t) {
+    // As it is named, in the role's folder whatever that is called.
+    let named = by_its_base(rule, t);
+    if let Some(why) = outside(rule, named.as_ref().unwrap_or(t)) {
         let memory = claude_memory(t).then(|| MEMORY.to_string());
         return Some(denial(memory.unwrap_or(why)));
     }
@@ -2358,6 +2382,31 @@ mod tests {
         let at = |p: &str| json!({ "file_path": run.join(p).to_string_lossy() });
         assert_eq!(check(&r, "Write", &at("x.ts"), None, None), None);
         assert!(check(&r, "Write", &at("link/x.ts"), None, None).is_some());
+    }
+
+    /// A team started through a link to its folder knows it by that name, while
+    /// Claude Code names files by where it leads: its own files are, and no
+    /// others. (Not in a temp folder, which is nobody's.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_known_by_a_link_is_where_it_leads() {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let dir = tempfile::tempdir_in(std::fs::canonicalize(&target).unwrap()).unwrap();
+        let (root, link) = (dir.path().join("app"), dir.path().join("link"));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        for base in [&root, &link] {
+            let r = rule(&base.to_string_lossy(), &["src/**"]);
+            for at in [&root, &link] {
+                let write = |file: &str| {
+                    let input = json!({ "file_path": at.join(file).to_string_lossy() });
+                    check(&r, "Write", &input, None, None)
+                };
+                assert_eq!(write("src/x.ts"), None, "{} by {}", r.base, at.display());
+                assert!(write("x.ts").is_some(), "{} by {}", r.base, at.display());
+            }
+        }
     }
 
     #[test]

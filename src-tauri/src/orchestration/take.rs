@@ -260,7 +260,7 @@ async fn check(state: &AppState, team: &Team, role: &RoleDef, id: &str) -> ApiRe
     // It is resumed in the role's folder, and Claude Code finds a
     // conversation by the folder it was recorded in.
     let cwd = state.control.cwd_of(id).unwrap_or_default();
-    if !crate::claude::paths::same_path(&cwd, &folder) {
+    if !crate::claude::paths::same_dir(cwd.as_ref(), folder.as_ref()) {
         return Err(ApiError::conflict(
             "other_project",
             format!(
