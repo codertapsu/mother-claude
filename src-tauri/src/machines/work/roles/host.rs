@@ -970,7 +970,9 @@ pub async fn status(
     // span, not a time: the two clocks may differ.
     let r = h.record();
     if let Some(s) = r.session.as_deref().filter(|_| liveness(state, &r).0) {
-        v["quiet"] = json!(runner::quiet(state, s).await);
+        // (Not while it waits for an answer it asked for in the background.)
+        let asked = state.mcp.asks().waits(s, crate::claude::registry::now_ms());
+        v["quiet"] = json!(!asked && runner::quiet(state, s).await);
         if let Some(since) = runner::silent_since(state, s).await {
             v["silentMs"] = json!((crate::claude::registry::now_ms() - since).max(0));
         }

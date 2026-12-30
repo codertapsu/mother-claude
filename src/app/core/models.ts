@@ -782,6 +782,9 @@ export interface UiEvent {
   role: 'user' | 'assistant' | 'system';
   kind: UiEventKind;
   text?: string;
+  /** Whether the assistant ended its turn with this text, or went on after it;
+   * absent when nothing says so. */
+  endsTurn?: boolean;
   /** Set on events that belong to a subagent's own transcript. */
   agentId?: string;
   tool?: { id: string; name: string; summary: string; input?: unknown };

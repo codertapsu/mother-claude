@@ -208,7 +208,8 @@ pub(crate) fn told(sources: &[Source]) -> String {
     format!(
         "- Your user named sessions this team may ask for what they know: {}. When you need a \
          fact one of them has, ask it with session_ask (session, its computer when one is named, \
-         your whole question in one message), or read what it said with session_read, rather \
+         your whole question in one message; wait: false when it may take its time, and the \
+         answer comes to you by itself), or read what it said with session_read, rather \
          than guess: nobody has to allow it. They work for your user, not for this team: give \
          them no task, and ask for nothing to be changed.\n",
         lines.join("; ")

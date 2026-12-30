@@ -593,6 +593,37 @@ pub fn resume_intro(p: &Pause, early: bool) -> String {
     }
 }
 
+/// A message that goes on with what a pause had stopped ([`goes_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoesOn {
+    /// A resume, with nothing besides.
+    Resumed,
+    /// With messages, too: ones the pause held, the one somebody ended it with, or
+    /// what a role is told as its session starts again.
+    WithMessages,
+}
+
+/// Whether a message goes on with what a pause had stopped, by what a paragraph
+/// of it opens with: a resume ([`resume_intro`]), or the note before somebody's
+/// message ([`went_on_note`]).
+pub fn goes_on(text: &str) -> Option<GoesOn> {
+    const RESUMES: [&str; 2] = [
+        "Mother Claude paused this session at ",
+        "The user paused this session in Mother Claude and resumes it now.",
+    ];
+    const NOTE: &str = "(Mother Claude had paused this session. When it paused, this was stopped:";
+    const HELD: [&str; 2] = [
+        "This message was sent to you while you worked, before the session paused;",
+        "These messages were sent to you while you worked, before the session paused;",
+    ];
+    let opens = |p: &str, with: &[&str]| with.iter().any(|w| p.trim_start().starts_with(w));
+    let has = |with: &[&str]| text.split("\n\n").any(|p| opens(p, with));
+    if opens(text, &RESUMES) && !has(&HELD) {
+        return Some(GoesOn::Resumed);
+    }
+    (has(&RESUMES) || has(&[NOTE])).then_some(GoesOn::WithMessages)
+}
+
 /// `intro`, then what stopped and the todos of `s`.
 pub fn told_what_stopped(intro: String, s: &PausedSession) -> String {
     let mut text = intro;
@@ -967,6 +998,16 @@ fn prune(s: &mut Saved, now: i64) {
 
 pub fn view(state: &AppState) -> GuardView {
     state.usage_guard.view()
+}
+
+/// Whether a pause began to hold session `id` at `since` or later, also one that
+/// is over.
+pub fn paused_since(state: &AppState, id: &str, since: i64) -> bool {
+    let s = state.usage_guard.lock();
+    s.pauses.iter().any(|p| {
+        let of = p.session.as_deref() == Some(id) || p.sessions.iter().any(|e| e.id == id);
+        of && p.paused_at >= since
+    })
 }
 
 /// How many pauses are active.

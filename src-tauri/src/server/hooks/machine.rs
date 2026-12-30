@@ -392,6 +392,16 @@ impl SessionHooks {
         self.queue.iter().map(|q| q.msg.clone()).collect()
     }
 
+    /// How message `id` fared: still waiting, handed over, taken back or dropped
+    /// (`None`: it was never here, or is forgotten).
+    pub fn status_of(&self, id: &str) -> Option<QueueStatus> {
+        if self.queue.iter().any(|q| q.msg.id == id) {
+            return Some(QueueStatus::Queued);
+        }
+        let known = self.history.iter().rev().find(|(h, _)| h == id);
+        known.map(|(_, status)| *status)
+    }
+
     /// Whether a wake listener is connected (or just re-polling).
     pub fn wake(&self, now: i64) -> bool {
         self.waiter.is_some()
@@ -1684,7 +1694,10 @@ mod tests {
         assert_eq!(hub.session(S).unwrap().queued().len(), 1);
         assert!(!hub.session(S).unwrap().marker_announced);
         assert!(hub.still_queued(S, &m.id));
+        let fared = |hub: &Hub| hub.session(S).unwrap().status_of(&m.id);
+        assert_eq!(fared(&hub), Some(QueueStatus::Queued));
         assert_eq!(hub.cancel(S, &m.id).unwrap().status, QueueStatus::Cancelled);
+        assert_eq!(fared(&hub), Some(QueueStatus::Cancelled));
         assert_eq!(hub.cancel(S, &m.id).unwrap_err(), CancelError::NotFound);
     }
 

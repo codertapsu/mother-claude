@@ -150,6 +150,9 @@ pub struct McpState {
     sessions_path: Option<PathBuf>,
     /// The turns owned sessions ended, for `session_ask` ([`super::sessions`]).
     turns: super::sessions::Turns,
+    /// The questions asked in the background, until their answers are there
+    /// ([`super::sessions::later`]).
+    asks: super::sessions::later::Asks,
     /// [`STREAM_AFTER`] (ms), shorter in a test.
     stream_after: AtomicU64,
 }
@@ -204,6 +207,7 @@ impl McpState {
             sessions: Mutex::new(sessions),
             sessions_path,
             turns: super::sessions::Turns::default(),
+            asks: super::sessions::later::Asks::load(data_dir),
             stream_after: AtomicU64::new(STREAM_AFTER.as_millis() as u64),
         }
     }
@@ -211,6 +215,11 @@ impl McpState {
     /// The turns owned sessions ended ([`super::sessions::turn_ended`]).
     pub fn turns(&self) -> &super::sessions::Turns {
         &self.turns
+    }
+
+    /// The questions asked in the background.
+    pub fn asks(&self) -> &super::sessions::later::Asks {
+        &self.asks
     }
 
     /// A session listed or called these tools now: it has them.

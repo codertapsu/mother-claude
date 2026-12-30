@@ -20,6 +20,10 @@ pub const ALPN_PAIR: &[u8] = b"mother-claude/pair/1";
 /// each other.
 pub const PROTOCOL: u32 = 1;
 
+/// Its transcripts show a message Claude took in the middle of a turn
+/// (`uievents`): a question that is looked for there is found.
+pub const TURN_MESSAGES: &str = "turnMessages";
+
 /// What this build can do with another machine.
 pub const CAPABILITIES: &[&str] = &[
     "hello",
@@ -50,6 +54,7 @@ pub const CAPABILITIES: &[&str] = &[
     super::work::repos::CAPABILITY,
     super::resources::CAPABILITY,
     crate::chatgpt::elsewhere::SHARED,
+    TURN_MESSAGES,
     SYNC,
     INTRODUCTIONS,
     REVOKE_EVERYWHERE,

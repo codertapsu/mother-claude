@@ -175,6 +175,12 @@ itself, since what comes back to it is dangerous the same way. A covered
 dangerous message is delivered with the dangerous right, as one a person
 allowed is.
 
+**An answer that comes by itself** (`session_ask` with `wait: false`, docs/MCP.md
+"Sessions working together") has no card of its own: what allowed the question
+allowed its answer, as it does when the session waits for it — also for a
+session that runs without permission prompts. Its first line says whose words it
+is, and the audit log has it (`session.answer`).
+
 **Between Claude and ChatGPT.** What goes from one to the other leaves for
 the other one's company, so its card says which words go where, and only a
 permission that says so covers it: `crossing` (*Claude and ChatGPT* on the

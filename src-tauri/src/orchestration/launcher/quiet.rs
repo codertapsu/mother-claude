@@ -101,7 +101,10 @@ pub async fn nudge_quiet(
     now: i64,
 ) -> bool {
     let slot = team.slot(&role.id);
-    let held = held.filter(|t| !role.lead && !t.waits());
+    // (One that asked another session in the background goes on with its answer.)
+    let id = slot.session_id.as_deref();
+    let asked = id.is_some_and(|s| state.mcp.asks().waits(s, now));
+    let held = held.filter(|t| !role.lead && !t.waits() && !asked);
     let mut fresh: Vec<Move> = Vec::new();
     let mut own = false;
     // A foreign session is a person's own: never asked anything.

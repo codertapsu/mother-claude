@@ -17,23 +17,22 @@ use serde_json::{json, Value};
 
 use super::approve::{self, Action, Allowed, Card};
 use super::format::{self, Kind};
+use super::later;
 use super::target::{self, Me, Place, Reach, Target, CALL};
-use super::Gone;
+use super::wait::{self, Asked, Pace};
 use crate::chatgpt::{self, elsewhere};
 use crate::claude::model::{Access, Assistant, Delivery, MessageReceipt, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
 use crate::claude::{paths, uievents};
 use crate::machines::grants::Grant;
 use crate::mcp::ToolError;
+use crate::orchestration::runner;
 use crate::server::context::{ClientContext, Principal};
 use crate::server::error::ApiError;
 use crate::state::AppState;
 
 /// Continuing or starting a session on a paired computer.
 const START_CALL: Duration = Duration::from_secs(90);
-/// How often a session here, or there, is looked at while waiting.
-const POLL_HERE: Duration = Duration::from_millis(500);
-const POLL_THERE: Duration = Duration::from_secs(3);
 /// Pages a read goes back at most.
 const PAGES: usize = 5;
 
@@ -48,11 +47,11 @@ fn internal(e: impl std::fmt::Display) -> ToolError {
 // ─── transcripts ───────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-struct Page {
-    events: Vec<UiEvent>,
-    before: Option<String>,
-    tail: String,
-    reset: bool,
+pub(super) struct Page {
+    pub events: Vec<UiEvent>,
+    pub before: Option<String>,
+    pub tail: String,
+    pub reset: bool,
 }
 
 /// A page of a ChatGPT conversation here.
@@ -74,7 +73,7 @@ async fn chatgpt_page(
 
 /// Mother Claude runs `id` here and hears how its turns end: a Claude
 /// session of its own, or a ChatGPT conversation.
-fn runs_here(state: &AppState, id: &str) -> bool {
+pub(super) fn runs_here(state: &AppState, id: &str) -> bool {
     owned::has_handle(state, id) || state.chatgpt.threads.has(id)
 }
 
@@ -97,7 +96,7 @@ fn page_of(v: &Value) -> Page {
 }
 
 /// A page of `id`'s main transcript ending before `before` (or at its end).
-async fn page(
+pub(super) async fn page(
     state: &AppState,
     place: &Place,
     id: &str,
@@ -161,7 +160,12 @@ async fn page(
 }
 
 /// `id`'s events after the cursor `from`.
-async fn after(state: &AppState, place: &Place, id: &str, from: &str) -> Result<Page, ToolError> {
+pub(super) async fn after(
+    state: &AppState,
+    place: &Place,
+    id: &str,
+    from: &str,
+) -> Result<Page, ToolError> {
     match place {
         Place::Here if state.chatgpt.threads.has(id) => {
             let asked = chatgpt::transcript::Asked {
@@ -242,15 +246,18 @@ async fn recent_lines(
 
 /// How a session stands while it is waited for.
 #[derive(Clone, Debug, Default)]
-struct Status {
-    status: String,
-    waiting_for: Option<String>,
-    /// Its turn runs (an HTTP API conversation's own record, else its
-    /// status).
-    busy: bool,
+pub(super) struct Status {
+    pub status: String,
+    pub waiting_for: Option<String>,
+    /// Its turn runs (an HTTP API conversation's own record, the word of the one
+    /// Mother Claude runs here, else its status).
+    pub busy: bool,
+    pub live: bool,
+    /// A pause holds it: what it said until then is no answer yet.
+    pub paused: bool,
 }
 
-async fn status_of(state: &AppState, place: &Place, id: &str) -> Option<Status> {
+pub(super) async fn status_of(state: &AppState, place: &Place, id: &str) -> Option<Status> {
     match place {
         Place::Here => {
             let s = state.find_session(id).await?;
@@ -264,8 +271,12 @@ async fn status_of(state: &AppState, place: &Place, id: &str) -> Option<Status> 
             } else {
                 None
             };
+            // (What runs here says so itself, before the session list does.)
+            let turn = api_turn.or_else(|| runner::busy(state, id));
             Some(Status {
-                busy: api_turn.unwrap_or_else(|| t.busy()),
+                busy: turn.unwrap_or_else(|| t.busy()),
+                live: t.live,
+                paused: t.paused || runner::paused(state, id).is_some(),
                 status: t.status,
                 waiting_for: t.waiting_for,
             })
@@ -288,6 +299,8 @@ async fn status_of(state: &AppState, place: &Place, id: &str) -> Option<Status> 
             let t = target::from_value(&v, machine, "")?;
             Some(Status {
                 busy: t.busy(),
+                live: t.live,
+                paused: t.paused,
                 status: t.status,
                 waiting_for: t.waiting_for,
             })
@@ -309,6 +322,8 @@ pub(crate) struct Delivered {
     /// For a session that runs here: how many of its turns were over as the
     /// message went in, and the message's id.
     pub went_in: Option<(u64, String)>,
+    /// The message's id, when it was given to a session here.
+    pub message: Option<String>,
 }
 
 fn delivery_word(d: Delivery) -> &'static str {
@@ -407,12 +422,14 @@ async fn deliver_here(
             forked: session != t.id,
             session,
             went_in: None,
+            message: None,
         }),
         Ok(r) => Ok(Delivered {
             delivery: delivery_word(r.delivery),
             session: t.id.clone(),
             forked: false,
-            went_in: r.after.map(|n| (n, r.message_id)),
+            went_in: r.after.map(|n| (n, r.message_id.clone())),
+            message: Some(r.message_id),
         }),
         Err(e) if e.code == "no_channel" && !t.live => {
             let id = owned::continue_as(
@@ -435,6 +452,7 @@ async fn deliver_here(
                 forked: id != t.id,
                 session: id,
                 went_in: None,
+                message: None,
             })
         }
         Err(e) if e.code == "no_channel" => Err(unreachable(t)),
@@ -468,6 +486,7 @@ async fn deliver_there(
                 forked: session != t.id,
                 session: session.to_string(),
                 went_in: None,
+                message: None,
             });
         }
         let delivery = match v.get("delivery").and_then(Value::as_str) {
@@ -480,6 +499,7 @@ async fn deliver_there(
             session: t.id.clone(),
             forked: false,
             went_in: None,
+            message: None,
         });
     }
     let code = v
@@ -516,6 +536,7 @@ async fn deliver_there(
         forked: id != t.id,
         session: id,
         went_in: None,
+        message: None,
     })
 }
 
@@ -604,6 +625,7 @@ async fn card<'a>(
         tools: false,
         dangerous,
         caller_unprompted,
+        later: false,
     }
 }
 
@@ -684,11 +706,11 @@ pub(crate) async fn send(
 }
 
 /// Where an answer will show, taken before the message goes.
-struct Mark {
+pub(super) struct Mark {
     /// Turns the owned session here ended so far.
-    turns: u64,
+    pub turns: u64,
     /// Its transcript's end.
-    tail: Option<String>,
+    pub tail: Option<String>,
 }
 
 async fn mark(state: &AppState, t: &Target) -> Mark {
@@ -706,267 +728,28 @@ async fn mark(state: &AppState, t: &Target) -> Mark {
     }
 }
 
-/// What came of waiting.
-#[derive(Debug, Default)]
-struct Answer {
-    finished: bool,
-    text: Option<String>,
-    /// Pictures it made: their files on this computer.
-    pictures: Vec<String>,
-    status: Option<Status>,
-    note: Option<String>,
-}
-
-impl Answer {
-    fn json(self, waited: Duration) -> Value {
-        let (status, waiting_for) = match &self.status {
-            Some(s) => (Some(s.status.clone()), s.waiting_for.clone()),
-            None => (None, None),
-        };
-        approve::strip_nulls(json!({
-            "finished": self.finished,
-            "answer": self.text,
-            "pictures": Some(self.pictures).filter(|p| !p.is_empty()),
-            "status": status,
-            "waitingFor": waiting_for,
-            "waitedSeconds": waited.as_secs(),
-            "note": self.note,
-        }))
-    }
-}
-
-/// What a session that asked hears when no turn takes its question.
-fn unread(why: Gone) -> &'static str {
-    match why {
-        Gone::TakenBack => "Your message was taken back before it was read: no answer comes.",
-        Gone::Held => {
-            "The session was paused before it read your message, and gets it when it goes on: \
-             session_read shows its answer then."
-        }
-    }
-}
-
-/// A session Mother Claude runs here: until the turn that took `message`
-/// (after number `base`) ends, none will, it stops, or `deadline`.
-async fn wait_owned(
-    state: &AppState,
-    id: &str,
-    base: u64,
-    message: Option<&str>,
-    deadline: Instant,
-) -> Answer {
-    loop {
-        if let Some(why) = message.and_then(|m| state.mcp.turns().why_gone(id, m)) {
-            return Answer {
-                finished: false,
-                status: status_of(state, &Place::Here, id).await,
-                note: Some(unread(why).into()),
-                ..Default::default()
-            };
-        }
-        if let Some(end) = state.mcp.turns().after(id, base, message) {
-            let silent = end.pictures.is_empty();
-            let (text, note) = match (end.is_error, end.text) {
-                (true, t) => (
-                    None,
-                    Some(format!(
-                        "Its turn ended with an error: {}",
-                        approve::clip(t.as_deref().unwrap_or("unknown"), 500)
-                    )),
-                ),
-                (false, Some(t)) if !t.trim().is_empty() => {
-                    (Some(format::keep_end(t.trim(), format::ANSWER_MAX)), None)
-                }
-                _ => (
-                    None,
-                    silent.then(|| "It finished its turn without writing an answer.".to_string()),
-                ),
-            };
-            return Answer {
-                finished: true,
-                text,
-                pictures: end.pictures,
-                status: status_of(state, &Place::Here, id).await,
-                note,
-            };
-        }
-        if !runs_here(state, id) {
-            return Answer {
-                finished: false,
-                status: status_of(state, &Place::Here, id).await,
-                note: Some("It stopped before it answered.".into()),
-                ..Default::default()
-            };
-        }
-        if Instant::now() >= deadline {
-            return timed_out(state, &Place::Here, id, None).await;
-        }
-        tokio::time::sleep(POLL_HERE).await;
-    }
-}
-
-async fn timed_out(state: &AppState, place: &Place, id: &str, partial: Option<String>) -> Answer {
-    let status = status_of(state, place, id).await;
-    let doing = match &status {
-        Some(s) if s.status == "waiting" => format!(
-            "It is waiting for its user{}.",
-            s.waiting_for
-                .as_deref()
-                .map(|w| format!(" ({w})"))
-                .unwrap_or_default()
-        ),
-        Some(s) if s.busy => "It is still working.".to_string(),
-        _ => "It has not answered yet.".to_string(),
-    };
-    Answer {
-        finished: false,
-        text: partial,
-        status,
-        pictures: Vec::new(),
-        note: Some(format!(
-            "{doing} session_read shows its answer later; session_ask can wait longer."
-        )),
-    }
-}
-
-/// Any other session: its transcript from `from` (`None`: after its last
-/// prompt) until its turn has run and ended, or `deadline`.
-async fn wait_transcript(
-    state: &AppState,
-    place: &Place,
-    id: &str,
-    from: Option<String>,
-    deadline: Instant,
-) -> Answer {
-    let poll = if place.is_here() {
-        POLL_HERE * 2
-    } else {
-        POLL_THERE
-    };
-    let mut cursor = from;
-    let mut said: Vec<UiEvent> = Vec::new();
-    let mut seen_busy = false;
-    loop {
-        match &cursor {
-            Some(c) => {
-                if let Ok(p) = after(state, place, id, c).await {
-                    if p.reset {
-                        // Too much to read at once: what follows its last
-                        // prompt will do.
-                        if let Ok(last) = page(state, place, id, None, uievents::PAGE_MAX).await {
-                            said = format::after_last_prompt(last.events);
-                            cursor = Some(last.tail);
-                        }
-                    } else {
-                        said.extend(p.events);
-                        cursor = Some(p.tail);
-                    }
-                }
-            }
-            None => {
-                if let Ok(p) = page(state, place, id, None, 100).await {
-                    said = format::after_last_prompt(p.events);
-                }
-            }
-        }
-        let status = status_of(state, place, id).await;
-        let busy = status.as_ref().is_some_and(|s| s.busy);
-        let waiting = status.as_ref().is_some_and(|s| s.status == "waiting");
-        seen_busy |= busy;
-        let answer = format::answer_of(&said);
-        if (seen_busy || answer.is_some()) && !busy && !waiting {
-            let made = format::pictures_in(&said);
-            let pictures = match place.machine() {
-                Some(m) if !made.is_empty() => elsewhere::bring(state, m, id, &made).await,
-                _ => Vec::new(),
-            };
-            let note = match (made.len() - pictures.len(), &answer) {
-                (0, None) if made.is_empty() => {
-                    Some("It finished its turn without writing an answer.".to_string())
-                }
-                (0, _) => None,
-                (n, _) => Some(format!(
-                    "It made {n} {} only in its conversation on {}.",
-                    if n == 1 {
-                        "picture that is"
-                    } else {
-                        "pictures that are"
-                    },
-                    place.name(state)
-                )),
-            };
-            return Answer {
-                finished: true,
-                text: answer,
-                pictures,
-                status,
-                note,
-            };
-        }
-        if Instant::now() >= deadline {
-            return timed_out(state, place, id, answer).await;
-        }
-        tokio::time::sleep(poll).await;
-    }
-}
-
-/// Waits for the turn `d` started in `t` (or the conversation it continued
-/// into) to end.
-async fn wait(
-    state: &AppState,
-    t: &Target,
-    d: &Delivered,
-    mark: Mark,
-    deadline: Instant,
-) -> Answer {
-    let same = d.session == t.id;
-    if t.place.is_here() && runs_here(state, &d.session) {
-        // The turns that were over as it went in, not as we began to send it.
-        let (base, message) = match &d.went_in {
-            Some((n, message)) => (*n, Some(message.as_str())),
-            None if same => (mark.turns, None),
-            None => (0, None),
-        };
-        return wait_owned(state, &d.session, base, message, deadline).await;
-    }
-    // A relay waiting for a session that runs nothing: it reaches it only
-    // when it next runs a tool or ends a turn.
-    if d.delivery == "queued" && t.reach != Reach::Owned && !t.busy() {
-        return Answer {
-            finished: false,
-            note: Some(
-                "The message waits for it: it takes it when it next runs a tool or ends a turn. \
-                 session_read shows its answer later."
-                    .into(),
-            ),
-            ..Default::default()
-        };
-    }
-    let from = if same && d.delivery != "started" {
-        mark.tail
-    } else {
-        None
-    };
-    wait_transcript(state, &t.place, &d.session, from, deadline).await
-}
-
-/// `session_ask`.
+/// `session_ask` (`timeout`: how long the call waits for the answer; `None`: not
+/// at all, it comes as a message, [`later`]).
 pub(crate) async fn ask(
     state: &AppState,
     me: &Me,
     wanted: &str,
     computer: Option<&str>,
     question: &str,
-    timeout: Duration,
+    timeout: Option<Duration>,
     start_if_ended: bool,
 ) -> Result<Value, ToolError> {
+    if timeout.is_none() {
+        later::may(state, me).await?;
+    }
     let t = target::resolve(state, me, wanted, computer, true).await?;
     may(state, &t, Grant::Control).map_err(|e| me.hears(e))?;
     if let Some(e) = paused_by_hand(&t) {
         return Err(me.hears(e));
     }
     let dangerous = unapproved(state, &t).await;
-    let c = card(state, Action::Ask, me, &t, Some(question), None, dangerous).await;
+    let mut c = card(state, Action::Ask, me, &t, Some(question), None, dangerous).await;
+    c.later = timeout.is_none();
     if t.paused && approve::team_may_ask(state, &c).is_some() {
         // A question would end the pause, and nobody is asked about it.
         return Err(me.hears(ToolError::new(
@@ -980,7 +763,12 @@ pub(crate) async fn ask(
     }
     let allowed = approve::approve(state, c).await?;
     let m = mark(state, &t).await;
-    let text = format::message(me, Kind::Question, question);
+    let kind = match timeout {
+        Some(_) => Kind::Question,
+        None => Kind::Background,
+    };
+    let asked = Asked::new();
+    let text = format::marked(me, kind, &asked.id, question);
     let d = deliver(state, &t, &text, start_if_ended, allowed.dangerous).await?;
     approve::audit(
         state,
@@ -994,11 +782,19 @@ pub(crate) async fn ask(
             "session": d.session,
             "dangerous": allowed.dangerous,
             "rule": allowed.rule,
+            "background": timeout.is_none().then_some(true),
         }),
     );
-    let began = Instant::now();
-    let answer = wait(state, &t, &d, m, began + timeout).await;
     let mut out = delivered_json(&t, &d, &allowed);
+    let asked = asked.went(state, &t, &d);
+    let Some(timeout) = timeout else {
+        out["ask"] = json!(asked.id);
+        out["note"] = json!(later::NOTE);
+        later::follow(state, me, &t, d, m, asked, question);
+        return Ok(out);
+    };
+    let began = Instant::now();
+    let answer = wait::wait(state, &t, &d, m, &asked, began + timeout, Pace::Call).await;
     if let (Some(o), Value::Object(a)) = (out.as_object_mut(), answer.json(began.elapsed())) {
         // With the answer here, that it has the question is no news.
         if a["finished"] == true && !matches!(d.delivery, "started") {
@@ -1264,6 +1060,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             tools: false,
             dangerous: None,
             caller_unprompted: false,
+            later: false,
         },
     )
     .await?;
@@ -1274,7 +1071,11 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         None => e,
         Some(f) => ToolError::new(e.code, e.message.replace(f, &project_name)),
     };
-    let text = format::message(me, Kind::Start, &a.prompt);
+    let asked = Asked::new();
+    let text = match a.wait {
+        true => format::marked(me, Kind::Start, &asked.id, &a.prompt),
+        false => format::message(me, Kind::Start, &a.prompt),
+    };
     let id = match &place {
         Place::Here => start_here(state, folder.as_deref(), text, &a)
             .await
@@ -1334,9 +1135,9 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         let began = Instant::now();
         let deadline = began + a.timeout;
         let answer = if place.is_here() {
-            wait_owned(state, &id, 0, None, deadline).await
+            wait::wait_owned(state, &id, 0, None, deadline, Pace::Call).await
         } else {
-            wait_transcript(state, &place, &id, None, deadline).await
+            wait::wait_transcript(state, &place, &id, None, &asked, deadline, Pace::Call).await
         };
         if let (Some(o), Value::Object(more)) = (out.as_object_mut(), answer.json(began.elapsed()))
         {

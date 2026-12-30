@@ -88,8 +88,25 @@ fn the_first_line_says_who_it_is_from_and_how_to_answer() {
     let q = format::attribution(&m, Kind::Question);
     assert!(q.starts_with("[Question from the session"));
     assert!(q.contains("it waits for your answer"));
+    let q = format::attribution(&m, Kind::Background);
+    assert!(q.starts_with("[Question from the session"));
+    assert!(q.contains("your answer goes to it by itself"));
     let s = format::attribution(&m, Kind::Start);
     assert!(s.starts_with("[Started by the session"));
+    // And of an answer that comes by itself: to what, on one line.
+    let gpt = Some(Assistant::ChatGpt);
+    let a = format::answered(
+        "Plan\nner",
+        gpt,
+        "Office PC",
+        90_000,
+        "Which\ncolour?",
+        "ask_1",
+    );
+    let said = "[Answer from the ChatGPT conversation “Planner” (on Office PC) through Mother \
+                Claude — to what you asked it 2 min ago: «Whichcolour?» · ask_1]";
+    assert_eq!(a, said);
+    assert_eq!(super::words_of(&format!("{a}\n\nBlue.")), "Blue.");
     let text = format::message(&m, Kind::Message, "  ship it \n");
     assert_eq!(text, format!("{line}\n\nship it"));
     // A name can't break the line or start a command (tmux refuses `!` and
@@ -297,22 +314,14 @@ fn a_read_counts_messages_and_keeps_the_tools_between_them() {
 }
 
 #[test]
-fn an_answer_is_what_it_wrote_after_the_question() {
-    let events = vec![
-        ev(UiKind::Prompt, UiRole::User, "old"),
-        ev(UiKind::Text, UiRole::Assistant, "old answer"),
-        ev(
-            UiKind::Prompt,
-            UiRole::User,
-            "[Question from …]\n\nwhat now?",
-        ),
+fn an_answer_is_what_it_wrote_and_its_end_when_that_is_long() {
+    let said = [
         ev(UiKind::Text, UiRole::Assistant, "Let me look."),
+        ev(UiKind::Text, UiRole::User, "not its own"),
         ev(UiKind::Text, UiRole::Assistant, "Ship it."),
     ];
-    let after = format::after_last_prompt(events);
-    assert_eq!(after.len(), 2);
     assert_eq!(
-        format::answer_of(&after).as_deref(),
+        format::answer_of(&said).as_deref(),
         Some("Let me look.\n\nShip it.")
     );
     assert_eq!(format::answer_of(&[]), None);
@@ -335,6 +344,7 @@ fn send_card<'a>(m: &'a Me, t: &'a Target, dangerous: Option<String>) -> Card<'a
         tools: false,
         dangerous,
         caller_unprompted: false,
+        later: false,
     }
 }
 
@@ -372,6 +382,24 @@ fn the_card_names_the_action_and_offers_talking_to_sessions() {
         (OTHER, "Video dubbing")
     );
     assert!(!with.ungated);
+
+    // A question says whether the session waits for its answer.
+    for later in [false, true] {
+        let ask = Card {
+            action: Action::Ask,
+            later,
+            ..send_card(&m, &t, None)
+        };
+        let item = approve::item(&ask);
+        assert_eq!(item.input.unwrap()["later"] == true, later);
+        let says = item.detail.unwrap();
+        assert_eq!(
+            says.contains("gets the answer later: ship"),
+            later,
+            "{says}"
+        );
+        assert_eq!(says.contains("waits for the answer: ship"), !later);
+    }
 
     // The caller runs without permission prompts: what comes back is
     // dangerous, so *these two* says so.
@@ -734,6 +762,462 @@ async fn the_client_of_an_api_server_never_gets_the_users_chatgpt() {
     assert_eq!(e.code, "not_supported");
     assert!(st.pending.all().is_empty(), "nobody is asked");
     assert!(me().may_use_chatgpt().is_ok());
+}
+
+#[test]
+fn an_answer_is_what_follows_its_question_until_the_next_turn() {
+    use super::format::Ending;
+    let asked = super::wait::Asked::new();
+    let sent = format::marked(&me(), Kind::Background, &asked.id, "Which colour?");
+    let user = |text: &str| ev(UiKind::Prompt, UiRole::User, text);
+    let says = |text: &str| ev(UiKind::Text, UiRole::Assistant, text);
+    let notice = |text: &str| ev(UiKind::Notice, UiRole::System, text);
+    let step = || {
+        vec![
+            ev(UiKind::Tool, UiRole::Assistant, "Read a.css"),
+            ev(UiKind::Result, UiRole::User, "…"),
+        ]
+    };
+    let reply = |events: &[UiEvent]| {
+        let r = format::reply_to(events, |e| asked.is(e))?;
+        Some((r.words(events), r.over, r.ending))
+    };
+    let mut events = vec![user("Earlier"), says("Done earlier.")];
+    assert_eq!(reply(&events), None, "it is not there yet");
+    events.push(user(&sent));
+    assert_eq!(reply(&events), Some((None, false, Ending::Nothing)));
+    events.push(says("Let me look."));
+    events.extend(step());
+    let so_far = Some("Let me look.".to_string());
+    assert_eq!(reply(&events), Some((so_far, false, Ending::AtWork)));
+    // Taken in the middle of that turn: its words are for both.
+    events.push(user("and the font?"));
+    events.push(says("Blue, in Inter."));
+    let whole = Some(
+        "Let me look.
+
+Blue, in Inter."
+            .to_string(),
+    );
+    let done = |over: bool| Some((whole.clone(), over, Ending::Whole));
+    assert_eq!(reply(&events), done(false));
+    // What it works on next is somebody else's.
+    let next = [
+        user("Now the icons"),
+        ev(UiKind::Task, UiRole::System, "Build done"),
+        ev(UiKind::Relayed, UiRole::User, "from the phone"),
+    ];
+    for begins in next {
+        let mut events = events.clone();
+        events.extend([begins, says("Icons are done.")]);
+        assert_eq!(reply(&events), done(true));
+    }
+    // Where an older Mother Claude does not show the question, the turn it was
+    // asked in answers it, and not the next one.
+    let mut since: Vec<UiEvent> = step();
+    since.extend([says("Blue."), user("Now the icons"), says("Done.")]);
+    let r = format::reply_from(&since, 0);
+    assert!(r.over && r.ended);
+    assert_eq!(r.words(&since).as_deref(), Some("Blue."));
+    // What a command of the user's printed after it is not its end.
+    events.push(notice("Total cost: $0.12"));
+    assert_eq!(reply(&events), done(false));
+    // Nor is an error it tries again after, or a picture of a page it looks at.
+    let shot = UiEvent {
+        id: "i9:2".into(),
+        ..ev(UiKind::Image, UiRole::Assistant, "")
+    };
+    let retry = ev(
+        UiKind::Error,
+        UiRole::System,
+        "529 Overloaded (retry 2 of 10)",
+    );
+    for step in [shot, retry] {
+        let mut events = vec![user(&sent), says("Let me look."), step];
+        events.extend([ev(UiKind::Task, UiRole::System, "Done"), user("and this?")]);
+        events.push(says("Blue."));
+        let whole = Some("Let me look.\n\nBlue.".to_string());
+        assert_eq!(reply(&events), Some((whole, false, Ending::Whole)));
+    }
+    // Interrupted before it said anything.
+    let mut events = vec![user(&sent)];
+    events.extend(step());
+    events.push(notice("Interrupted"));
+    assert_eq!(reply(&events), Some((None, false, Ending::Broken)));
+    events.extend([user("Do this instead"), says("Sure.")]);
+    assert_eq!(reply(&events), Some((None, true, Ending::Broken)));
+}
+
+/// A pause breaks an answer off: what its resume goes on with belongs to the same
+/// answer, and nothing else does.
+#[test]
+fn an_answer_goes_on_after_a_pause_with_its_resume() {
+    use super::format::{Ending, Reply};
+    let asked = super::wait::Asked::new();
+    let sent = format::marked(&me(), Kind::Background, &asked.id, "Which colour?");
+    let user = |text: &str| ev(UiKind::Prompt, UiRole::User, text);
+    let says = |text: &str| ev(UiKind::Text, UiRole::Assistant, text);
+    let stop = || ev(UiKind::Notice, UiRole::System, "Interrupted");
+    let task = || ev(UiKind::Task, UiRole::System, "Build done");
+    let resume = || {
+        user("The user paused this session in Mother Claude and resumes it now. Continue …\n\nWhen …")
+    };
+    let read = |more: Vec<UiEvent>| -> (Option<String>, Reply) {
+        let mut events = vec![user(&sent), says("Let me look."), stop()];
+        events.extend(more);
+        let r = format::reply_to(&events, |e| asked.is(e)).unwrap();
+        (r.words(&events), r)
+    };
+    let (begun, whole) = (Some("Let me look."), Some("Let me look.\n\nBlue."));
+
+    // It holds: broken off, whatever begins and is stopped meanwhile.
+    let (words, r) = read(vec![]);
+    assert_eq!(
+        (words.as_deref(), r.ending, r.over),
+        (begun, Ending::Broken, false)
+    );
+    for meanwhile in [
+        vec![task()],
+        vec![task(), says("It passed.")],
+        vec![task(), says("It passed."), stop(), task()],
+        vec![user("and the font?")],
+        vec![user("and the font?"), stop()],
+    ] {
+        let by_message = meanwhile[0].kind == UiKind::Prompt;
+        let (words, r) = read(meanwhile.clone());
+        assert_eq!((words.as_deref(), r.ending), (begun, Ending::Broken));
+        assert!(r.over && !r.ended, "{meanwhile:?}");
+        // It goes on: nothing is said yet, then what it says belongs to it.
+        let mut on = meanwhile.clone();
+        on.push(resume());
+        let (words, r) = read(on.clone());
+        assert_eq!((words.as_deref(), r.ending), (begun, Ending::Nothing));
+        assert_eq!((r.over, r.messages, r.others), (false, 1, by_message));
+        on.extend([says("Blue."), user("Now the icons"), says("Done.")]);
+        let (words, r) = read(on);
+        assert_eq!((words.as_deref(), r.ending), (whole, Ending::Whole));
+        assert!(r.over && r.ended);
+    }
+    // Paused once more before it was done.
+    let twice = vec![resume(), stop(), task(), resume(), says("Blue.")];
+    let (words, r) = read(twice);
+    assert_eq!((words.as_deref(), r.messages, r.others), (whole, 2, false));
+
+    // Somebody's message goes on with it instead: some of what it says may be for
+    // that one.
+    let note = "(Mother Claude had paused this session. When it paused, this was stopped:\n- …)";
+    let (words, r) = read(vec![
+        user(&format!("{note}\n\nAnd the font?")),
+        says("Blue."),
+    ]);
+    assert_eq!((words.as_deref(), r.others, r.over), (whole, true, false));
+
+    // A short turn that somebody's message began came to its end meanwhile …
+    let mut other = vec![user("Now the icons"), says("Done.")];
+    let (words, r) = read(other.clone());
+    assert_eq!((words.as_deref(), r.ending), (begun, Ending::Broken));
+    assert!(r.over && !r.ended);
+    let mut on = other.clone();
+    on.extend([resume(), says("Blue.")]);
+    let (words, r) = read(on);
+    assert_eq!((words.as_deref(), r.over, r.others), (whole, false, true));
+    // … but when the session went on so, and a later turn was broken off, the resume
+    // is about that one.
+    other.extend([user("And the logo"), stop(), resume(), says("Done, too.")]);
+    let (words, r) = read(other);
+    assert_eq!((words.as_deref(), r.ending), (begun, Ending::Broken));
+    assert!(r.over && !r.others);
+}
+
+/// Both assistants mark the last words of a turn, so that its end is known also
+/// where nothing shows what began the next one.
+#[test]
+fn a_turn_ends_with_the_words_marked_as_its_last() {
+    use super::format::Ending;
+    use crate::claude::uievents::NO_RESPONSE;
+    let user = |text: &str| ev(UiKind::Prompt, UiRole::User, text);
+    let own = |kind: UiKind, text: &str, id: &str, ends_turn: Option<bool>| UiEvent {
+        message_id: Some(id.into()),
+        ends_turn,
+        ..ev(kind, UiRole::Assistant, text)
+    };
+    let on = |text: &str, id: &str| own(UiKind::Text, text, id, Some(false));
+    let last = |text: &str, id: &str| own(UiKind::Text, text, id, Some(true));
+    let read = |events: &[UiEvent]| {
+        let r = format::reply_from(events, 0);
+        (r.words(events), r)
+    };
+
+    // Words before a step are none it ends with: a message then is taken into the
+    // turn.
+    let mut events = vec![on("I'll run the tests.", "m1")];
+    assert_eq!(read(&events).1.ending, Ending::AtWork);
+    events.extend([user("Only the fast ones"), last("They pass.", "m2")]);
+    let (words, r) = read(&events);
+    let whole = Some("I'll run the tests.\n\nThey pass.".to_string());
+    assert_eq!((&words, r.others, r.over), (&whole, true, false));
+    assert!(r.ended && r.ending == Ending::Whole);
+    // The next turn begins unseen, with a wakeup or the end of an earlier task.
+    let ran = own(UiKind::Tool, "Bash", "m3", None);
+    events.extend([ran, last("The build passed.", "m4")]);
+    let (words, r) = read(&events);
+    assert_eq!((words, r.over, r.ended), (whole, true, true));
+
+    // Stopped a moment after its last words: that broke nothing off.
+    let stop = || ev(UiKind::Notice, UiRole::System, "Interrupted");
+    let resume = "The user paused this session in Mother Claude and resumes it now. Continue …";
+    let mut events = vec![last("Blue.", "m1"), stop()];
+    assert!(read(&events).1.ended);
+    events.extend([user(resume), last("The tests pass.", "m2")]);
+    let (words, r) = read(&events);
+    assert_eq!(
+        (words.as_deref(), r.ended, r.over),
+        (Some("Blue."), true, true)
+    );
+
+    // Its last message has several parts, and may have no words at all.
+    let thought = || own(UiKind::Thinking, "…", "m1", Some(true));
+    let (words, r) = read(&[thought()]);
+    assert_eq!((words, r.ending, r.ended), (None, Ending::Whole, false));
+    let (words, r) = read(&[thought(), last("Blue.", "m1")]);
+    assert_eq!(
+        (words.as_deref(), r.ended, r.over),
+        (Some("Blue."), true, false)
+    );
+
+    // What Claude Code writes itself as it goes on with a conversation that was cut
+    // off is no answer, and a turn that begins unseen in a pause is stopped too.
+    for cut_off in [
+        vec![stop()],
+        vec![stop(), on("The deploy …", "w1"), stop()],
+        vec![ev(UiKind::Result, UiRole::User, "…")],
+    ] {
+        let mut events = vec![on("Let me look.", "m1")];
+        events.extend(cut_off);
+        events.push(ev(UiKind::Text, UiRole::Assistant, NO_RESPONSE));
+        assert_ne!(read(&events).1.ending, Ending::Whole, "{events:?}");
+        events.extend([user(resume), last("Blue.", "m2")]);
+        let (words, r) = read(&events);
+        assert_eq!(words.as_deref(), Some("Let me look.\n\nBlue."));
+        assert!(r.ended && !r.over);
+    }
+}
+
+/// A long answer keeps its beginning and its end.
+#[test]
+fn a_long_answer_loses_its_middle() {
+    let long = format!("Blue. {}All tests pass.", "x".repeat(200));
+    assert_eq!(format::keep_ends(&long, 300), long);
+    let kept = format::keep_ends(&long, 60);
+    assert_eq!(kept.chars().count(), 60);
+    assert!(
+        kept.starts_with("Blue. x") && kept.ends_with("xAll tests pass."),
+        "{kept}"
+    );
+    assert!(kept.contains("\n\n[…]\n\n"));
+}
+
+/// An answer that had come to its end stays as it is, whatever comes next: a
+/// picture without a word begins a turn as a message does, and a resume is not
+/// about it.
+#[test]
+fn nothing_is_added_to_an_answer_that_was_whole() {
+    use super::format::Ending;
+    let says = |text: &str| ev(UiKind::Text, UiRole::Assistant, text);
+    let picture = || ev(UiKind::Image, UiRole::User, "");
+    let resume = "The user paused this session in Mother Claude and resumes it now. Continue …";
+    for next in [picture(), ev(UiKind::Prompt, UiRole::User, resume)] {
+        let events = [says("Blue."), next, says("A cat.")];
+        let r = format::reply_from(&events, 0);
+        assert_eq!(r.words(&events).as_deref(), Some("Blue."));
+        assert!(r.ended && r.ending == Ending::Whole);
+    }
+    // One a tool looked at begins none, nor does the one beside a message.
+    let shown = [ev(UiKind::Result, UiRole::User, "…"), picture()];
+    let r = format::reply_from(&shown, 0);
+    assert_eq!((r.ending, r.messages, r.over), (Ending::AtWork, 0, false));
+    let sent = [ev(UiKind::Prompt, UiRole::User, "Like this"), picture()];
+    let r = format::reply_from(&sent, 0);
+    assert_eq!((r.ending, r.messages, r.others), (Ending::Nothing, 1, true));
+}
+
+#[test]
+fn a_picture_chatgpt_made_ends_its_turn_and_a_screenshot_does_not() {
+    use super::format::Ending;
+    use crate::claude::model::UiImage;
+    let turn = |tool: &str| {
+        let call = UiEvent {
+            id: "i1:0".into(),
+            tool: Some(UiTool {
+                id: "i1".into(),
+                name: tool.into(),
+                ..Default::default()
+            }),
+            ..ev(UiKind::Tool, UiRole::Assistant, "")
+        };
+        let image = UiEvent {
+            id: "i1:2".into(),
+            image: Some(UiImage {
+                media_type: "image/png".into(),
+                reference: "/api/sessions/s/pictures/t1/i1/0".into(),
+            }),
+            ..ev(UiKind::Image, UiRole::Assistant, "")
+        };
+        [call, ev(UiKind::Result, UiRole::User, "…"), image]
+    };
+    let made = turn(crate::chatgpt::events::PICTURE_TOOL);
+    let ending = |events: &[UiEvent]| format::reply_from(events, 0).ending;
+    assert_eq!(ending(&made), Ending::Whole);
+    assert_eq!(ending(&turn("browser_screenshot")), Ending::AtWork);
+}
+
+#[test]
+fn a_question_is_known_again_however_it_came() {
+    use super::wait::Asked;
+    let asked = Asked::new();
+    assert!(asked.id.starts_with("ask_") && asked.id.len() == 16);
+    let sent = format::marked(&me(), Kind::Background, &asked.id, "Yes?");
+    let line = sent
+        .split(
+            "
+
+",
+        )
+        .next()
+        .unwrap();
+    assert!(
+        line.ends_with(&format!("on Studio Mac) · {}]", asked.id)),
+        "{line}"
+    );
+    assert_eq!(super::words_of(&sent), "Yes?");
+    let user = |kind: UiKind, text: &str| ev(kind, UiRole::User, text);
+    assert!(asked.is(&user(UiKind::Prompt, &sent)));
+    assert!(asked.is(&user(UiKind::Relayed, &sent)), "through hooks");
+    let held = format!(
+        "The user paused this session … Read it now:
+
+{sent}"
+    );
+    assert!(asked.is(&user(UiKind::Prompt, &held)), "after a pause");
+    // The same words asked again are another question.
+    let again = format::marked(&me(), Kind::Background, &Asked::new().id, "Yes?");
+    assert!(!asked.is(&user(UiKind::Prompt, &again)));
+    assert!(!asked.is(&ev(UiKind::Text, UiRole::Assistant, &sent)));
+}
+
+#[tokio::test]
+async fn an_answer_stays_with_the_assistant_that_asked() {
+    let st = state();
+    let of = |by: Option<Assistant>| super::later::Open {
+        by,
+        ..open("ask_1", ME, 0)
+    };
+    assert!(super::later::may_hear(&st, &of(None), ME).await);
+    let gpt = of(Some(Assistant::ChatGpt));
+    assert!(
+        !super::later::may_hear(&st, &gpt, ME).await,
+        "a Claude session"
+    );
+}
+
+fn open(id: &str, asker: &str, asked_at: i64) -> super::later::Open {
+    super::later::Open {
+        id: id.into(),
+        asker: asker.into(),
+        asked_at,
+        session: OTHER.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_question_in_the_background_is_kept_until_it_is_answered() {
+    use super::later::{Asks, FILE};
+    let dir = tempfile::tempdir().unwrap();
+    let asks = Asks::load(Some(dir.path()));
+    asks.add(open("ask_1", ME, 1_000));
+    asks.add(open("ask_2", THIRD, 2_000));
+    // One line of the file that says nothing costs only itself.
+    let file = dir.path().join(FILE);
+    let mut kept = crate::persist::read_json::<serde_json::Value>(&file).unwrap();
+    let list = kept["open"].as_array_mut().unwrap();
+    list.insert(0, json!("?"));
+    list.push(json!({ "id": "ask_3", "asker": "../x", "session": OTHER }));
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let asks = Asks::load(Some(dir.path()));
+    let ids = |asks: &Asks| asks.all().iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&asks), ["ask_1", "ask_2"]);
+
+    // Who asked it waits for an hour, not for as long as it stays open.
+    let hour = 60 * 60 * 1000;
+    assert!(asks.waits(ME, 2_000) && !asks.waits(OTHER, 2_000));
+    assert!(!asks.waits(ME, 1_000 + hour) && asks.waits(THIRD, 1_000 + hour));
+    asks.remove("ask_1");
+    assert_eq!(ids(&Asks::load(Some(dir.path()))), ["ask_2"]);
+}
+
+#[test]
+fn a_long_answer_is_cut_to_its_end_for_a_session_that_takes_short_messages() {
+    use crate::server::hooks::RELAY_TEXT_MAX;
+    let o = open("ask_1", ME, 0);
+    let long = format!(
+        "[Answer from x]\n\n{}Xong.",
+        "Một câu trả lời dài. ".repeat(900)
+    );
+    assert!(long.len() > 2 * RELAY_TEXT_MAX);
+    let short = super::later::shortened(&o, &long);
+    assert!(short.len() <= RELAY_TEXT_MAX && short.len() > RELAY_TEXT_MAX - 20);
+    assert!(
+        short.starts_with("[Answer from x]\n\n(This is its end:"),
+        "{short}"
+    );
+    assert!(
+        short.contains(OTHER) && short.ends_with("dài. Xong."),
+        "{short}"
+    );
+}
+
+#[tokio::test]
+async fn only_a_session_that_can_be_written_to_asks_in_the_background() {
+    use super::later;
+    use crate::claude::model::{SessionSummary, Surface};
+    let st = state();
+    assert!(later::may(&st, &me()).await.is_ok());
+    let api = Me { api: true, ..me() };
+    let e = later::may(&st, &api).await.unwrap_err();
+    assert!(e.message.contains("HTTP API"), "{}", e.message);
+    // In another app, without the plugin; and one that is over with its turn.
+    for (surface, why) in [
+        (Surface::Vscode, "without Mother Claude's plugin"),
+        (Surface::Sdk, "ends with its turn"),
+    ] {
+        let s = SessionSummary {
+            id: ME.into(),
+            live: true,
+            surface,
+            ..Default::default()
+        };
+        st.snapshot.write().await.sessions = vec![s];
+        let e = later::may(&st, &me()).await.unwrap_err();
+        assert_eq!(e.code, "not_supported");
+        let says = e.message.contains(why) && e.message.ends_with("ask without wait: false.");
+        assert!(says, "{}", e.message);
+    }
+    st.snapshot.write().await.sessions.clear();
+    for n in 0..later::MAX_OPEN {
+        st.mcp.asks().add(open(&format!("ask_{n}"), ME, 0));
+    }
+    let e = later::may(&st, &me()).await.unwrap_err();
+    assert_eq!(e.code, "too_many");
+    assert!(later::may(
+        &st,
+        &Me {
+            session: THIRD.into(),
+            ..me()
+        }
+    )
+    .await
+    .is_ok());
 }
 
 #[test]

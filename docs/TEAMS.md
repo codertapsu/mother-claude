@@ -1522,7 +1522,10 @@ workflow or shell runs, no wakeup or cron job will resume it), no pause
 holds it and nothing in it waits for an answer (`teams::quiet`). A foreign
 session is a person's own and is never asked anything; a role on another
 computer only when that computer says its session sits quiet
-(`RemoteStatus::quiet`; one that does not say is left alone).
+(`RemoteStatus::quiet`; one that does not say is left alone). A worker that
+waits for the answer to a question it asked another session in the background
+(`session_ask` with `wait: false`, [MCP.md](MCP.md)) has not stopped either: it
+goes on with the answer, and is left alone for up to an hour.
 
 * **A worker is asked once a round.** Quiet for two minutes holding a task
   that waits for nothing, it is written to: *[Mother Claude · board] You

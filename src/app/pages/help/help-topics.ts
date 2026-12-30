@@ -1383,6 +1383,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Every message starts with a line that names the session it comes from, its project and computer, and how to answer.',
           "`session_ask` waits for the end of the other session's turn and returns its answer: 5 minutes unless the session asks for longer, 30 at most. If it is still working then, `session_read` shows the answer later.",
+          'When the answer may take longer, the session can ask in the background: it goes on working or ends its turn, and the answer comes to it by itself as a message. Mother Claude waits for it for up to a day, also after a restart. A session that has ended gets the answer once you go on with it.',
           'A session that ended is continued with the message, as a session Mother Claude runs. If another app still holds it, a copy continues as a new session.',
           'A session never reads, messages or asks itself.',
         ],

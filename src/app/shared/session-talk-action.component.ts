@@ -89,10 +89,12 @@ import { IconComponent } from './icon.component';
             <dd>
               <pre class="msg">{{ v.message }}</pre>
               <span class="muted small block">{{
-                v.action === 'ask'
-                  ? ('It reaches the session saying which session asks; this session waits for the answer.'
-                    | t)
-                  : ('It reaches the session saying which session sent it and how to answer.' | t)
+                (v.action !== 'ask'
+                  ? 'It reaches the session saying which session sent it and how to answer.'
+                  : v.later
+                    ? 'It reaches the session saying which session asks; the answer comes to this session by itself, as a message.'
+                    : 'It reaches the session saying which session asks; this session waits for the answer.'
+                ) | t
               }}</span>
               @if (v.live === false) {
                 <span class="muted small block">{{

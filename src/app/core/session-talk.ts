@@ -30,6 +30,8 @@ export interface SessionTalkInput {
   /** A read: how many messages, and whether with what its tools returned. */
   last: number | null;
   tools: boolean;
+  /** A question whose answer comes by itself: the session does not wait. */
+  later: boolean;
   /** The asking session's name. */
   from: string;
   /** The other session (or the started one) is a ChatGPT conversation. */
@@ -61,6 +63,7 @@ export function sessionTalkInput(input: unknown): SessionTalkInput | null {
     message: str(o['message']),
     last: typeof o['last'] === 'number' ? o['last'] : null,
     tools: o['tools'] === true,
+    later: o['later'] === true,
     from: str(o['from']),
     toChatGpt: o['assistant'] === 'chatgpt',
     fromChatGpt: o['fromAssistant'] === 'chatgpt',
@@ -177,6 +180,7 @@ const EMPTY: SessionTalkInput = {
   message: '',
   last: null,
   tools: false,
+  later: false,
   from: '',
   toChatGpt: false,
   fromChatGpt: false,
@@ -222,6 +226,12 @@ export function sessionTalkDetail(detail: string): string {
   const ask = /^“(.*)” asks, and waits for the answer: (.*)$/s.exec(detail);
   if (ask)
     return tr('“{from}” asks, and waits for the answer: {text}', { from: ask[1], text: ask[2] });
+  const later = /^“(.*)” asks, and gets the answer later: (.*)$/s.exec(detail);
+  if (later)
+    return tr('“{from}” asks, and gets the answer later: {text}', {
+      from: later[1],
+      text: later[2],
+    });
   const start = /^“(.*)” starts it in (.+?) with: (.*)$/s.exec(detail);
   if (start) {
     return tr('“{from}” starts it in {folder} with: {text}', {

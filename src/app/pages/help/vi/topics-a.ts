@@ -1379,6 +1379,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Mỗi tin nhắn bắt đầu bằng một dòng cho biết nó đến từ phiên nào, dự án và máy tính của phiên đó, và cách trả lời.',
           '`session_ask` chờ đến khi lượt của phiên kia kết thúc và trả về câu trả lời của nó: 5 phút, trừ khi phiên hỏi muốn chờ lâu hơn, tối đa 30 phút. Nếu lúc đó phiên kia vẫn đang làm, `session_read` cho xem câu trả lời sau.',
+          'Khi câu trả lời có thể đến lâu hơn, phiên có thể hỏi trong nền: nó làm việc tiếp hoặc kết thúc lượt, và câu trả lời tự đến với nó dưới dạng tin nhắn. Mother Claude chờ câu trả lời trong tối đa một ngày, kể cả sau khi khởi động lại. Một phiên đã kết thúc sẽ nhận câu trả lời khi bạn tiếp tục nó.',
           'Một phiên đã kết thúc sẽ được tiếp tục với tin nhắn, thành một phiên do Mother Claude chạy. Nếu một ứng dụng khác vẫn đang giữ nó, một bản sao sẽ tiếp tục thành phiên mới.',
           'Một phiên không bao giờ tự đọc, tự nhắn tin hay tự hỏi chính nó.',
         ],

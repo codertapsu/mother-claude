@@ -10360,7 +10360,8 @@ async fn tick_quiet<F: FnMut() -> bool>(
 
 /// A worker that stops holding its task without a result (docs/TEAMS.md "A
 /// role that stops without a result"): left alone while a card is open in
-/// it, while background work runs and while it is paused; quiet, it is
+/// it, while background work runs, while it waits for an answer it asked for
+/// in the background and while it is paused; quiet, it is
 /// asked for its result once, and quiet as long again without one, its
 /// task waits for the lead's decision. The lead, quiet with that move of
 /// its own, is reminded of it once.
@@ -10447,6 +10448,18 @@ async fn a_role_that_stops_without_a_result_is_asked_once_then_its_task_goes_to_
     .await;
     owned::send(&f.st, &fe, "hello", &[]).await.unwrap();
     until_quiet(&f, &fe).await;
+
+    // ── a question it asked in the background ──
+    let question = mother_claude_lib::mcp::sessions::later::Open {
+        id: "ask_1".into(),
+        asker: fe.clone(),
+        asked_at: mother_claude_lib::claude::registry::now_ms(),
+        session: lead.clone(),
+        ..Default::default()
+    };
+    f.st.mcp.asks().add(question);
+    left_alone("while it waits for an answer").await;
+    f.st.mcp.asks().remove("ask_1");
 
     // ── paused ──
     let (s, v) = f

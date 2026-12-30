@@ -722,7 +722,7 @@ pub async fn dispatch_from(
 /// JetBrains, tmux, background jobs) — from the live roster's entrypoint,
 /// else the summary. Headless runs (`sdk-*`) and sessions nobody knows yet
 /// are not.
-async fn is_interactive(state: &AppState, session: &str) -> bool {
+pub(crate) async fn is_interactive(state: &AppState, session: &str) -> bool {
     let live = state.live.get(session);
     let pid = live
         .as_ref()
@@ -1405,6 +1405,13 @@ pub fn queued(state: &AppState, session_id: &str) -> Vec<QueuedMessage> {
         .session(session_id)
         .map(|s| s.queued())
         .unwrap_or_default()
+}
+
+/// How the message `message_id` relayed to a session fared: it waits, was handed
+/// over, taken back, or dropped (its time was up, the session ended).
+pub fn relay_status(state: &AppState, session_id: &str, message_id: &str) -> Option<QueueStatus> {
+    let hub = state.hooks.lock();
+    hub.session(session_id)?.status_of(message_id)
 }
 
 // ───────────────────────────── background ─────────────────────────────

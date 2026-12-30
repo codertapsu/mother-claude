@@ -311,6 +311,7 @@ struct UMsg {
     id: LStr,
     content: UContent,
     model: LStr,
+    stop_reason: LStr,
 }
 
 #[derive(Debug, Default)]
@@ -767,6 +768,12 @@ fn map_rec(session_id: &str, rec: URec, offset: u64, opts: MapOpts) -> Vec<UiEve
                 return out;
             }
             let by_cli = super::pricing::is_synthetic(msg.model.get().unwrap_or_default());
+            // (Each block's record says how its whole message stopped.)
+            let ends_turn = match msg.stop_reason.get() {
+                Some("end_turn") => Some(true),
+                Some("tool_use") => Some(false),
+                _ => None,
+            };
             let blocks = match msg.content {
                 UContent::Blocks(b) => b,
                 UContent::Text(t) => vec![UBlock {
@@ -784,6 +791,7 @@ fn map_rec(session_id: &str, rec: URec, offset: u64, opts: MapOpts) -> Vec<UiEve
                         if let Some(t) = text.filter(|t| !(by_cli && t == NO_RESPONSE)) {
                             let mut e = mk(&idx, UiRole::Assistant, UiKind::Text);
                             e.text = Some(t);
+                            e.ends_turn = ends_turn;
                             out.push(e);
                         }
                     }
@@ -792,6 +800,7 @@ fn map_rec(session_id: &str, rec: URec, offset: u64, opts: MapOpts) -> Vec<UiEve
                         if !t.trim().is_empty() {
                             let mut e = mk(&idx, UiRole::Assistant, UiKind::Thinking);
                             e.text = Some(t);
+                            e.ends_turn = ends_turn;
                             out.push(e);
                         }
                     }
@@ -1556,6 +1565,14 @@ mod tests {
             message("claude-haiku-4-5", "end_turn", NO_RESPONSE).len(),
             1
         );
+    }
+
+    #[test]
+    fn the_last_words_of_a_turn_are_marked() {
+        let ends = |stop: &str| message("claude-haiku-4-5", stop, "Blue.")[0].ends_turn;
+        assert_eq!(ends("end_turn"), Some(true));
+        assert_eq!(ends("tool_use"), Some(false));
+        assert_eq!(ends("max_tokens"), None);
     }
 
     #[test]

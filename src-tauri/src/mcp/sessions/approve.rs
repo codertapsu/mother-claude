@@ -97,6 +97,8 @@ pub(crate) struct Card<'a> {
     /// session would say back to it is dangerous too (*these two sessions*
     /// covers both ways).
     pub caller_unprompted: bool,
+    /// A question whose answer comes by itself: the session does not wait for it.
+    pub later: bool,
 }
 
 impl<'a> Card<'a> {
@@ -116,6 +118,7 @@ impl<'a> Card<'a> {
             tools: false,
             dangerous: None,
             caller_unprompted: false,
+            later: false,
         }
     }
 
@@ -213,6 +216,7 @@ fn detail(c: &Card) -> String {
         ),
         Action::Send => format!("“{from}” sends: {said}"),
         Action::Picture => format!("“{from}” asks for: {said}"),
+        Action::Ask if c.later => format!("“{from}” asks, and gets the answer later: {said}"),
         Action::Ask => format!("“{from}” asks, and waits for the answer: {said}"),
         Action::Start => format!(
             "“{from}” starts it in {} with: {said}",
@@ -248,6 +252,7 @@ pub(crate) fn item(c: &Card) -> PendingItem {
         "message": c.message,
         "last": c.last,
         "tools": c.tools.then_some(true),
+        "later": c.later.then_some(true),
         "from": c.me.name,
         "fromSession": c.me.session,
         "project": c.me.project,

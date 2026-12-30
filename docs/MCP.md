@@ -398,7 +398,7 @@ the team, with its cards and permissions.
 | `session_list` | `{computer?, query?, live_only?, limit?, projects?}` | JSON, also as `structuredContent`: `{you: {id, name, computer}, sessions: [{id, name, assistant?, project, folder, computer, here, live, status, waitingFor, lastActive, reach, permissionMode, surface}], computers: [{name, here, online}], reach, projects?: [{name, folder, computer, here, lastActive}], notes?}`. Without `query`: running, waiting or active in the last 24 hours; with it: every session whose name, project, folder, branch, last prompt or id holds it. The caller is never listed. `assistant: chatgpt` is a ChatGPT conversation. No approval for a Claude session; a ChatGPT conversation asks, and gets no folders |
 | `session_read` | `{session, computer?, last?, include_tools?}` | text: who it is (name, project, computer, running or not, last active, folder, id), then its last `last` messages (10 by default, at most 50), oldest first, each `[user · <time>]`/`[assistant · <time>]` and its text (4000 characters at most, 60 000 all told); `include_tools` adds `[tool <name>] <summary>` and `[result] …` lines between them |
 | `session_send` | `{session, computer?, message, start_if_ended?}` | JSON: `{delivered: sent\|queued\|relayed\|started, session, name, computer, forked?, approvedBy?, note}`; `started`: it had ended and was continued with the message (`session` is a fork's new id when another process held it) |
-| `session_ask` | `{session, computer?, question, timeout_s?, start_if_ended?}` | `session_send`'s answer plus `{finished, answer?, status?, waitingFor?, waitedSeconds, note?}`: its reply once its turn ended, or what is known at `timeout_s` (300 by default, at most 1800). `pictures`: the files of the pictures a ChatGPT conversation made for it, brought here from another computer |
+| `session_ask` | `{session, computer?, question, wait?, timeout_s?, start_if_ended?}` | `session_send`'s answer plus `{finished, answer?, status?, waitingFor?, waitedSeconds, note?}`: its reply once its turn ended, or what is known at `timeout_s` (300 by default, at most 1800). `pictures`: the files of the pictures a ChatGPT conversation made for it, brought here from another computer. With `wait: false`, `session_send`'s answer at once, and the reply comes to the calling session as a message ("In the background" below) |
 | `session_start` | `{folder? \| project?, computer?, assistant?, prompt, model?, wait?, timeout_s?}` | JSON: `{started, session, assistant?, computer, project, folder?, approvedBy?}` (`folder` not to ChatGPT, unless it named it); with `wait`, `session_ask`'s answer fields too. `assistant: "chatgpt"` starts a ChatGPT conversation (`chatgpt_off` when it is not turned on there, `update_needed` when that computer's Mother Claude has none). A `folder` without a `computer` is one of this computer's: elsewhere it is the same project's there, else `folder_not_there` |
 | `image_create` | `{prompt, references?, folder?, name?, computer?}` | JSON: `{file, path, madeFrom?, madeOn?, approvedBy?, note}`: a picture ChatGPT made, saved into the calling session's folder. Claude's sessions only, and only while ChatGPT is turned on here or on a paired computer that lets this one use it ([CHATGPT.md](CHATGPT.md) "Claude and ChatGPT together"); `madeOn` names that computer. `computer` says whose ChatGPT makes it. Refused with `chatgpt_off`, `chatgpt_signed_out`, `chatgpt_limit`, `chatgpt_unavailable`, `no_pictures` (its plan makes none), `not_allowed` or `unreachable` |
 | `image_save` | `{name?, folder?, which?, replace?}` | JSON: `{file, path}`: a picture the calling ChatGPT conversation made, saved into its folder (`which`: 1 is the newest; `replace`: over the file of that name). ChatGPT conversations only. Asked on a card where the conversation may only read; a team's guard answers for a role. Refused with `no_picture`, `not_yours` or `invalid_folder` |
@@ -476,26 +476,65 @@ How a call goes:
 * **Every message is attributed**: its first line is `[Message from the
   session “<name>” (<project>, on <computer>) through Mother Claude — reply
   with session_send to <id> on <computer>]` (`[Question from …]` for an ask,
-  `[Started by …]` for a start), then a blank line and the text. Names lose
+  `[Started by …]` for a start), then a blank line and the text. That line of a
+  question, and of a start whose answer is waited for, ends with an id of its
+  own (`… · ask_1f2e3d4c5b6a]`), by which Mother Claude finds it again. Names lose
   control characters; the line never starts with `!` or `/`.
 * **Waiting** (`session_ask`, `session_start {wait}`): a session Mother
   Claude runs here, or a ChatGPT conversation, is done when the turn that
   took the message is over (`mcp::sessions::Turns`, counted by
   `claude::control` and `chatgpt::threads`); that turn's last message is the
-  answer. A message that is taken back before it was read, or that a pause
-  holds, ends the wait at once, and `note` says so. Any other session is
+  answer. When the question came into a turn that was at work on something else,
+  or other messages came after it, the answer is all that was said since the
+  question, as the last words may be about those, and `note` says so. (More than
+  30,000 characters lose their middle.) A message that is taken back before it
+  was read, or that a pause holds, ends the wait at once, and `note` says that. Any other session is
   watched — its status
   (busy, then not, `waiting` not counted as done) and its transcript from
   where it ended before the message (after its last prompt for a
   conversation that starts with the message) — every second here, every
-  3 seconds on another computer. A hooks relay queued for a session that
+  3 seconds on another computer. The question is looked for there by its id
+  (below), and what follows it, to the end of that turn, is the answer: Claude
+  Code and Codex mark a turn's last words (`endsTurn` of a transcript's text);
+  where nothing does, the turn is over once the session rests or another message
+  begins one. A pause in between is waited out: what the session goes on with
+  after it belongs to the same answer. What it said before it was interrupted, or
+  before it ended in the middle of its work, is told as unfinished. Nothing is
+  concluded while the computer cannot be reached. (On a computer with
+  a Mother Claude from before v0.31.0 a question that was taken in the middle of
+  a turn does not show: that turn's words answer it.) A hooks relay queued for a session that
   runs nothing returns at once (it is taken at its next tool call).
+* **In the background** (`session_ask {wait: false}`, `mcp::sessions::later`):
+  the call is over once the other session has the question (`ask`: its id), so the
+  calling one goes on working or ends its turn. Mother Claude waits for the answer as above,
+  for a day at most, also when it is restarted meanwhile
+  (`<app data>/session-asks.json`, 0600), and gives it to the calling session as
+  a message whose first line is `[Answer from the session “<name>” (on
+  <computer>) through Mother Claude — to what you asked it <time> ago:
+  «<the question's beginning>» · <its id>]`; what Mother Claude adds to it stands in
+  brackets (*It stopped before it finished its answer.*). What allowed the
+  question allows its answer: no second card, also for a session without
+  permission prompts. It is handed over once the calling session can take it: a
+  turn that runs takes it at its next step, a role of a team that had stopped
+  goes on with it as that role, a ChatGPT conversation as it is, and one that a
+  pause holds gets it when the pause ends. One reached through the hooks gets a
+  long answer's end (8000 bytes), told where all of it is. Any other session
+  that has ended is not started for it: it gets the answer when it goes on, for
+  another day, then a notice says where to look. An answer that only waits
+  behind a turn is not handed over yet: should that turn's process end first, it
+  is given again, unless the session was told it already. A role that changed hands between Claude and ChatGPT meanwhile
+  is told nothing: the answer was for the other one. Eight questions of one
+  session may be open at a time (`too_many`); a session that takes no message by
+  itself is refused before the question goes out (`not_supported`: a client's of
+  the HTTP API, a headless run, a task from another computer, one in another app
+  without the plugin).
 * **Long calls**: `session_list`, `session_read` and `session_send` may wait
   12 minutes (an approval), `session_ask` and `session_start` 42 (an approval
   and the wait), `image_create` 16.
 * **Records**: each read, send, ask and start is an audit line
   (`session.read`, `session.send`, `session.ask`, `session.start`,
-  `image.create`: the two sessions, the paired computer, the delivery, the rule that allowed it,
+  `image.create`; `session.answer` for one that came by itself: the two sessions,
+  the paired computer, the delivery, the rule that allowed it,
   and the text's SHA-256 and length — never the text). The other computer
   audits its side as any request from a paired computer.
 

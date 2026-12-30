@@ -1043,6 +1043,39 @@ fn a_message_instead_of_the_resume_says_what_stopped() {
         "(Mother Claude had paused this session. When it paused, this was stopped:\n- the turn \
          it was working on\nStart that again if it is still needed.)"
     );
+    // Whoever reads the conversation knows by it that the work goes on, as by
+    // each kind of resume; other messages say nothing of the kind.
+    let with_messages = Some(GoesOn::WithMessages);
+    assert_eq!(goes_on(&went_on_note(&doing, &[])), with_messages);
+    let limit = Pause {
+        window: "five_hour".into(),
+        pct: 91.0,
+        ..Default::default()
+    };
+    assert_eq!(limit.kind, PauseKind::Limit);
+    let mut kept = limit.clone();
+    (kept.kind, kept.kept) = (PauseKind::Manual, true);
+    for (p, early) in [
+        (&limit, false),
+        (&limit, true),
+        (&pauses[0], false),
+        (&kept, false),
+    ] {
+        let mut entry = pauses[0].sessions[0].clone();
+        let resume = told_what_stopped(resume_intro(p, early), &entry);
+        assert_eq!(goes_on(&resume), Some(GoesOn::Resumed), "{resume}");
+        // With what it held, and in what a role is told as it starts again.
+        for more in ["Which colour?", "And the font?"] {
+            entry.messages.push(more.into());
+            let resume = told_what_stopped(resume_intro(p, early), &entry);
+            assert_eq!(goes_on(&resume), with_messages, "{resume}");
+        }
+        let opening = format!("[Mother Claude · resumed] You were working on this.\n\n{resume}");
+        assert_eq!(goes_on(&opening), with_messages);
+    }
+    for other in ["go on", &held_messages(&["Which colour?".into()])] {
+        assert_eq!(goes_on(other), None, "{other}");
+    }
     // Nothing stopped, or not held: nothing to say.
     assert!(stopped_of(&pauses, "s2").is_empty());
     let mut idle = manual_pause("s1");

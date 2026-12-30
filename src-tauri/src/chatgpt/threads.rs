@@ -2490,6 +2490,9 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
             ..StreamFrame::default()
         },
     );
+    if status == Some("interrupted") {
+        say(state, id, "stopped", UiKind::Notice, "Interrupted".into());
+    }
     if failed {
         let text = error.unwrap_or_else(|| "The turn failed.".into());
         say(state, id, "error", UiKind::Error, text.clone());

@@ -150,9 +150,19 @@ pub fn events_of(session: &str, turn: &str, item: &Value, cwd: Option<&str>) -> 
             }
             out
         }
-        "agentMessage" => text_of(item, "text")
-            .map(|t| said(UiKind::Text, t))
-            .unwrap_or_default(),
+        "agentMessage" => {
+            let mut out = text_of(item, "text")
+                .map(|t| said(UiKind::Text, t))
+                .unwrap_or_default();
+            // Its last words of the turn, or some on the way.
+            let ends_turn = match text_of(item, "phase") {
+                Some("final_answer") => Some(true),
+                Some("commentary") => Some(false),
+                _ => None,
+            };
+            out.iter_mut().for_each(|e| e.ends_turn = ends_turn);
+            out
+        }
         "reasoning" => {
             let parts = |key: &str| {
                 item.get(key)
@@ -733,6 +743,12 @@ mod tests {
         assert_eq!(e[0].id, "msg_1:0");
         assert_eq!(e[0].message_id.as_deref(), Some("msg_1"));
         assert_eq!((e[0].role, e[0].ts), (UiRole::Assistant, Some(2)));
+        // Its last words of the turn, or some on the way; an older Codex does not say.
+        assert_eq!(e[0].ends_turn, Some(true));
+        for (phase, ends_turn) in [(json!("commentary"), Some(false)), (Value::Null, None)] {
+            let item = json!({ "type": "agentMessage", "id": "m", "text": "Hm", "phase": phase });
+            assert_eq!(events(item)[0].ends_turn, ends_turn);
+        }
 
         let e = events(json!({ "type": "userMessage", "id": "u1", "content": [
             { "type": "text", "text": "Look", "text_elements": [] },

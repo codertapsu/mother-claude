@@ -207,7 +207,9 @@ and since when; `team_status` gives the caller its own (`yourMoves`).
 **A role that stops without a result** (`launcher::nudge_quiet`): a
 worker that sits quiet (`teams::quiet`: between turns, nothing in the
 background, no pause, no card open — never a foreign session, and a role
-elsewhere only when its computer says so, `RemoteStatus::quiet`) holding
+elsewhere only when its computer says so, `RemoteStatus::quiet`; nor one
+that waits for an answer it asked for in the background, up to an hour,
+`sessions::later::Asks::waits`) holding
 a task that waits for nothing is asked for its result once a round
 (`Task.result_asked_at`); quiet as long again, the task waits for the
 lead's decision (`Board::no_result`, `need: decision`). A quiet lead is
@@ -775,7 +777,11 @@ line; lines can be tens of MB, so never read a whole file. A main transcript
 flushes each API message only when it completes (no live token stream for
 foreign sessions); subagent files are written per block. A message Claude took in
 the middle of a turn has no `user` record: an `attachment` `queued_command`
-(`commandMode: prompt`) is all there is of it. When Claude Code goes on with a
+(`commandMode: prompt`) is all there is of it. Each assistant record carries its
+message's `stop_reason`: `end_turn` marks a turn's last words
+(`UiEvent::ends_turn`; Codex says `phase: final_answer`). The next turn may begin
+without a record that shows (a wakeup, another session's note, the notice of a
+task that ended before: 5 % of them here). When Claude Code goes on with a
 conversation that was cut off in the middle of a turn, it writes `No response
 requested.` first, as Claude's (`<synthetic>`): never an answer. Transcripts are pruned
 after 30 days. Our code deletes one only when the user deletes it
@@ -1480,6 +1486,22 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   (`routes::control::deliver_message`; an ended session is continued as
   owned, a team role's as that role), every message's first line names its sender, a session never
   talks to itself, and the audit keeps the text's SHA-256, never the text.
+  **`session_ask {wait: false}`** (`sessions::later`) returns once the question
+  is delivered; the answer goes to whoever asked as a message (`[Answer from
+  …]`), kept in `<app data>/session-asks.json` (0600) until it was *taken* (one
+  that only waits behind a turn is lost with that process, so it is given
+  again), also over a restart. What allowed the question allows its
+  answer, for the assistant that asked. It never ends a pause and never starts an
+  ordinary session that has ended (a role goes on as that role, a ChatGPT
+  conversation as it is); refused for whoever takes no message by itself (an API
+  server's client, a headless run, a `machine_task`). **What answers a question
+  is found by the question** (its id in its first line, `format::marked`), in a
+  session we do not run or whose turn a pause cut off: `format::reply_to` reads
+  what follows it as turns, up to the next message that began one — never whatever
+  was said since; a pause's resume goes on with the same answer
+  (`usage_guard::goes_on` knows its words: change them together). When it is over
+  is decided in one place, with the time handed in (`wait::Watch`): a sequence it
+  gets wrong is a new story in its tests.
 
 ## ChatGPT beside Claude (docs/CHATGPT.md)
 

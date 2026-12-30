@@ -1679,6 +1679,10 @@ pub struct UiEvent {
     pub kind: UiKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Whether the assistant ended its turn with these words, or went on after
+    /// them; absent when nothing says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_turn: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

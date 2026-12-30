@@ -1359,3 +1359,57 @@ async fn validate_the_generated_plugin_with_the_cli() {
         );
     }
 }
+
+/// Between two sessions of other apps, both reached through their hooks: a
+/// question in the background that is taken back before it was read ends, and
+/// what is said of it is handed over once the one that asked took it, not while
+/// it waits for that one's next step.
+#[tokio::test]
+async fn a_question_that_never_reaches_a_session_ends_and_says_so() {
+    use mother_claude_lib::{mcp, pending};
+    const A: &str = "0a1b2c3d-2222-4222-8333-444455556666";
+    let (base, st) = boot().await;
+    let all = pending::rules::sessions_everywhere(true, false, "test");
+    st.rules.add(all);
+    let of = |id: &str, name: &str, extra: Value| {
+        let mut v = ev(name, extra);
+        v["session_id"] = json!(id);
+        v
+    };
+    for id in [S, A] {
+        foreign_session(&st, id, Surface::Vscode, "claude-vscode").await;
+        let start = of(id, "SessionStart", json!({ "source": "startup" }));
+        hook(&base, &st, start).await;
+        let prompt = of(id, "UserPromptSubmit", json!({ "prompt": "go" }));
+        hook(&base, &st, prompt).await;
+    }
+    let ctx = mcp::ToolCtx {
+        state: st.clone(),
+        caller: mcp::Caller {
+            session_id: Some(A.into()),
+            cwd: Some("/tmp".into()),
+            ..Default::default()
+        },
+    };
+    let args = json!({ "session": S, "question": "Which colour?", "wait": false });
+    let out = mcp::registry()
+        .call("session_ask", ctx, args)
+        .await
+        .unwrap();
+    let out = serde_json::to_value(out).unwrap();
+    assert_eq!(out["structuredContent"]["delivered"], "queued", "{out}");
+    let question = hooks::queued(&st, S).remove(0);
+    hooks::cancel_queued(&st, S, &question.id).await.unwrap();
+
+    wait_for("what came of it", || !hooks::queued(&st, A).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(st.mcp.asks().all().len(), 1, "not taken yet");
+    let step = json!({ "tool_use_id": "toolu_1", "tool_name": "Bash", "tool_input": {} });
+    let out = hook(&base, &st, of(A, "PostToolUse", step)).await;
+    let told = &out["hookSpecificOutput"]["additionalContext"];
+    let told = told.as_str().unwrap();
+    assert!(told.contains("«Which colour?» · ask_"), "{told}");
+    let says = "]\n\n(Mother Claude: Your message was taken back before it was read";
+    assert!(told.contains(says), "{told}");
+    wait_for("nothing to be open", || st.mcp.asks().all().is_empty()).await;
+}

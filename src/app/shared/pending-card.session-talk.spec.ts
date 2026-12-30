@@ -131,6 +131,13 @@ describe('PendingCardComponent: a session working with another', () => {
     const body = text(el.querySelector('mc-session-talk-action'));
     expect(body).toContain('this session waits for the answer');
     expect(body).toContain('It is not running');
+    const later = send({
+      id: 'req-ask-later',
+      input: { ...(send().input as object), action: 'ask', later: true },
+    });
+    expect(text(render(later).el.querySelector('mc-session-talk-action'))).toContain(
+      'the answer comes to this session by itself, as a message',
+    );
     el = render(
       send({
         id: 'req-start',

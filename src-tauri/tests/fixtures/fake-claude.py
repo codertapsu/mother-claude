@@ -1262,8 +1262,13 @@ def run_turn(msg):
         # `session_*` tools: the answer repeats what it was asked (after the
         # attribution line).
         asked = text.split("\n\n", 1)[-1].strip()
-        if asked == "slow":
-            pump(time.time() + 1.5)
+        if asked in ("slow", "long"):
+            STATE["busy"] = True
+            pump(time.time() + (30 if asked == "long" else 1.5))
+            STATE["busy"] = None
+            if STATE["interrupted"]:
+                result("[Request interrupted by user]", answered, "error_during_execution", True)
+                return
         reply = "You asked: " + asked
         if "new in version" in asked:
             reply = "Version 6.29 adds colour labels for tasks."

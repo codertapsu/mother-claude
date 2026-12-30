@@ -118,17 +118,22 @@ async fn turn_done(st: &AppState, id: &str) {
 fn transcript(home: &Path, cwd: &str, id: &str, prompt: &str, answer: &str) {
     let dir = home.join("projects").join(encode_cwd(cwd));
     std::fs::create_dir_all(&dir).unwrap();
-    let t0 = now() - 60_000;
+    let text = turn(cwd, id, 1, now() - 60_000, prompt, answer);
+    std::fs::write(dir.join(format!("{id}.jsonl")), text).unwrap();
+}
+
+/// The lines of a turn (its number: `n`) as Claude Code writes them.
+fn turn(cwd: &str, id: &str, n: u32, at: i64, prompt: &str, answer: &str) -> String {
     let lines = [
-        json!({"type":"user","uuid":"u-1","timestamp":iso(t0),"cwd":cwd,"sessionId":id,
+        json!({"type":"user","uuid":format!("u-{n}"),"timestamp":iso(at),"cwd":cwd,"sessionId":id,
                "message":{"role":"user","content":prompt}}),
-        json!({"type":"assistant","uuid":"a-1","timestamp":iso(t0+1000),"cwd":cwd,"sessionId":id,
-               "message":{"id":"msg_1","model":"claude-haiku-4-5","role":"assistant",
+        json!({"type":"assistant","uuid":format!("a-{n}"),"timestamp":iso(at+1000),"cwd":cwd,
+               "sessionId":id,
+               "message":{"id":format!("msg_{n}"),"model":"claude-haiku-4-5","role":"assistant",
                           "content":[{"type":"text","text":answer}],
                           "usage":{"input_tokens":10,"output_tokens":5}}}),
     ];
-    let text: String = lines.iter().map(|l| l.to_string() + "\n").collect();
-    std::fs::write(dir.join(format!("{id}.jsonl")), text).unwrap();
+    lines.iter().map(|l| l.to_string() + "\n").collect()
 }
 
 /// The session card waiting on the asking session.
@@ -144,6 +149,13 @@ async fn card(st: &AppState) -> PendingItem {
     })
     .await;
     found.unwrap()
+}
+
+/// The answers a session got by itself (`dir`: the folder it works in).
+fn answers(dir: &Path) -> Vec<String> {
+    let mut got = received_texts(dir);
+    got.retain(|t| t.starts_with("[Answer from the "));
+    got
 }
 
 async fn allow(st: &AppState, item: &PendingItem, remember: Option<RuleScope>) {
@@ -167,10 +179,21 @@ fn tool(
     name: &'static str,
     args: Value,
 ) -> tokio::task::JoinHandle<Value> {
+    tool_of(st, SID, cwd, name, args)
+}
+
+/// One of session `id`.
+fn tool_of(
+    st: &AppState,
+    id: &str,
+    cwd: &str,
+    name: &'static str,
+    args: Value,
+) -> tokio::task::JoinHandle<Value> {
     let ctx = ToolCtx {
         state: st.clone(),
         caller: mcp::Caller {
-            session_id: Some(SID.into()),
+            session_id: Some(id.into()),
             cwd: Some(cwd.into()),
             owned: true,
             ..Default::default()
@@ -230,24 +253,47 @@ impl Here {
 
     /// The other session: Mother Claude runs it, its first turn done.
     async fn other(&self) -> String {
-        let id = owned::spawn_as(
-            &self.st,
-            DESKTOP,
-            SpawnRequest {
-                cwd: self.b(),
-                prompt: Some("hello".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        turn_done(&self.st, &id).await;
-        id
+        running(&self.st, self.b()).await
     }
 
     fn tool(&self, name: &'static str, args: Value) -> tokio::task::JoinHandle<Value> {
         tool(&self.st, &self.a(), name, args)
     }
+
+    /// Any session here may talk to any other without a card.
+    fn no_cards(&self) {
+        let all = pending::rules::sessions_everywhere(false, false, "test");
+        self.st.rules.add(all);
+    }
+
+    /// `asker`, a session in the first folder, asks `other` without waiting.
+    async fn asked(&self, asker: &str, other: &str, question: &str) -> Value {
+        let args = json!({ "session": other, "question": question, "wait": false });
+        let call = tool_of(&self.st, asker, &self.a(), "session_ask", args);
+        let out = call.await.unwrap();
+        assert!(out.get("isError").is_none(), "{out}");
+        out["structuredContent"].clone()
+    }
+
+    /// Session `id` is over, and nobody holds it.
+    async fn end(&self, id: &str) {
+        owned::kill(&self.st, id).await.unwrap();
+        wait_for("the reaper", || !owned::has_handle(&self.st, id)).await;
+        wait_for("unmark", || !owned::is_owned(&self.st, id)).await;
+        monitor::refresh_once(&self.st).await;
+    }
+}
+
+/// A session Mother Claude runs in `cwd`, its first turn done.
+async fn running(st: &AppState, cwd: String) -> String {
+    let req = SpawnRequest {
+        cwd,
+        prompt: Some("hello".into()),
+        ..Default::default()
+    };
+    let id = owned::spawn_as(st, DESKTOP, req).await.unwrap();
+    turn_done(st, &id).await;
+    id
 }
 
 #[tokio::test]
@@ -358,6 +404,325 @@ async fn a_session_messages_and_asks_another_once_the_user_allows_it() {
     assert_eq!(out["isError"], true);
     assert!(text(&out).ends_with("(self)"), "{out}");
     owned::kill(&h.st, &b).await.unwrap();
+}
+
+/// A question asked in the background: the call is over once the other session
+/// has it, and the answer comes to the one that asked as a message of its own —
+/// to one that has ended meanwhile, once it goes on.
+#[tokio::test]
+async fn an_answer_comes_by_itself_to_a_session_that_does_not_wait() {
+    let h = Here::new().await;
+    h.no_cards();
+    let (a, b) = (running(&h.st, h.a()).await, h.other().await);
+    let v = h.asked(&a, &b, "slow").await;
+    assert_eq!(v["delivered"], "sent", "{v}");
+    let note = v["note"].as_str().unwrap();
+    assert!(note.contains("comes to you by itself"), "{v}");
+    assert!(v.get("finished").is_none(), "{v}");
+    let here = h.a.path().to_path_buf();
+    assert!(answers(&here).is_empty());
+    // A role that ends its turn now has not stopped without a result.
+    assert!(h.st.mcp.asks().waits(&a, now()) && !h.st.mcp.asks().waits(&b, now()));
+
+    wait_for("the answer", || !answers(&here).is_empty()).await;
+    let got = answers(&here).remove(0);
+    let (head, said) = got.split_once("\n\n").unwrap();
+    let id = v["ask"].as_str().unwrap();
+    let ends = format!("— to what you asked it less than a minute ago: «slow» · {id}]");
+    assert!(head.ends_with(&ends), "{got}");
+    assert_eq!(said, "You asked: slow");
+    let question = received_texts(h.b.path()).pop().unwrap();
+    assert!(
+        question.contains("your answer goes to it by itself"),
+        "{question}"
+    );
+    wait_for("nothing to be open", || h.st.mcp.asks().all().is_empty()).await;
+    let entries = h.st.devices.audit.recent(50);
+    let noted = entries.iter().find(|e| e.action == "session.answer");
+    let line = serde_json::to_string(noted.expect("audited")).unwrap();
+    assert!(line.contains(&a) && !line.contains("You asked"), "{line}");
+
+    // It ends before the answer is there: nobody starts it for that.
+    transcript(h.home.path(), &h.a(), &a, "hello", "Hello there.");
+    h.asked(&a, &b, "slow").await;
+    h.end(&a).await;
+    let kept = || h.st.mcp.asks().all().iter().any(|o| o.answer.is_some());
+    wait_for("the answer to be kept", kept).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!owned::has_handle(&h.st, &a) && answers(&here).len() == 1);
+    let req = owned::ContinueRequest::default();
+    let again = owned::continue_as(&h.st, DESKTOP, &a, &h.a(), req).await;
+    assert_eq!(again.unwrap(), a);
+    wait_for("the second answer", || answers(&here).len() == 2).await;
+    for id in [&a, &b] {
+        owned::kill(&h.st, id).await.unwrap();
+    }
+}
+
+/// What an answer says of itself when its turn was not for the question alone.
+const OTHERS: &str = "(Mother Claude: It had other things to do or to answer in the same turn, so \
+                      part of this may be about those.)";
+
+/// A question that comes while the other session is at work is answered in the
+/// middle of that turn: all it said since comes back, not its last words alone.
+#[tokio::test]
+async fn an_answer_in_the_middle_of_a_turn_comes_back_with_what_follows() {
+    let h = Here::new().await;
+    h.no_cards();
+    let (a, b) = (running(&h.st, h.a()).await, h.other().await);
+    transcript(h.home.path(), &h.b(), &b, "hello", "Hello there.");
+    monitor::refresh_once(&h.st).await;
+    // (It takes a message into this turn, whose last words are "folded".)
+    owned::send(&h.st, &b, "slow-fold", &[]).await.unwrap();
+    let works = || owned::live_state(&h.st, &b).is_some_and(|l| l.started && l.turn_active);
+    wait_for("the turn to start", works).await;
+    let v = h.asked(&a, &b, "Which colour?").await;
+    assert_eq!(v["delivered"], "queued", "{v}");
+    let question = received_texts(h.b.path()).pop().unwrap();
+    let says = |n: u32, text: &str, stop: &str| {
+        json!({"type":"assistant","uuid":format!("a-{n}"),"timestamp":iso(now()),"cwd":h.b(),
+            "sessionId":b,"message":{"id":format!("msg_{n}"),"role":"assistant","stop_reason":stop,
+            "content":[{"type":"text","text":text}]}})
+    };
+    let took = json!({"type":"attachment","uuid":"q-1","timestamp":iso(now()),"cwd":h.b(),
+        "sessionId":b,"attachment":{"type":"queued_command","commandMode":"prompt","prompt":question}});
+    let lines = [
+        took,
+        says(2, "The button is blue. Back to the tests.", "tool_use"),
+        says(3, "folded", "end_turn"),
+    ];
+    let file = h.home.path().join("projects").join(encode_cwd(&h.b()));
+    let file = file.join(format!("{b}.jsonl"));
+    let mut said = std::fs::read_to_string(&file).unwrap();
+    said.extend(lines.iter().map(|l| l.to_string() + "\n"));
+    std::fs::write(&file, said).unwrap();
+
+    let here = h.a.path().to_path_buf();
+    wait_for("the answer", || !answers(&here).is_empty()).await;
+    let got = answers(&here).remove(0);
+    let (_, said) = got.split_once("\n\n").unwrap();
+    let words = "The button is blue. Back to the tests.\n\nfolded";
+    assert_eq!(said, format!("{words}\n\n{OTHERS}"));
+    for id in [&a, &b] {
+        owned::kill(&h.st, id).await.unwrap();
+    }
+}
+
+/// An answer that waits behind a turn of the session that asked is not lost with
+/// that turn's process: it is given again once the session goes on.
+#[tokio::test]
+async fn an_answer_is_handed_over_when_it_was_taken_not_when_it_waits() {
+    let h = Here::new().await;
+    h.no_cards();
+    let (a, b) = (running(&h.st, h.a()).await, h.other().await);
+    transcript(h.home.path(), &h.a(), &a, "hello", "Hello there.");
+    h.asked(&a, &b, "slow").await;
+    owned::send(&h.st, &a, "long", &[]).await.unwrap();
+    let waits = || !owned::queued(&h.st, &a).is_empty();
+    wait_for("the answer to wait behind the turn", waits).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let here = h.a.path().to_path_buf();
+    assert!(waits() && h.st.mcp.asks().all().len() == 1, "still open");
+    h.end(&a).await;
+    let req = owned::ContinueRequest::default();
+    let again = owned::continue_as(&h.st, DESKTOP, &a, &h.a(), req).await;
+    assert_eq!(again.unwrap(), a);
+    wait_for("nothing to be open", || h.st.mcp.asks().all().is_empty()).await;
+    wait_for("the answer", || !answers(&here).is_empty()).await;
+    assert!(answers(&here)[0].ends_with("\n\nYou asked: slow"));
+    for id in [&a, &b] {
+        owned::kill(&h.st, id).await.unwrap();
+    }
+}
+
+/// What Claude Code writes of a turn that was interrupted (`n`: its number).
+fn cut_off(cwd: &str, id: &str, n: u32, prompt: &str, said: &str) -> String {
+    let stop = json!({"type":"user","uuid":format!("i-{n}"),"timestamp":iso(now()),"cwd":cwd,
+        "sessionId":id,
+        "message":{"role":"user","content":"[Request interrupted by user]"}});
+    turn(cwd, id, n, now(), prompt, said) + &stop.to_string() + "\n"
+}
+
+/// Session A asks B in the background, and both are paused: nothing B said until
+/// then is an answer, nothing starts A meanwhile, and the answer it gets then
+/// is what B says to that question, never what it says next. What it got.
+///
+/// `held`: the question waits with the pause (one that may go to a session without
+/// permission prompts), and the resume brings it; else the pause cuts off the turn
+/// that answers it, and the resume goes on with that.
+async fn asked_across_a_pause(held: bool) -> String {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let h = Here::new().await;
+    let all = pending::rules::sessions_everywhere(true, false, "test");
+    h.st.rules.add(all);
+    let a = running(&h.st, h.a()).await;
+    let mode = if held { "bypassPermissions" } else { "default" };
+    let req = SpawnRequest {
+        cwd: h.b(),
+        prompt: Some("long".into()),
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    };
+    let b = owned::spawn_as(&h.st, DESKTOP, req).await.unwrap();
+    let works = || owned::live_state(&h.st, &b).is_some_and(|l| l.started && l.turn_active);
+    wait_for("the turn to start", works).await;
+    transcript(h.home.path(), &h.b(), &b, "hello", "Hello there.");
+    let file = h.home.path().join("projects").join(encode_cwd(&h.b()));
+    let file = file.join(format!("{b}.jsonl"));
+    let write = |more: String| {
+        let said = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, said + &more).unwrap();
+    };
+    monitor::refresh_once(&h.st).await;
+    let v = h.asked(&a, &b, "long").await;
+    assert_eq!(v["delivered"], "queued", "{v}");
+    let now = PauseRequest {
+        now: true,
+        confirmed: true,
+        ..Default::default()
+    };
+    for id in [&b, &a] {
+        let paused = usage_guard::pause_session(&h.st, "Studio Mac", id, &now).await;
+        paused.unwrap();
+    }
+    // (The app looks by itself; a turn that starts while paused is stopped.)
+    let mut quiet = 0;
+    while quiet < 10 {
+        monitor::refresh_once(&h.st).await;
+        usage_guard::tick(&h.st).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        quiet = if works() { 0 } else { quiet + 1 };
+    }
+    let told = || received_texts(h.b.path()).pop().unwrap();
+    let question = told();
+    assert!(question.starts_with("[Question from"), "{question}");
+    let pause = usage_guard::paused_summary(&h.st, &b).unwrap();
+    assert_eq!(pause.messages, u32::from(held), "what waits with it");
+    if !held {
+        // (And something that ran in its background ends.)
+        let done = json!({"type":"queue-operation","operation":"enqueue","timestamp":iso(self::now()),
+            "sessionId":b,"content":"<task-notification>\n<task-id>b1</task-id>\n<status>completed\
+            </status>\n<summary>Build done</summary>\n</task-notification>"});
+        write(cut_off(&h.b(), &b, 2, &question, "Let me look.") + &done.to_string() + "\n");
+    }
+    let open = || h.st.mcp.asks().all();
+    tokio::time::sleep(Duration::from_millis(5000)).await;
+    assert!(open()[0].answer.is_none(), "{:?}", open());
+
+    usage_guard::resume_session(&h.st, &b).await.unwrap();
+    wait_for("the resume", || told() != question).await;
+    assert_eq!(told().contains("[Question from"), held, "{}", told());
+    // (Its first words take a while: what it said before is not all.)
+    let on = turn(&h.b(), &b, 3, self::now(), &told(), "Blue.");
+    let (resume, blue) = on.split_once('\n').unwrap();
+    write(format!("{resume}\n"));
+    tokio::time::sleep(Duration::from_millis(6000)).await;
+    assert!(open()[0].answer.is_none(), "{:?}", open());
+    let next = turn(
+        &h.b(),
+        &b,
+        4,
+        self::now(),
+        "Now the icons",
+        "They are done.",
+    );
+    write(blue.to_string() + &next);
+    wait_for("the answer to be kept", || open()[0].answer.is_some()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let here = h.a.path().to_path_buf();
+    assert!(answers(&here).is_empty());
+    assert!(usage_guard::paused_summary(&h.st, &a).is_some());
+    usage_guard::resume_session(&h.st, &a).await.unwrap();
+    wait_for("the answer", || !answers(&here).is_empty()).await;
+    for id in [&a, &b] {
+        owned::kill(&h.st, id).await.unwrap();
+    }
+    let got = answers(&here).remove(0);
+    let (head, said) = got.split_once("\n\n").unwrap();
+    assert!(head.contains("«long» · ask_"), "{got}");
+    said.to_string()
+}
+
+#[tokio::test]
+async fn a_question_that_waits_with_a_pause_is_answered_after_it() {
+    let said = asked_across_a_pause(true).await;
+    assert_eq!(said, format!("Blue.\n\n{OTHERS}"));
+}
+
+#[tokio::test]
+async fn an_answer_that_a_pause_cut_off_is_finished_after_it() {
+    let said = asked_across_a_pause(false).await;
+    assert_eq!(said, format!("Let me look.\n\nBlue.\n\n{OTHERS}"));
+}
+
+/// What was open when Mother Claude stopped goes on after its start: an answer
+/// that was there is handed over, another is read from what was said since.
+#[tokio::test]
+async fn a_question_in_the_background_outlives_a_restart() {
+    use mother_claude_lib::mcp::sessions::later::{self, Open};
+    const OTHER: &str = "b0b00000-1111-4222-8333-444455556666";
+    let h = Here::new().await;
+    let a = running(&h.st, h.a()).await;
+    let (plan, friday) = ("What is the plan?", "Ship it on Friday.");
+    // Asked and answered while Mother Claude was closed; then its user went on.
+    let sent = format!(
+        "[Question from the session “Docs” (on Studio Mac) through Mother Claude — answer it in \
+         this turn: your answer goes to it by itself (to write to it later, use session_send to \
+         {a} on Studio Mac) · ask_2]\n\n{plan}"
+    );
+    transcript(h.home.path(), &h.b(), OTHER, "Hello", "Hello there.");
+    let file = h.home.path().join("projects").join(encode_cwd(&h.b()));
+    let file = file.join(format!("{OTHER}.jsonl"));
+    let mut said = std::fs::read_to_string(&file).unwrap();
+    said += &turn(&h.b(), OTHER, 2, now() - 50_000, &sent, friday);
+    said += &turn(
+        &h.b(),
+        OTHER,
+        3,
+        now() - 40_000,
+        "Now the icons",
+        "They are done.",
+    );
+    std::fs::write(&file, said).unwrap();
+    monitor::refresh_once(&h.st).await;
+    let open = |id: &str, answer: Option<&str>| Open {
+        id: id.into(),
+        asker: a.clone(),
+        asked_at: now() - 180_000,
+        name: "Planner".into(),
+        computer: "Studio Mac".into(),
+        session: OTHER.into(),
+        question: plan.into(),
+        answer: answer.map(str::to_string),
+        answered_at: answer.map(|_| now()),
+        ..Default::default()
+    };
+    h.st.mcp
+        .asks()
+        .add(open("ask_1", Some("[Answer from the x]\n\nIt was there.")));
+    h.st.mcp.asks().add(open("ask_2", None));
+    // Given to it before, behind the turn it was in: it has read that one.
+    let had = "[Answer from the session “Planner” … · ask_3]\n\nRead already.";
+    transcript(h.home.path(), &h.a(), &a, had, "Good.");
+    let given = Open {
+        given: true,
+        ..open("ask_3", Some(had))
+    };
+    h.st.mcp.asks().add(given);
+    later::resume(&h.st, h.st.mcp.asks().all());
+    let here = h.a.path().to_path_buf();
+    wait_for("both answers", || answers(&here).len() == 2).await;
+    let got = answers(&here).join("\n---\n");
+    assert!(got.contains("It was there."), "{got}");
+    let read =
+        "[Answer from the session “Planner” (on Studio Mac) through Mother Claude — to what \
+                you asked it 3 min ago: «What is the plan?» · ask_2]\n\nShip it on Friday.";
+    assert!(got.contains(read), "{got}");
+    for not in ["They are done.", "Read already."] {
+        assert!(!got.contains(not), "{not}: {got}");
+    }
+    wait_for("nothing to be open", || h.st.mcp.asks().all().is_empty()).await;
+    owned::kill(&h.st, &a).await.unwrap();
 }
 
 #[tokio::test]
@@ -688,6 +1053,47 @@ async fn a_session_reads_and_messages_one_on_another_computer() {
         got.contains(&format!("session_send to {SID} on {a_name}]")),
         "{got}"
     );
+
+    // Asked in the background: what it said since comes from there by itself.
+    let all = pending::rules::sessions_everywhere(false, false, "test");
+    a.st.rules.add(all);
+    let asker = running(&a.st, a_folder.clone()).await;
+    let args = json!({ "session": t, "computer": b_name, "question": "And the Italian one?",
+        "wait": false });
+    let out = tool_of(&a.st, &asker, &a_folder, "session_ask", args);
+    let out = out.await.unwrap();
+    assert_eq!(out["structuredContent"]["delivered"], "sent", "{out}");
+    let file = b.dir.path().join("home/projects").join(encode_cwd(&b_cwd));
+    let file = file.join(format!("{t}.jsonl"));
+    let mut question = String::new();
+    wait_for("the question on B", || {
+        let got = received_texts(&dir);
+        question = got
+            .last()
+            .filter(|t| t.ends_with("one?"))
+            .cloned()
+            .unwrap_or_default();
+        !question.is_empty()
+    })
+    .await;
+    let mut said = std::fs::read_to_string(&file).unwrap();
+    said += &turn(&b_cwd, &t, 2, now(), &question, "Not begun.");
+    said += &turn(
+        &b_cwd,
+        &t,
+        3,
+        now(),
+        "Then begin it",
+        "The Italian one is done.",
+    );
+    std::fs::write(&file, said).unwrap();
+    let here = PathBuf::from(&a_folder);
+    wait_for("the answer from B", || !answers(&here).is_empty()).await;
+    let got = answers(&here).remove(0);
+    assert!(got.contains(&format!("(on {b_name})")), "{got}");
+    assert!(got.contains("«And the Italian one?» · ask_"), "{got}");
+    assert!(got.ends_with("]\n\nNot begun."), "{got}");
+    owned::kill(&a.st, &asker).await.unwrap();
     owned::kill(&b.st, &t).await.unwrap();
 }
 

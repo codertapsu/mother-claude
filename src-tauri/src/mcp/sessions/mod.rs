@@ -14,9 +14,11 @@
 //! * `session_send {session, computer?, message, start_if_ended?}` — a
 //!   message, attributed ([`format::message`]); an ended session is
 //!   continued as an owned one unless `start_if_ended` is false.
-//! * `session_ask {session, computer?, question, timeout_s?, start_if_ended?}`
-//!   — the same, then waits for that session's turn to end and answers what
-//!   it said (on a timeout, what is known so far).
+//! * `session_ask {session, computer?, question, wait?, timeout_s?,
+//!   start_if_ended?}` — the same, then waits for that session's turn to end
+//!   and answers what it said (on a timeout, what is known so far); with
+//!   `wait: false` it returns at once, and the answer comes to the calling
+//!   session as a message ([`later`]).
 //! * `session_start {folder? | project?, computer?, assistant?, prompt,
 //!   model?, wait?, timeout_s?}` — a new session Mother Claude runs, Claude's
 //!   or ChatGPT's, here or on a paired computer.
@@ -50,16 +52,19 @@
 //! copy of its own conversation on another computer).
 //!
 //! **Records.** Each read, send, ask and start is audited (`session.read`,
-//! `session.send`, `session.ask`, `session.start`) with the ids, the
-//! computer and the text's SHA-256 — never the text.
+//! `session.send`, `session.ask`, `session.start`), and an answer that came by
+//! itself (`session.answer`), with the ids, the computer and the text's
+//! SHA-256 — never the text.
 
 mod approve;
 mod format;
+pub mod later;
 mod picture;
 mod talk;
 pub(crate) mod target;
 #[cfg(test)]
 mod tests;
+mod wait;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -218,6 +223,14 @@ impl Turns {
             end.is_error = false;
         }
         Some(end)
+    }
+
+    /// Whether `message` waited until a turn after number `n` was over, and began
+    /// the next one.
+    fn waited(&self, id: &str, n: u64, message: &str) -> bool {
+        let m = self.lock();
+        let mut ends = m.get(id).into_iter().flat_map(|e| &e.ends);
+        ends.any(|e| e.count > n && e.left.iter().any(|l| l == message))
     }
 
     /// Turn `end.count` of `id` ended so.
@@ -473,8 +486,8 @@ pub(crate) fn register(r: &mut Registry) {
              with a line saying it comes from this session and how to answer (session_send back \
              to this session's id). A session that ended is continued with the message as a \
              session Mother Claude runs, unless start_if_ended is false. Asks the user's \
-             approval in Mother Claude unless a permission covers it. To wait for the answer, \
-             use session_ask.",
+             approval in Mother Claude unless a permission covers it. When you want an answer, \
+             use session_ask: it waits for it, or with wait: false brings it to you by itself.",
             json!({
                 "type": "object",
                 "properties": {
@@ -520,16 +533,20 @@ pub(crate) fn register(r: &mut Registry) {
              message saying it comes from this session, and when that session's turn ends its \
              reply is returned, with the files of any pictures ChatGPT made (pictures). Waits up \
              to timeout_s (default 300, at most 1800); on a timeout \
-             it says what it knows and session_read shows the answer later. A session that ended \
-             is continued with the question unless start_if_ended is false. Asks the user's \
-             approval in Mother Claude unless a permission covers it.",
+             it says what it knows and session_read shows the answer later. While it waits you \
+             do nothing else: for a question that may take longer than a minute or two, pass \
+             wait: false. The call then returns as soon as the question is delivered, you go on \
+             or end your turn, and the answer comes to you by itself as a message. A session \
+             that ended is continued with the question unless start_if_ended is false. Asks the \
+             user's approval in Mother Claude unless a permission covers it.",
             json!({
                 "type": "object",
                 "properties": {
                     "session": { "type": "string", "description": "Its id (session_list), the first 8 characters of it, or its exact name." },
                     "computer": { "type": "string", "description": COMPUTER },
                     "question": { "type": "string", "description": "What to ask it." },
-                    "timeout_s": { "type": "integer", "minimum": 1, "maximum": ASK_MAX_SECS, "description": "How long to wait for its answer (default 300)." },
+                    "wait": { "type": "boolean", "description": "false: return at once, and the answer comes to you by itself as a message (default true: wait for it here)." },
+                    "timeout_s": { "type": "integer", "minimum": 1, "maximum": ASK_MAX_SECS, "description": "How long to wait here for its answer (default 300)." },
                     "start_if_ended": { "type": "boolean", "description": "Continue it when it has ended (default true)." }
                 },
                 "required": ["session", "question"],
@@ -546,7 +563,10 @@ pub(crate) fn register(r: &mut Registry) {
         |ctx: ToolCtx, args: Value| async move {
             let session = session_arg(&args)?;
             let question = message_arg(&args, "question")?;
-            let timeout = timeout_arg(&args)?;
+            let timeout = match flag(&args, "wait") {
+                Some(false) => None,
+                _ => Some(timeout_arg(&args)?),
+            };
             let me = target::me(&ctx.state, &ctx.caller).await?;
             talk::ask(
                 &ctx.state,
