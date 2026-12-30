@@ -922,9 +922,14 @@ or add the shared folder it is under.
   that computer).
 - **The end.** When the time limit runs out, or on a cancel, the command
   ends with everything it started: on a Mac or Linux its own process group
-  (asked to stop, killed 3 seconds later), on Windows its job object. When a
+  (asked to stop, killed 3 seconds later), on Windows its job object and
+  what was started outside of it, which is looked for twice a second
+  (PowerShell from the Microsoft Store starts its programs that way). When a
   command ends by itself, whatever it left running in the background is
-  stopped too, so nothing keeps the work folder's files open.
+  stopped too, so nothing keeps the work folder's files open. What it had
+  the system start (`open` on a Mac, a service, a scheduled task) is not its
+  own and goes on. On Windows a program can stay, too, that was started
+  outside of the job by one that was gone again within about half a second.
 - **A run cut while its code was on its way** — Mother Claude stopped, or
   the computer slept, in the middle — ends on both computers and says so
   (*Mother Claude stopped on this computer while its code was on its way to

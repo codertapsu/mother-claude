@@ -16,10 +16,11 @@
 //!   `MOTHER_CLAUDE_RUN=1` and `GIT_TERMINAL_PROMPT=0` (nothing may wait on
 //!   a prompt nobody sees). Its input is empty.
 //! * **The tree**: the shell starts in a process group of its own (unix)
-//!   or a job object that ends with it (Windows), so a cancel or a timeout
-//!   ends everything it started — and so does the end of the command, for
-//!   whatever it left running in the background: a run leaves nothing
-//!   behind that would hold its work folder's files.
+//!   or a job object (Windows; what was started outside of it is found by
+//!   the list of processes), so a cancel or a timeout ends everything it
+//!   started — and so does the end of the command, for whatever it left
+//!   running in the background: a run leaves nothing behind that would hold
+//!   its work folder's files (docs/MACHINES.md "How it runs" says what can).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,8 @@ use tokio::io::AsyncReadExt;
 
 #[cfg(windows)]
 use crate::claude::takeover::{self, Process};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 
 /// How long a stopped tree gets to end before it is killed (unix).
 #[cfg(unix)]
@@ -292,29 +295,18 @@ impl Job {
         }
     }
 
-    /// Takes process `pid` into the job, and with it all it starts from then
-    /// on. Whether it was in it by itself.
-    fn take(&self, pid: u32) -> bool {
-        use windows_sys::Win32::Foundation::CloseHandle;
+    /// Takes a process into the job, unless it is in it, and with it all it starts
+    /// from then on. (Windows refuses one that is in a job of its own.)
+    fn take(&self, held: &Held) {
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, IsProcessInJob};
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
-        };
-        let access = PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
-        // SAFETY: plain Win32 calls; `inside` lives across the call that writes
-        // it, and the handle is closed.
+        let process = held.handle.as_raw_handle();
+        // SAFETY: plain Win32 calls on handles of our own; `inside` lives across
+        // the call that writes it.
         unsafe {
-            let process = OpenProcess(access, 0, pid);
-            if process.is_null() {
-                return false;
-            }
             let mut inside = 0;
-            let known = IsProcessInJob(process, self.0, &mut inside) != 0 && inside != 0;
-            if !known {
+            if IsProcessInJob(process, self.0, &mut inside) == 0 || inside == 0 {
                 AssignProcessToJobObject(self.0, process);
             }
-            CloseHandle(process);
-            known
         }
     }
 
@@ -336,30 +328,134 @@ impl Drop for Job {
     }
 }
 
-/// How often a run looks for what its shell started outside of the job.
+/// How often a run looks for what was started outside of its job.
 #[cfg(windows)]
-const GATHER: Duration = Duration::from_millis(500);
+const LOOK: Duration = Duration::from_millis(500);
 
-/// A run's shell on Windows, by which what it started is found.
+/// A process of a run, held: no other one gets its number meanwhile.
+#[cfg(windows)]
+struct Held {
+    process: Process,
+    handle: OwnedHandle,
+}
+
+#[cfg(windows)]
+impl Held {
+    /// The process `handle` is of.
+    fn of(pid: u32, handle: OwnedHandle) -> Option<Held> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        const NONE: FILETIME = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut began, mut others) = (NONE, [NONE; 3]);
+        let [ended, kernel, user] = &mut others;
+        // SAFETY: our own handle, and times that live across the call that writes
+        // them.
+        let known =
+            unsafe { GetProcessTimes(handle.as_raw_handle(), &mut began, ended, kernel, user) };
+        // (100 ns since 1601: in seconds since 1970, as in the list of processes.)
+        let began = u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime);
+        let began = (began / 10_000_000).saturating_sub(11_644_473_600);
+        let process = (pid, began);
+        (known != 0).then_some(Held { process, handle })
+    }
+
+    /// A process as it was listed, unless another has its number by now.
+    fn open(process: Process) -> Option<Held> {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
+        };
+        let access = PROCESS_SET_QUOTA
+            | PROCESS_TERMINATE
+            | PROCESS_QUERY_LIMITED_INFORMATION
+            | PROCESS_SYNCHRONIZE;
+        // SAFETY: a plain Win32 call; the handle is owned here from then on.
+        let handle = unsafe {
+            let handle = OpenProcess(access, 0, process.0);
+            (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
+        };
+        Held::of(process.0, handle?).filter(|held| held.process == process)
+    }
+
+    fn ended(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: our own handle; it asks and waits for nothing.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    /// Ends it at once.
+    fn end(&self) {
+        // SAFETY: our own handle.
+        unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(self.handle.as_raw_handle(), 1);
+        }
+    }
+}
+
+/// What a run started, by the list of processes. Its job alone does not hold all
+/// of it: PowerShell from the Microsoft Store starts its programs outside of every
+/// job it is in itself, as other programs from there do, and one that makes a job
+/// of its own (cargo) is refused.
 #[cfg(windows)]
 struct Started {
     /// What ran before the shell did: none of the run's, whatever the clock says.
     before: Vec<Process>,
-    shell: Process,
-    /// No other process gets its number while this is held.
-    _held: std::os::windows::io::OwnedHandle,
+    shell: Held,
+    /// What the shell started and what that did, each behind the one that started
+    /// it, as long as it runs.
+    found: std::sync::Mutex<Vec<Held>>,
 }
 
-/// Takes what the shell started into its job: PowerShell from the Microsoft Store
-/// starts its programs outside of every job it is in itself, and they would go on
-/// once the run is stopped. Whether its programs are in the job by themselves:
-/// nothing has to be gathered then.
 #[cfg(windows)]
-fn gather(job: &Job, shell: &Started) -> bool {
-    let started = takeover::started_by(&[shell.shell], &shell.before);
-    let started = started.unwrap_or_default();
-    let known = started.iter().filter(|(pid, _)| job.take(*pid)).count();
-    known > 0 && known == started.len()
+impl Started {
+    fn by(child: &tokio::process::Child, before: Vec<Process>) -> Option<Arc<Started>> {
+        // SAFETY: the child's own handle, open while it is borrowed here.
+        let handle = unsafe { BorrowedHandle::borrow_raw(child.raw_handle()?) };
+        let shell = Held::of(child.id()?, handle.try_clone_to_owned().ok()?)?;
+        let found = Default::default();
+        Some(Arc::new(Started {
+            before,
+            shell,
+            found,
+        }))
+    }
+
+    /// Looks for what was started since the last look and takes it into `job`: all
+    /// that runs then, and what ended only just.
+    fn look(&self, job: Option<&Job>) -> std::sync::MutexGuard<'_, Vec<Held>> {
+        let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
+        // (What had ended before the list is read started nothing after it.)
+        let ended = found.iter().filter(|p| p.ended());
+        let ended: Vec<u32> = ended.map(|p| p.process.0).collect();
+        let roots = std::iter::once(&self.shell).chain(found.iter());
+        let roots: Vec<Process> = roots.map(|p| p.process).collect();
+        let Some(more) = takeover::started_by(&roots, &self.before) else {
+            return found;
+        };
+        for p in more.into_iter().filter_map(Held::open) {
+            if let Some(job) = job {
+                job.take(&p);
+            }
+            found.push(p);
+        }
+        found.retain(|p| !ended.contains(&p.process.0));
+        found
+    }
+}
+
+/// The looks of a run while it runs; they end with it, however it ends.
+#[cfg(windows)]
+struct Looks(tokio::task::JoinHandle<()>);
+
+#[cfg(windows)]
+impl Drop for Looks {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// A started shell and everything it starts.
@@ -368,7 +464,7 @@ pub struct Tree {
     #[cfg(windows)]
     job: Option<Arc<Job>>,
     #[cfg(windows)]
-    shell: Option<Arc<Started>>,
+    started: Option<Arc<Started>>,
     #[cfg(unix)]
     group: Option<i32>,
 }
@@ -383,33 +479,20 @@ impl Tree {
         cmd.creation_flags(crate::proc::CREATE_NO_WINDOW);
         cmd.kill_on_drop(true);
         #[cfg(windows)]
-        let began = std::time::UNIX_EPOCH.elapsed();
-        #[cfg(windows)]
-        let (began, before) = (began.map_or(0, |d| d.as_secs()), takeover::running());
+        let before = takeover::running();
         let child = cmd.spawn()?;
         #[cfg(windows)]
         {
-            use std::os::windows::io::BorrowedHandle;
             let job = Job::holding(&child).map(Arc::new);
             if job.is_none() {
-                tracing::warn!("a run's process could not be put in a job object: a cancel ends the shell only");
+                tracing::warn!("a run's process could not be put in a job object");
             }
-            let held = child.raw_handle().and_then(|h| {
-                // SAFETY: the child's own handle, open while it is borrowed here.
-                unsafe { BorrowedHandle::borrow_raw(h) }
-                    .try_clone_to_owned()
-                    .ok()
-            });
-            let shell = child.id().zip(held);
-            let shell = shell.map(|(pid, _held)| {
-                let shell = (pid, began);
-                Arc::new(Started {
-                    before,
-                    shell,
-                    _held,
-                })
-            });
-            Ok(Tree { child, job, shell })
+            let started = Started::by(&child, before);
+            Ok(Tree {
+                child,
+                job,
+                started,
+            })
         }
         #[cfg(unix)]
         {
@@ -420,39 +503,45 @@ impl Tree {
         Ok(Tree { child })
     }
 
-    /// Gathers what the shell starts into the job, now and then while it runs
-    /// (`gather`); ends by itself where there is nothing to gather.
+    /// Looks for what is started while the shell runs, now and then
+    /// ([`Started::look`]).
     #[cfg(windows)]
-    fn gathers(&self) -> Option<tokio::task::JoinHandle<()>> {
-        let (job, shell) = (self.job.clone()?, self.shell.clone()?);
-        Some(tokio::spawn(async move {
+    fn looks(&self) -> Option<Looks> {
+        let (job, started) = (self.job.clone(), self.started.clone()?);
+        Some(Looks(tokio::spawn(async move {
             loop {
-                tokio::time::sleep(GATHER).await;
-                let (job, shell) = (job.clone(), shell.clone());
-                let done = tokio::task::spawn_blocking(move || gather(&job, &shell)).await;
-                if done.unwrap_or(true) {
+                tokio::time::sleep(LOOK).await;
+                let (job, started) = (job.clone(), started.clone());
+                let look = move || drop(started.look(job.as_deref()));
+                if tokio::task::spawn_blocking(look).await.is_err() {
                     return;
                 }
             }
-        }))
+        })))
     }
 
-    /// Ends the job, with what the shell started since it was last gathered.
+    /// Ends all that was started, and the job: each by itself, and before what it
+    /// started in turn, or a script goes on with its next line once the program it
+    /// waits for is gone.
     #[cfg(windows)]
     async fn end_job(&self) {
-        let Some(job) = self.job.clone() else { return };
-        let shell = self.shell.clone();
+        let (job, started) = (self.job.clone(), self.started.clone());
         let all = tokio::task::spawn_blocking(move || {
-            if let Some(shell) = shell {
-                gather(&job, &shell);
+            // (Twice: one may have been starting another.)
+            for _ in 0..2 {
+                if let Some(started) = &started {
+                    started.look(job.as_deref()).iter().for_each(Held::end);
+                }
+                if let Some(job) = &job {
+                    job.terminate();
+                }
             }
-            job.terminate();
         });
         let _ = all.await;
     }
 
     /// Ends the whole tree: asked first (SIGTERM), killed after a grace
-    /// period (unix); the job ended at once (Windows).
+    /// period (unix); at once (Windows).
     pub async fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(g) = self.group {
@@ -466,9 +555,10 @@ impl Tree {
                 libc::killpg(g, libc::SIGKILL);
             }
         }
+        // (The shell first there, so that it starts nothing more.)
+        let _ = self.child.start_kill();
         #[cfg(windows)]
         self.end_job().await;
-        let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
 
@@ -558,7 +648,7 @@ pub async fn execute(
     scrub(&mut cmd);
     let mut tree = Tree::spawn(cmd)?;
     #[cfg(windows)]
-    let gathers = tree.gathers();
+    let looks = tree.looks();
     let out = pump(tree.child.stdout.take(), sink.clone());
     let err = pump(tree.child.stderr.take(), sink);
     enum Why {
@@ -576,9 +666,7 @@ pub async fn execute(
         }
     };
     #[cfg(windows)]
-    if let Some(g) = gathers {
-        g.abort();
-    }
+    drop(looks);
     let ending = match why {
         Why::Exit(Ok(status)) => {
             tree.sweep().await;
@@ -846,24 +934,53 @@ no-such-tool --version"#;
         assert!(text.contains(ECHO_SAYS), "{text:?}");
     }
 
+    /// Writes `file` after 7 s.
+    #[cfg(windows)]
+    fn late(file: &str) -> String {
+        format!("ping -n 8 127.0.0.1 >nul & echo late>{file}")
+    }
+
+    /// Starts a program two seconds in, which starts another ([`late`]) and ends;
+    /// the shell ends two seconds after it, with 3.
+    #[cfg(windows)]
+    fn left_behind(file: &str) -> String {
+        format!(
+            "Start-Sleep 2; Start-Process -WindowStyle Hidden cmd -ArgumentList '/c','start /b \
+             cmd /c \"{}\" & ping -n 3 127.0.0.1 >nul'; Start-Sleep 4; exit 3",
+            late(file)
+        )
+    }
+
+    /// Nothing of a run that ended just now goes on: past the 7 s of [`late`] it
+    /// had written its file.
+    #[cfg(windows)]
+    async fn nothing_goes_on(dir: &Path, command: &str) {
+        let over = std::time::SystemTime::now();
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        if let Some(file) = std::fs::read_dir(dir).unwrap().next() {
+            let at = file.unwrap().metadata().unwrap().modified().unwrap();
+            let after = at.duration_since(over);
+            panic!("written {after:?} after the run ended: {command}");
+        }
+    }
+
     /// What a command left running ends with it, by a cancel or when its shell is
     /// done: a program of Windows' own, which PowerShell from the Microsoft Store
-    /// starts outside of the run's job, as well as another shell.
+    /// starts outside of the run's job, as well as another shell — and what such a
+    /// program started, once that has ended itself.
     #[cfg(windows)]
     #[tokio::test]
     async fn what_a_shell_started_outside_of_its_job_ends_with_the_run() {
-        let late = |file: &str| format!("ping -n 8 127.0.0.1 >nul & echo late>{file}");
         let behind = format!(
             "Start-Process -WindowStyle Hidden cmd -ArgumentList '/c','{}'",
             late("b.txt")
         );
+        // (The last two: their shell ends by itself, and leaves it behind.)
+        let left = Ending::Exited(Some(3));
         let commands = [
             (format!("cmd /c '{}'", late("a.txt")), Ending::Cancelled),
-            // (Its shell ends by itself, and leaves it behind.)
-            (
-                format!("{behind}; Start-Sleep 1; exit 3"),
-                Ending::Exited(Some(3)),
-            ),
+            (format!("{behind}; Start-Sleep 1; exit 3"), left),
+            (left_behind("c.txt"), left),
         ];
         let runs = commands.map(|(command, ending)| async move {
             let dir = tempfile::tempdir().unwrap();
@@ -872,18 +989,43 @@ no-such-tool --version"#;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
             let stop = tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(3500)).await;
-                tx.send_replace(true);
+                tx.send_replace(ending == Ending::Cancelled);
                 std::future::pending::<()>().await;
             });
             let ended = execute(Shell::here(), &command, dir.path(), s, rx, deadline).await;
             stop.abort();
             assert_eq!(ended.unwrap(), ending, "{command}");
-            // Past its 7 s: had it survived, it wrote the file.
-            tokio::time::sleep(Duration::from_secs(8)).await;
-            let left = std::fs::read_dir(dir.path()).unwrap().count();
-            assert_eq!(left, 0, "{command}");
+            nothing_goes_on(dir.path(), &command).await;
         });
         futures_util::future::join_all(runs).await;
+    }
+
+    /// Windows keeps a program out of the run's job that has made one of its own, as
+    /// cargo does: it ends with the run all the same, and so does what it left
+    /// behind.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn what_no_job_holds_ends_with_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = left_behind("d.txt");
+        let mut cmd = crate::proc::command(&Shell::here().program);
+        cmd.args(Shell::here().args(&command))
+            .current_dir(dir.path())
+            .creation_flags(crate::proc::CREATE_NO_WINDOW)
+            .kill_on_drop(true);
+        let before = takeover::running();
+        let child = cmd.spawn().unwrap();
+        let (job, started) = (None, Started::by(&child, before));
+        let mut tree = Tree {
+            child,
+            job,
+            started,
+        };
+        let looks = tree.looks();
+        assert_eq!(tree.child.wait().await.unwrap().code(), Some(3));
+        drop(looks);
+        tree.sweep().await;
+        nothing_goes_on(dir.path(), &command).await;
     }
 
     /// A cancel and a timeout end the shell and what it started: a grand-
