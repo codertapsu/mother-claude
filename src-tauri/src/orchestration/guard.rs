@@ -279,24 +279,25 @@ fn exempt(p: &Parts) -> bool {
     .any(|t| p.below(&t).is_some())
 }
 
-/// Whether `t` is in the folder of a run whose files were brought here
-/// (`<project>/.mother-claude/artifacts/<run>/`, `machine_output`), in the
-/// project the role's folder is or lies in. Git ignores them and they are
-/// nobody's work: a role takes them from there, and tidies up.
-fn brought(rule: &Rule, t: &Parts) -> bool {
-    let run = |w: &[String]| {
-        t.same(&w[0], ".mother-claude")
-            && t.same(&w[1], "artifacts")
-            && crate::machines::work::is_run_id(&w[2])
-    };
-    let Some(at) = t.comps.windows(3).position(run) else {
-        return false;
-    };
+/// Where the files runs brought are (`<project>/.mother-claude/artifacts/`,
+/// `machine_output`), for a path there in the project the role's folder is or
+/// lies in: whether it is in one run's own folder. Git ignores those and they
+/// are nobody's work: a role takes them from there, and tidies up.
+fn in_a_runs(rule: &Rule, t: &Parts) -> Option<bool> {
+    let there = |w: &[String]| t.same(&w[0], ".mother-claude") && t.same(&w[1], "artifacts");
+    let at = t.comps.windows(2).position(there)?;
     let project = Parts {
         comps: t.comps[..at].to_vec(),
         ..t.clone()
     };
-    Parts::absolute(&rule.base).is_some_and(|b| b.below(&project).is_some())
+    Parts::absolute(&rule.base)?.below(&project)?;
+    let run = t.comps.get(at + 2);
+    Some(run.is_some_and(|r| crate::machines::work::is_run_id(r)))
+}
+
+/// Whether `t` is in the folder of a run whose files were brought here.
+fn brought(rule: &Rule, t: &Parts) -> bool {
+    in_a_runs(rule, t) == Some(true)
 }
 
 // ─────────────────────────────── globs ───────────────────────────────
@@ -1088,8 +1089,16 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
     } else {
         rel.join("/")
     };
+    // (One that unpacks beside a run's folder may do so in it.)
+    let near = match in_a_runs(rule, target) {
+        Some(false) => {
+            "; what a run brought lies in .mother-claude/artifacts/<run>/, and in there you may \
+             write"
+        }
+        _ => "",
+    };
     Some(format!(
-        "{who} only {} (relative to {}), and {shown} is outside them",
+        "{who} only {} (relative to {}), and {shown} is outside them{near}",
         globs.join(", "),
         base.map(|b| b.display()).unwrap_or_default()
     ))
@@ -2298,12 +2307,18 @@ mod tests {
         }
         let taken = format!("mv {}/a.png art/a.png", of("/w/app"));
         assert_eq!(run(&shared, taken), None);
-        for not_its in [
-            "rm -rf .mother-claude/artifacts",
-            "rm -rf .mother-claude/artifacts/mine",
-            "rm .mother-claude/recipe.json",
+        // Beside a run's folder is not in it, and the refusal says so.
+        for (not_its, near) in [
+            ("rm -rf .mother-claude/artifacts", true),
+            ("mkdir -p .mother-claude/artifacts/mine", true),
+            ("rm .mother-claude/recipe.json", false),
+            ("touch notes.md", false),
         ] {
-            assert!(run(&shared, not_its.into()).is_some(), "{not_its}");
+            let d = run(&shared, not_its.into()).unwrap_or_else(|| panic!("{not_its}"));
+            let says = d
+                .reason
+                .contains("artifacts/<run>/, and in there you may write");
+            assert_eq!(says, near, "{not_its}: {}", d.reason);
         }
     }
 
