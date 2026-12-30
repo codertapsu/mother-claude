@@ -575,6 +575,16 @@ impl ReviewRule {
         }
     }
 
+    /// The roles that did goal `goal`'s work ([`did_work`]), as its final
+    /// review counts them: one that changes nothing made none of it, whatever
+    /// class the lead gave what it was to read.
+    pub(super) fn makers<'a>(&self, tasks: &'a [Task], goal: u64) -> Vec<&'a str> {
+        let reads = |id: &str| self.roles.iter().any(|r| r.read_only && r.id == id);
+        let mut did = did_work(tasks, goal);
+        did.retain(|id| !reads(id));
+        did
+    }
+
     /// The review state `task` takes at `stage`, in `round`.
     pub(super) fn state(
         &self,
@@ -737,13 +747,14 @@ pub(super) fn looks_at(stage: Option<&super::super::templates::Stage>) -> String
 
 /// Whether `role` may take `task`: never a review of the work its own role
 /// did (`tasks`: the board's, the work task among them) — for a goal's
-/// final review, a task of the goal that its role did.
-pub fn may_take(tasks: &[Task], task: &Task, role: &str) -> bool {
+/// final review, a task of the goal that its role did ([`did_work`]), which
+/// one that changes nothing never does.
+pub fn may_take(tasks: &[Task], task: &Task, role: &RoleRef) -> bool {
     match (task.review_of, task.review_of_goal) {
         (Some(of), _) => !tasks
             .iter()
-            .any(|w| w.id == of && w.role.as_deref() == Some(role)),
-        (None, Some(g)) => !did_work(tasks, g).contains(&role),
+            .any(|w| w.id == of && w.role.as_ref() == Some(&role.id)),
+        (None, Some(g)) => role.read_only || !did_work(tasks, g).contains(&role.id.as_str()),
         (None, None) => true,
     }
 }

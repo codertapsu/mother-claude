@@ -622,13 +622,14 @@ pub(super) struct Proposer {
     goal: Option<u64>,
 }
 
-/// A role of the team as the board checks a task against it: its id, and
-/// its kind when it has one (the roles of one kind share the tasks written
-/// for the kind).
+/// A role of the team as the board checks a task against it: its id, its
+/// kind when it has one (the roles of one kind share the tasks written for
+/// the kind), and whether it changes nothing (`RoleDef::read_only`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoleRef {
     pub id: String,
     pub kind: Option<String>,
+    pub read_only: bool,
 }
 
 impl RoleRef {
@@ -636,6 +637,7 @@ impl RoleRef {
         Self {
             id: id.to_string(),
             kind: kind.map(str::to_string),
+            read_only: false,
         }
     }
 }
@@ -1373,7 +1375,7 @@ impl Board {
         self.tasks
             .iter()
             .filter(|t| t.status == TaskStatus::Todo && t.is_for(role))
-            .filter(|t| !t.waits() && may_take(&self.tasks, t, &role.id))
+            .filter(|t| !t.waits() && may_take(&self.tasks, t, role))
             .min_by_key(|t| (t.priority, t.id))
     }
 
@@ -1603,9 +1605,9 @@ impl Board {
                 ))
             }
         };
-        let own_work = self
-            .get(id)
-            .is_some_and(|t| !may_take(&self.tasks, t, &role));
+        let me = roles.iter().find(|r| r.id == role).cloned();
+        let me = me.unwrap_or_else(|| RoleRef::new(&role, None));
+        let own_work = self.get(id).is_some_and(|t| !may_take(&self.tasks, t, &me));
         if let Some(t) = self.aside_of(&role).filter(|t| t.id != id) {
             let until = t
                 .aside()
@@ -1658,13 +1660,7 @@ impl Board {
                     "Task {id} is for the {r} role, not {role}."
                 )));
             }
-            (None, Some(k))
-                if roles
-                    .iter()
-                    .find(|x| x.id == role)
-                    .and_then(|x| x.kind.as_deref())
-                    != Some(k.as_str()) =>
-            {
+            (None, Some(k)) if me.kind.as_ref() != Some(k) => {
                 return Err(BoardError::Denied(format!(
                     "Task {id} is for a role of kind {k}, which the {role} role is not."
                 )));
@@ -1740,7 +1736,7 @@ impl Board {
     ) -> Result<Change, BoardError> {
         let own_work = self
             .get(id)
-            .is_some_and(|t| !may_take(&self.tasks, t, &role.id));
+            .is_some_and(|t| !may_take(&self.tasks, t, role));
         let task = self.get_mut(id)?;
         if task.status != TaskStatus::Todo {
             return Err(BoardError::Conflict(format!(

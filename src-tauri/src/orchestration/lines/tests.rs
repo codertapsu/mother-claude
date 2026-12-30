@@ -665,7 +665,7 @@ impl Sim {
             let back = t.work.as_ref().is_some_and(|w| w.head.is_some());
             t.status == TaskStatus::Todo
                 && t.is_for(&me)
-                && crate::orchestration::board::may_take(&self.b.tasks, t, role)
+                && crate::orchestration::board::may_take(&self.b.tasks, t, &me)
                 && (in_review < REVIEWS_AHEAD || back || t.is_review())
         };
         let ready: Vec<u64> = self.b.tasks.iter().filter(ready).map(|t| t.id).collect();

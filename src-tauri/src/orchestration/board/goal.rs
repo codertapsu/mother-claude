@@ -845,7 +845,7 @@ impl Board {
         let mut review = goal.review.clone().unwrap_or_default();
         let mut kinds = Vec::new();
         if let FinalStep::Round { at, round } = step {
-            let did = did_work(&self.tasks, g);
+            let did = rule.makers(&self.tasks, g);
             review.at = rule.state_of(&stages[at], &did, round);
             review.state = FinalState::Open;
             review.base = goal.base.clone();
@@ -1214,7 +1214,7 @@ impl Board {
         let by = actor.label();
         let stages = self.final_stages(goal, rule);
         let next = {
-            let did = did_work(&self.tasks, g);
+            let did = rule.makers(&self.tasks, g);
             stages
                 .iter()
                 .position(|s| s.id == st.stage)

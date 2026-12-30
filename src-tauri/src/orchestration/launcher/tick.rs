@@ -218,7 +218,7 @@ pub(super) fn next_task<'a>(
         .filter(|t| {
             t.status == TaskStatus::Todo
                 && t.is_for(&me)
-                && board::may_take(tasks, t, &role.id)
+                && board::may_take(tasks, t, &me)
                 && allowed(t)
                 && !gating
                 && !t.waits()

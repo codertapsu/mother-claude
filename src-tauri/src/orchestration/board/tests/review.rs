@@ -40,8 +40,8 @@ fn a_finished_task_goes_through_its_stages_and_never_to_its_own_role() {
     assert_eq!(b.get(1).unwrap().stage().unwrap().child, Some(2));
     assert!(b.open_review(1, &rule, 4).is_empty(), "one at a time");
     // Never the role that did the work: not claimed, not handed to it.
-    assert!(!may_take(&b.tasks, b.get(2).unwrap(), "impl-a"));
-    assert!(may_take(&b.tasks, b.get(2).unwrap(), "impl-b"));
+    assert!(!may_take(&b.tasks, b.get(2).unwrap(), &role_ref("impl-a")));
+    assert!(may_take(&b.tasks, b.get(2).unwrap(), &role_ref("impl-b")));
     let e = b.claim(2, &a, &crew(), 5).unwrap_err();
     assert_eq!(e.code(), "denied");
     assert!(e.to_string().contains("never reviews its own work"), "{e}");

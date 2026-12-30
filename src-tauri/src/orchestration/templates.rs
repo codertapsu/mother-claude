@@ -361,7 +361,10 @@ impl RoleDef {
 
     /// It, as the board checks a task against it.
     pub fn role_ref(&self) -> super::board::RoleRef {
-        super::board::RoleRef::new(&self.id, self.kind_name())
+        super::board::RoleRef {
+            read_only: self.read_only,
+            ..super::board::RoleRef::new(&self.id, self.kind_name())
+        }
     }
 }
 
@@ -2240,6 +2243,11 @@ mod tests {
             super::super::board::RoleRef::new("impl-a", Some("implementer"))
         );
         assert_eq!(t.roles[0].role_ref().kind, None);
+        let reads = RoleDef {
+            read_only: true,
+            ..t.roles[1].clone()
+        };
+        assert!(reads.role_ref().read_only && !t.roles[1].role_ref().read_only);
         let back = serde_json::to_value(&t).unwrap();
         assert_eq!(back["roles"][1]["kind"], "implementer");
         assert!(back["roles"][0].get("kind").is_none());

@@ -2922,7 +2922,8 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   among the template's gives way to it). At a stage a role or a kind reviews, Mother Claude opens a
   **review task** (class `review`, `reviewOfGoal`, the priority of the
   goal's most urgent task) that no role which did the goal's work takes (a
-  stage that would be one of them is the lead's; a check the lead had written, a
+  stage that would be one of them is the lead's; a role that is read-only made
+  none of it, whatever it was given to read, and a check the lead had written, a
   task of class `review`, is no such work), started like any task —
   one step up the policy's ladder from a task's review (Opus at `xhigh` by
   default): it reads more. Its packet gives the goal, its plan, its tasks

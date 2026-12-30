@@ -473,11 +473,39 @@ fn who_checked_the_pieces_may_read_the_whole() {
         (Reviewer::Role, Some("checker"))
     );
     let task = read.get(3).unwrap();
-    assert!(may_take(&read.tasks, task, "checker"));
-    assert!(!may_take(&read.tasks, task, "impl-a"));
+    assert!(may_take(&read.tasks, task, &role_ref("checker")));
+    assert!(!may_take(&read.tasks, task, &role_ref("impl-a")));
     let made = open("docs");
     let at = &made.goal(1).unwrap().review.as_ref().unwrap().at;
     assert_eq!(at.reviewer, Reviewer::Lead);
+}
+
+/// A role that changes nothing made none of a goal's work, whatever class the
+/// lead gave what it was to read ("every task the class other"): the review of
+/// the whole is still its own to give, and never the lead's instead.
+#[test]
+fn a_role_that_changes_nothing_reads_the_whole_whatever_it_read_before() {
+    let mut rule = staged(&[("whole", "checker")]);
+    for r in rule.roles.iter_mut().filter(|r| r.id == "checker") {
+        r.read_only = true;
+    }
+    let mut b = goal_board();
+    done_by(&mut b, 1, "impl-a", 3);
+    b.tasks[1].role = Some("checker".into());
+    b.tasks[1].class = Some("other".into());
+    b.tasks[1].claimed_by = Some("s-checker".into());
+    done_by(&mut b, 2, "checker", 5);
+    b.open_final_review(1, &rule, Some("head1".into()), 6)
+        .unwrap();
+    let at = b.goal(1).unwrap().review.as_ref().unwrap().at.clone();
+    assert_eq!(
+        (at.reviewer, at.by.as_deref()),
+        (Reviewer::Role, Some("checker"))
+    );
+    let me = rule.roles.iter().find(|r| r.id == "checker").unwrap();
+    assert!(may_take(&b.tasks, b.get(3).unwrap(), me));
+    let checker = worker("s-checker", "checker");
+    b.claim(3, &checker, &rule.roles, 7).unwrap();
 }
 
 #[test]
@@ -546,9 +574,9 @@ fn mother_claude_opens_a_goals_final_review_once_its_work_has_ended() {
     );
     // The roles that did its work never review it.
     let review = b.get(3).unwrap().clone();
-    assert!(!may_take(&b.tasks, &review, "impl-a"));
-    assert!(!may_take(&b.tasks, &review, "impl-b"));
-    assert!(may_take(&b.tasks, &review, "checker"));
+    assert!(!may_take(&b.tasks, &review, &role_ref("impl-a")));
+    assert!(!may_take(&b.tasks, &review, &role_ref("impl-b")));
+    assert!(may_take(&b.tasks, &review, &role_ref("checker")));
     // Only the holder of its review task gives that stage's verdict.
     let e = b
         .review_goal(1, verdict("approve"), &lead(), &rule, None, 7)
@@ -1190,8 +1218,8 @@ fn a_review_task_whose_goal_has_work_again_is_cancelled_and_comes_back() {
     );
     let review = b.get(3).unwrap().clone();
     assert_eq!(review.kind.as_deref(), Some("implementer"));
-    assert!(!may_take(&b.tasks, &review, "impl-a"));
-    assert!(may_take(&b.tasks, &review, "impl-b"));
+    assert!(!may_take(&b.tasks, &review, &role_ref("impl-a")));
+    assert!(may_take(&b.tasks, &review, &role_ref("impl-b")));
     // More work in the goal: its review waits for it.
     let more = TaskDraft {
         goal_id: Some(1),
