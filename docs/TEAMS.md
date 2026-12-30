@@ -2391,7 +2391,9 @@ playbook says when. The packet lists them and says how they are checked.
   in place) each file as it is in the folder, inside it once its links
   are resolved, not empty, and *unchanged* only when last written two
   minutes or more before the task was first handed out (a clock elsewhere
-  may be a little off); its SHA-256 is kept when it is known in time (all of
+  may be a little off) — a lead's own, before it was planned, as a lead
+  writes the next of its papers while it waits for what that one builds on;
+  its SHA-256 is kept when it is known in time (all of
   them together get 8 seconds: a large film takes longer, and is found there all
   the same; `code::hash_within`). A role in place
   on another computer is checked by that computer (`teamDeliverables`;

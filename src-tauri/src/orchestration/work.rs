@@ -1275,6 +1275,16 @@ pub async fn goal_changed(
     ))
 }
 
+/// Since when a file in a folder counts as written for `task`: once it was
+/// handed out. A lead's own, once it was planned: it writes the next of its
+/// papers while it waits for what that one builds on.
+fn written_since(task: &Task, leads: bool) -> Option<i64> {
+    match leads {
+        true => Some(task.created_at),
+        false => task.started_at,
+    }
+}
+
 /// The files `task` names to deliver, as Mother Claude finds them at its
 /// `task_done` (docs/TEAMS.md "Deliverables") — `task` as that call
 /// records its work, `end` where its role's checkout here ended. Paths are
@@ -1310,7 +1320,7 @@ pub async fn delivered_of(
         return unchecked();
     };
     let paths = task.deliverables.clone();
-    let since = task.started_at;
+    let since = written_since(task, role.lead);
     let in_place = match &task.remote {
         Some(w) => w.in_place,
         None => team.in_place_on(role).is_some(),
@@ -1660,6 +1670,43 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("at most 20"));
+    }
+
+    /// A lead writes the next of its papers while it waits for what that one
+    /// builds on: written since the task was planned, it is delivered. A
+    /// worker's counts from when it was handed out.
+    #[test]
+    fn a_lead_may_write_its_own_paper_ahead() {
+        let minute = 60_000;
+        let now = crate::claude::registry::now_ms();
+        let task = Task {
+            created_at: now - 60 * minute,
+            started_at: Some(now),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let state = |minutes_ago: u64, leads: bool| {
+            let file = std::fs::File::create(dir.path().join("strategy.md")).unwrap();
+            std::io::Write::write_all(&mut &file, b"What to tell.").unwrap();
+            let at =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(minutes_ago * 60);
+            file.set_modified(at).unwrap();
+            let since = written_since(&task, leads);
+            let found = code::in_folder(dir.path(), &["strategy.md".into()], since).unwrap();
+            found[0].state
+        };
+        assert_eq!(
+            state(30, true),
+            code::FileState::Ok,
+            "written while it waited"
+        );
+        assert_eq!(state(30, false), code::FileState::Unchanged);
+        assert_eq!(
+            state(90, true),
+            code::FileState::Unchanged,
+            "before it was planned"
+        );
+        assert_eq!(state(0, false), code::FileState::Ok);
     }
 
     #[test]
