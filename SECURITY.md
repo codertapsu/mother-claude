@@ -596,6 +596,30 @@ that gets what Claude sends it.
   stay in Claude Code's store (the Keychain on a Mac). Mother Claude's files
   only say that there is one, and nothing shows it again.
 
+## Sessions that talk to each other
+
+With the `session_*` tools ([MCP.md](docs/MCP.md)) a session finds, reads,
+messages, asks and starts your other sessions, here and on paired computers.
+
+- **You are asked.** Reading, messaging, asking and starting each raise a card
+  on the session that wants to, unless a permission you saved covers it: for two
+  sessions, for a session's or a project's, or for all of this computer's. A
+  session that runs without permission prompts makes the card dangerous: only
+  somebody with the dangerous right may allow it, and only a permission that says
+  so covers it. Between Claude and ChatGPT the card says whose words go to which
+  company, and again only a permission that says so covers it.
+- **Who speaks is said.** Each message begins with a line that names the session
+  it comes from. No session reads, messages or asks itself.
+- **On a paired computer** it takes the grants that computer gave this one
+  (`view` to read, `control` to write).
+- **An answer that comes later** (`session_ask` without waiting) is allowed by
+  what allowed its question, for the assistant that asked: what was said for
+  Claude never goes to ChatGPT. The question's beginning and the answer are kept
+  in `session-asks.json` (0600) until the session that asked has them, two days
+  at most.
+- **The audit** has the sessions, the computer and the SHA-256 of what was said,
+  never the text.
+
 ## Teams of sessions
 
 A team ([TEAMS.md](docs/TEAMS.md)) is a lead and role sessions that Mother
