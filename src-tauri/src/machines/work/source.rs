@@ -714,6 +714,10 @@ fn drop_there(state: &AppState, run: &Run) {
 /// Ends a run whose code was on its way as Mother Claude stopped here: what
 /// asked for it went with it, and nobody sends the rest.
 fn end_cut(state: &AppState, run: &Run) {
+    // (First: one that shows as over has nothing left on its way.)
+    if let Some(dir) = state.machines.work.run_dir(&run.id) {
+        let _ = std::fs::remove_dir_all(dir.join("out"));
+    }
     let now = m::now();
     run.update(|r| {
         r.state = RunState::Error;
@@ -721,9 +725,6 @@ fn end_cut(state: &AppState, run: &Run) {
         r.ended_at = Some(now);
         r.unreachable = false;
     });
-    if let Some(dir) = state.machines.work.run_dir(&run.id) {
-        let _ = std::fs::remove_dir_all(dir.join("out"));
-    }
     state.machines.work.save(run);
     audit(state, "machine.run", &run.record());
     publish(state);
