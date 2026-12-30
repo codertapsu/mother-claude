@@ -422,6 +422,11 @@ const FIRST_COMMANDS: &str = "A task may open with git commands: run them first,
                               and exactly as written. They bring your worktree to the team's \
                               newest code, which the task starts from.";
 
+/// What Apple's git says in Codex's sandbox with every command, about a cache of
+/// its own (`xcrun`) it cannot write there: nothing to wait or to ask for.
+const GIT_IN_A_SANDBOX: &str = "On a Mac, git first prints lines about an xcrun cache it cannot \
+                                write: they mean nothing, and what follows is right.";
+
 /// How the lead's merges move the work on.
 const MERGES: &str = "What builds on a task — other tasks, a goal's checks and its final review \
                       — waits until you merged its work: git merge <commit>, the one Mother \
@@ -1247,13 +1252,16 @@ impl Charter<'_> {
             return String::new();
         }
         if self.role.read_only {
-            return "- Your commands can read here and change nothing.\n".to_string();
+            return format!(
+                "- Your commands can read here and change nothing. {GIT_IN_A_SANDBOX}\n"
+            );
         }
-        "- Change files with apply_patch, never with a command: your commands can read here and \
-         change nothing. Mother Claude looks at each change: one to your files goes through by \
-         itself, one elsewhere is refused, and it tells you why. A picture you make becomes a \
-         file of yours with image_save, in the same turn.\n"
-            .to_string()
+        format!(
+            "- Change files with apply_patch, never with a command: your commands can read here \
+             and change nothing. {GIT_IN_A_SANDBOX} Mother Claude looks at each change: one to \
+             your files goes through by itself, one elsewhere is refused, and it tells you why. A \
+             picture you make becomes a file of yours with image_save, in the same turn.\n"
+        )
     }
 
     /// What the lead gives the roles ChatGPT runs.
