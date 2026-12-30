@@ -24,6 +24,7 @@ use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore}
 use super::thread::ThreadStore;
 use crate::claude::model::{Assistant, SessionRole};
 use crate::machines::choice::{self, Needs};
+use crate::mcp::sessions::later::Awaited;
 use crate::state::AppState;
 
 /// Earlier sessions remembered per role.
@@ -406,6 +407,8 @@ pub struct RemoteStatus {
     pub place_due: bool,
     /// What it waits for between its turns there: ChatGPT's plan is used up.
     pub waits: Option<String>,
+    /// The other sessions whose answers it waits for there.
+    pub awaits: Vec<Awaited>,
     pub session: Option<String>,
     /// Results made there.
     pub results: u32,
@@ -1759,6 +1762,10 @@ pub struct RoleView {
     /// ([`runner::silent_since`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub silent_since: Option<i64>,
+    /// The other sessions it asked something and waits for (`session_ask`), here
+    /// or on the computer it runs on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub awaits: Vec<Awaited>,
 }
 
 /// A paused team, for the Teams page.
@@ -2175,6 +2182,14 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             paused,
             quiet_since: rt.quiet_since.filter(|_| alive && !busy),
             silent_since: silent,
+            awaits: match (&slot.remote, slot.session_id.as_deref()) {
+                (Some(_), _) => heard
+                    .filter(|h| !h.unreachable && !h.gone)
+                    .map(|h| h.awaits)
+                    .unwrap_or_default(),
+                (None, Some(sid)) => state.mcp.asks().awaited(sid),
+                (None, None) => Vec::new(),
+            },
         });
     }
     // What it waits for from the user (a stopped team: nothing).

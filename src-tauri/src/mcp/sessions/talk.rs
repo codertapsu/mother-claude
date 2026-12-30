@@ -794,6 +794,7 @@ pub(crate) async fn ask(
         return Ok(out);
     };
     let began = Instant::now();
+    let _shown = later::waiting(state, me, &t, &d, &asked, question);
     let answer = wait::wait(state, &t, &d, m, &asked, began + timeout, Pace::Call).await;
     if let (Some(o), Value::Object(a)) = (out.as_object_mut(), answer.json(began.elapsed())) {
         // With the answer here, that it has the question is no news.

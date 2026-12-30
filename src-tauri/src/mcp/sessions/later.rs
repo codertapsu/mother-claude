@@ -35,6 +35,7 @@ use crate::claude::model::{Assistant, Delivery, NoticeLevel, QueueStatus};
 use crate::claude::owned;
 use crate::claude::registry::now_ms;
 use crate::mcp::ToolError;
+use crate::orchestration::delegation::publish_team;
 use crate::orchestration::launcher::wake;
 use crate::orchestration::runner;
 use crate::server::context::{ClientContext, Principal};
@@ -162,11 +163,116 @@ impl Open {
     }
 }
 
+/// The answer of another session that one waits for, as its team's page shows it
+/// of a role ([`Asks::awaited`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Awaited {
+    /// The other session, and its name.
+    pub session: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
+    /// The paired computer it is on (its id) and that one's name; absent: the
+    /// computer this is said on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// The question's beginning, on one line.
+    pub question: String,
+    /// When it was asked (epoch ms).
+    pub since: i64,
+}
+
+impl Awaited {
+    fn of(o: &Open) -> Self {
+        Self {
+            session: o.session.clone(),
+            name: o.name.clone(),
+            assistant: o.assistant,
+            machine: o.machine.clone(),
+            computer: o.machine.is_some().then(|| o.computer.clone()),
+            question: o.question.clone(),
+            since: o.asked_at,
+        }
+    }
+
+    /// As this computer (`own`) says it to the one whose team the role is in: how
+    /// long ago (the two clocks may differ), and which computer by its id.
+    pub fn to_lead(&self, own: &str, now: i64) -> Value {
+        json!({
+            "session": self.session,
+            "name": self.name,
+            "assistant": self.assistant,
+            "machine": self.machine.as_deref().unwrap_or(own),
+            "computer": self.computer,
+            "question": self.question,
+            "sinceMs": (now - self.since).max(0),
+        })
+    }
+
+    /// What another computer said so, as the one whose id is `own` shows it;
+    /// `None`: it names no session.
+    pub fn from_peer(v: &Value, own: &str, now: i64) -> Option<Self> {
+        let text = |key: &str| {
+            let text = v.get(key).and_then(Value::as_str)?;
+            let text: String = text.chars().filter(|c| !c.is_control()).collect();
+            Some(super::approve::clip(&text, 200)).filter(|t| !t.is_empty())
+        };
+        let long = v.get("sinceMs").and_then(Value::as_i64).unwrap_or(0);
+        let assistant = v.get("assistant").cloned().unwrap_or_default();
+        Some(Self {
+            session: text("session").filter(|s| crate::claude::ids::is_session_id(s))?,
+            name: text("name").unwrap_or_default(),
+            assistant: serde_json::from_value(assistant).unwrap_or_default(),
+            machine: text("machine").filter(|m| m != own),
+            computer: text("computer"),
+            question: text("question").unwrap_or_default(),
+            since: now.saturating_sub(long.max(0)),
+        })
+    }
+}
+
 /// The open questions (`McpState::asks`).
 #[derive(Debug, Default)]
 pub struct Asks {
     path: Option<PathBuf>,
     open: Mutex<Vec<Open>>,
+    /// The ones a call waits for: with that they are over.
+    calls: Mutex<Vec<Open>>,
+}
+
+/// A call that waits for an answer, until it is dropped ([`waiting`]).
+pub(super) struct Waiting {
+    state: AppState,
+    id: String,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut calls = self.state.mcp.asks().calls();
+        let asker = calls.iter().find(|o| o.id == self.id);
+        let asker = asker.map(|o| o.asker.clone());
+        calls.retain(|o| o.id != self.id);
+        drop(calls);
+        if let Some(asker) = asker {
+            tell_team(&self.state, &asker);
+        }
+    }
+}
+
+/// Session `asker` waits for another answer, or one less: its team's page shows
+/// that of a role.
+fn tell_team(state: &AppState, asker: &str) {
+    let Some((team, _)) = state.teams.role_here(asker) else {
+        return;
+    };
+    let st = state.clone();
+    let told = async move { publish_team(&st, &team.id).await };
+    if let Ok(here) = tokio::runtime::Handle::try_current() {
+        here.spawn(told);
+    }
 }
 
 impl Asks {
@@ -194,7 +300,22 @@ impl Asks {
         Self {
             path,
             open: Mutex::new(open),
+            calls: Mutex::default(),
         }
+    }
+
+    fn calls(&self) -> MutexGuard<'_, Vec<Open>> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The answers session `id` waits for, in the background or in a call: the
+    /// longest first.
+    pub fn awaited(&self, id: &str) -> Vec<Awaited> {
+        let its = |o: &&Open| o.asker == id && o.answer.is_none();
+        let mut all: Vec<Awaited> = self.lock().iter().filter(its).map(Awaited::of).collect();
+        all.extend(self.calls().iter().filter(its).map(Awaited::of));
+        all.sort_by_key(|a| a.since);
+        all
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Open>> {
@@ -303,9 +424,50 @@ pub(super) fn follow(
     asked: Asked,
     question: &str,
 ) {
+    let open = open_of(state, me, t, &d, mark.tail.as_deref(), &asked, question);
+    state.mcp.asks().add(open.clone());
+    tell_team(state, &open.asker);
+    let (st, t) = (state.clone(), t.clone());
+    tokio::spawn(async move {
+        let until = deadline(&open);
+        let answer = wait::wait(&st, &t, &d, mark, &asked, until, Pace::Background).await;
+        go_on(&st, open, answer).await;
+    });
+}
+
+/// The question `asked` was delivered to `t` for `me` (`d`), whose call waits for
+/// the answer: that shows until what this gives back is dropped.
+pub(super) fn waiting(
+    state: &AppState,
+    me: &Me,
+    t: &Target,
+    d: &Delivered,
+    asked: &Asked,
+    question: &str,
+) -> Waiting {
+    let open = open_of(state, me, t, d, None, asked, question);
+    let (id, asker) = (open.id.clone(), open.asker.clone());
+    state.mcp.asks().calls().push(open);
+    tell_team(state, &asker);
+    Waiting {
+        state: state.clone(),
+        id,
+    }
+}
+
+/// A question that is open (`from`: where the transcript of `t` ended before it).
+fn open_of(
+    state: &AppState,
+    me: &Me,
+    t: &Target,
+    d: &Delivered,
+    from: Option<&str>,
+    asked: &Asked,
+    question: &str,
+) -> Open {
     let plays = state.teams.role_here(&me.session);
     let hosted = state.machines.work.roles.of_session(&me.session);
-    let open = Open {
+    Open {
         id: asked.id.clone(),
         asker: me.session.clone(),
         team: plays.as_ref().map(|(team, _)| team.id.clone()),
@@ -318,7 +480,7 @@ pub(super) fn follow(
         machine: t.place.machine().map(str::to_string),
         assistant: t.assistant,
         session: d.session.clone(),
-        from: mark.tail.clone().filter(|_| d.session == t.id),
+        from: from.filter(|_| d.session == t.id).map(str::to_string),
         relayed: asked.relayed,
         shows: asked.shows,
         ours: asked.ours,
@@ -327,14 +489,7 @@ pub(super) fn follow(
         answer: None,
         answered_at: None,
         given: false,
-    };
-    state.mcp.asks().add(open.clone());
-    let (st, t) = (state.clone(), t.clone());
-    tokio::spawn(async move {
-        let until = deadline(&open);
-        let answer = wait::wait(&st, &t, &d, mark, &asked, until, Pace::Background).await;
-        go_on(&st, open, answer).await;
-    });
+    }
 }
 
 fn deadline(o: &Open) -> Instant {
@@ -347,6 +502,7 @@ async fn go_on(state: &AppState, mut open: Open, answer: Answer) {
     open.answer = Some(said(&open, answer));
     open.answered_at = Some(now_ms());
     state.mcp.asks().keep(&open);
+    tell_team(state, &open.asker);
     hand_over(state, open).await;
 }
 

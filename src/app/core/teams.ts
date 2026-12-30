@@ -1620,6 +1620,21 @@ export interface RoleView {
   quietSince?: number;
   /** Since when its session, in a turn, has given no sign of life. */
   silentSince?: number;
+  /** The other sessions it asked something and waits for. */
+  awaits?: AwaitedAnswer[];
+}
+
+/** The answer of another session that a role waits for (`session_ask`). */
+export interface AwaitedAnswer {
+  session: string;
+  name: string;
+  assistant?: 'chatgpt';
+  /** The paired computer it is on, and that one's name; absent: this one. */
+  machine?: string;
+  computer?: string;
+  /** The question's beginning. */
+  question: string;
+  since: number;
 }
 
 /** A role's quiet shows once Mother Claude would ask it for its result

@@ -1156,6 +1156,67 @@ fn a_question_in_the_background_is_kept_until_it_is_answered() {
     assert_eq!(ids(&Asks::load(Some(dir.path()))), ["ask_2"]);
 }
 
+/// Whose answer a session waits for, as its team's page shows it: also of a role
+/// on another computer, whose clock and whose computers are others.
+#[test]
+fn it_is_said_whose_answer_a_session_waits_for() {
+    use super::later::{Asks, Awaited, Open};
+    let asks = Asks::default();
+    let named = |id: &str, at: i64| Open {
+        name: "Payments API".into(),
+        question: "Which error is it?".into(),
+        computer: "Studio Mac".into(),
+        ..open(id, ME, at)
+    };
+    asks.add(named("ask_2", 5_000));
+    asks.add(Open {
+        machine: Some("win".into()),
+        computer: "WIN-BOX".into(),
+        ..named("ask_1", 2_000)
+    });
+    asks.add(open("ask_3", THIRD, 1_000));
+    asks.add(Open {
+        answer: Some("Blue.".into()),
+        ..named("ask_4", 1_000)
+    });
+    let waits = asks.awaited(ME);
+    let short = |a: &Awaited| (a.since, a.machine.clone(), a.computer.clone());
+    let win = Some("win".to_string());
+    let expected = [
+        (2_000, win.clone(), Some("WIN-BOX".to_string())),
+        (5_000, None, None),
+    ];
+    assert_eq!(waits.iter().map(short).collect::<Vec<_>>(), expected);
+    assert_eq!(waits[1].name, "Payments API");
+    assert!(asks.awaited("nobody").is_empty());
+
+    // Said to the lead's computer, whose clock is an hour ahead.
+    let hour = 3_600_000;
+    let told: Vec<serde_json::Value> = waits.iter().map(|a| a.to_lead("win2", 9_000)).collect();
+    let heard = |own: &str| -> Vec<Awaited> {
+        let from = |v| Awaited::from_peer(v, own, hour + 9_000);
+        told.iter().filter_map(from).collect()
+    };
+    let lead = heard("lead");
+    assert_eq!((lead[0].since, lead[1].since), (hour + 2_000, hour + 5_000));
+    assert_eq!(
+        lead[1].machine.as_deref(),
+        Some("win2"),
+        "on that computer itself"
+    );
+    assert_eq!(lead[1].question, "Which error is it?");
+    // One of the lead's own computer's is here for it.
+    assert_eq!(heard("win")[0].machine, None);
+    for no in [json!({}), json!({ "session": "../x" }), json!("?")] {
+        assert_eq!(Awaited::from_peer(&no, "lead", 0), None, "{no}");
+    }
+    let odd =
+        json!({ "session": OTHER, "name": format!("a\u{7}b{}", "x".repeat(900)), "sinceMs": -5 });
+    let odd = Awaited::from_peer(&odd, "lead", 7).unwrap();
+    assert!(odd.name.starts_with("abx") && odd.name.chars().count() <= 201);
+    assert_eq!(odd.since, 7);
+}
+
 #[test]
 fn a_long_answer_is_cut_to_its_end_for_a_session_that_takes_short_messages() {
     use crate::server::hooks::RELAY_TEXT_MAX;

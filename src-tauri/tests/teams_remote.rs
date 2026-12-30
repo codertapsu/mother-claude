@@ -2562,13 +2562,33 @@ async fn team_messages_cross_the_computers_both_ways() {
     assert_eq!(v["error"]["code"], "binding_refused");
     assert_eq!(thread(&w.a, &team).await.len(), before);
 
-    // ── what its computer says of its session holds a message back ──
+    // ── what its computer says of its session holds a message back, and whose
+    // answer that waits for there shows here ──
+    let question = mother_claude_lib::mcp::sessions::later::Open {
+        id: "ask_1".into(),
+        asker: session.clone(),
+        asked_at: mother_claude_lib::claude::registry::now_ms() - 60_000,
+        session: "b0b00000-1111-4222-8333-444455556666".into(),
+        name: "Docs".into(),
+        ..Default::default()
+    };
+    w.b.st.mcp.asks().add(question);
     roles::lead::refresh(&w.a.st, &team, "windows").await;
+    w.b.st.mcp.asks().remove("ask_1");
     let there = w.a.st.teams.remote_status(&binding).unwrap();
     assert!(
         there.alive && !there.paused && !there.unprompted,
         "{there:?}"
     );
+    let awaited = &there.awaits[0];
+    assert_eq!((there.awaits.len(), awaited.name.as_str()), (1, "Docs"));
+    assert_eq!(awaited.machine, Some(w.b.id()));
+    let ago = mother_claude_lib::claude::registry::now_ms() - awaited.since;
+    assert!((60_000..90_000).contains(&ago), "{ago}");
+    let team_now = w.a.st.teams.get(&team).unwrap();
+    let view = mother_claude_lib::orchestration::teams::view(&w.a.st, &team_now).await;
+    let role = view.roles.iter().find(|r| r.id == "windows").unwrap();
+    assert_eq!(role.awaits, there.awaits);
     // ── quiet there holding its task: asked for its result only once its
     // computer says its session sits quiet (an older one says nothing) ──
     assert_eq!(

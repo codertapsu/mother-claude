@@ -4128,6 +4128,7 @@ const TOPICS: HelpTopicSource[] = [
           'A role that has to wait shows **Waiting** with the reasons; **Teams › Capacity** lists every role that waits, and why.',
           'A role that stops between turns holding a task, without its result, is asked for it once; if it stops again without one, the task goes to the lead to decide. Its card says **Asked for its result**. The lead is reminded once of each thing that waits for it.',
           'A role that sits quiet for 20 minutes with work of its own after that reminder, or gives no sign of life in its turn for 30, stalls its team: **Needs you** shows **Stalled**, and **See the role** shows its card, which says how long it has been quiet or silent.',
+          'A role that asked another session something and waits for the answer says so on its card: whose answer, on which computer, since when, and what it asked. Tap the name to open that session.',
           'For each step of its work (planning a goal, doing a task, reviewing, finishing) a role reads a checklist that comes with Mother Claude, the same on every computer.',
         ],
         links: [{ label: 'See Capacity, routing and budgets', path: '/help/capacity' }],

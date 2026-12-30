@@ -1175,6 +1175,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Vai trò phải chờ sẽ hiện **Đang chờ** kèm lý do; **Nhóm › Công suất** liệt kê mọi vai trò đang chờ, và vì sao.',
           'Vai trò dừng giữa các lượt khi đang giữ một tác vụ mà chưa có kết quả sẽ được hỏi kết quả một lần; nếu nó lại dừng mà vẫn không có, tác vụ chuyển cho trưởng nhóm quyết định. Ô của nó ghi **Đã được hỏi kết quả**. Trưởng nhóm được nhắc một lần về từng việc đang chờ nó.',
           'Vai trò ngồi im 20 phút dù còn việc của mình sau lời nhắc đó, hoặc không có dấu hiệu hoạt động trong lượt của nó suốt 30 phút, sẽ làm nhóm bị đình trệ: **Cần bạn** hiện **Bị đình trệ**, và **Xem vai trò** hiện ô của nó, nơi ghi nó đã im lặng bao lâu.',
+          'Vai trò đã hỏi một phiên khác và đang chờ câu trả lời thì ghi điều đó trên thẻ của mình: chờ câu trả lời của ai, trên máy tính nào, từ khi nào và đã hỏi gì. Nhấn vào tên để mở phiên đó.',
           'Ở mỗi bước công việc (lập kế hoạch cho một mục tiêu, làm một tác vụ, xem xét, hoàn tất), vai trò đọc một danh sách kiểm tra đi kèm Mother Claude, như nhau trên mọi máy tính.',
         ],
         links: [{ label: 'Xem Công suất, định tuyến và ngân sách', path: '/help/capacity' }],

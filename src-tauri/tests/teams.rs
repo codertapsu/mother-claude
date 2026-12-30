@@ -10459,6 +10459,20 @@ async fn a_role_that_stops_without_a_result_is_asked_once_then_its_task_goes_to_
     };
     f.st.mcp.asks().add(question);
     left_alone("while it waits for an answer").await;
+    // (Its card and its lead say whose.)
+    let of_team = f.st.teams.get(&team_id).unwrap();
+    let view = mother_claude_lib::orchestration::teams::view(&f.st, &of_team).await;
+    let waits = |id: &str| {
+        let role = view.roles.iter().find(|r| r.id == id).unwrap();
+        role.awaits
+            .iter()
+            .map(|a| a.session.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (waits("frontend"), waits("lead")),
+        (vec![lead.clone()], vec![])
+    );
     f.st.mcp.asks().remove("ask_1");
 
     // ── paused ──

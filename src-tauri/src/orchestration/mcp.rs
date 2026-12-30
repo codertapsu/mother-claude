@@ -1286,6 +1286,13 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
     Ok(ToolOutput::json(out))
 }
 
+/// The answers a role waits for, for its lead: whose, and since when (epoch ms);
+/// nothing while it waits for none.
+fn awaits_of(r: &super::teams::RoleView) -> Option<Vec<Value>> {
+    let of = |a: &crate::mcp::sessions::later::Awaited| json!({ "session": a.name, "computer": a.computer, "since": a.since });
+    (!r.awaits.is_empty()).then(|| r.awaits.iter().map(of).collect())
+}
+
 async fn team_status(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -1316,6 +1323,7 @@ async fn team_status(state: &AppState, m: Member, args: Value) -> Result<ToolOut
                 "queuedTasks": r.queued_tasks,
                 "waitReasons": r.wait_reasons,
                 "computer": r.machine.as_ref().map(|x| x.name.clone().unwrap_or_else(|| x.spec.clone())),
+                "awaits": awaits_of(r),
             })
         })
         .collect();

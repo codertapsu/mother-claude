@@ -1551,6 +1551,13 @@ goes on with the answer, and is left alone for up to an hour.
 * What Mother Claude writes starts the quiet again; a message that did not
   reach the session is tried again after as long.
 
+**A role that waits for another session's answer** (`session_ask`, in a call or
+in the background: `mcp::sessions::later::Awaited`) says so on its card: whose
+answer, on which computer, since when, and what it asked, with a link to that
+session. A role on another computer says it with its status (`awaits`). The lead
+sees it in `team_status`, too, and for an hour such a role is not asked why it
+is quiet.
+
 **A stalled team** (`needs::stall`): a role that sits quiet 20 minutes
 with moves of its own still waiting — the quiet counted afresh after each
 reminder — or a role session silent 30 minutes in a turn (its stream's

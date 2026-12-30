@@ -973,6 +973,13 @@ pub async fn status(
         // (Not while it waits for an answer it asked for in the background.)
         let asked = state.mcp.asks().waits(s, crate::claude::registry::now_ms());
         v["quiet"] = json!(!asked && runner::quiet(state, s).await);
+        let own = m::self_id(state).unwrap_or_default();
+        let awaits = state.mcp.asks().awaited(s);
+        let now = crate::claude::registry::now_ms();
+        let awaits: Vec<Value> = awaits.iter().map(|a| a.to_lead(&own, now)).collect();
+        if !awaits.is_empty() {
+            v["awaits"] = json!(awaits);
+        }
         if let Some(since) = runner::silent_since(state, s).await {
             v["silentMs"] = json!((crate::claude::registry::now_ms() - since).max(0));
         }

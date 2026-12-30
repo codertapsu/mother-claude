@@ -9,6 +9,7 @@ import { NowService } from '../../core/now.service';
 import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
 import {
+  AwaitedAnswer,
   QUIET_SHOWN_AFTER_MS,
   ROLE_PAUSED_LABELS,
   ROLE_STATE_TONE,
@@ -182,6 +183,15 @@ export interface RoleTaken {
           @if (askedAt(r); as at) {
             <div class="small warn-line asked">
               {{ 'Asked for its result||at a time' | t }} <mc-time [ms]="at" />
+            </div>
+          }
+          @for (a of r.awaits ?? []; track a.session + a.since) {
+            <div class="small awaits wrap">
+              <a [routerLink]="sessionLink(a.session, a.machine)">{{ awaitsText(a) }}</a>
+              <span class="muted"> · <mc-time mode="elapsed" [ms]="a.since" /></span>
+              @if (a.question) {
+                <div class="faint">“{{ a.question }}”</div>
+              }
             </div>
           }
           @if (silent(r)) {
@@ -363,6 +373,9 @@ export interface RoleTaken {
       .warn-line {
         color: var(--amber);
       }
+      .awaits a {
+        color: inherit;
+      }
       .machine-line {
         display: inline-flex;
         align-items: center;
@@ -438,6 +451,14 @@ export class TeamRosterComponent {
   protected askedAt(r: RoleView): number | undefined {
     if (r.currentTask === undefined) return undefined;
     return this.tasks().find((x) => x.id === r.currentTask)?.resultAskedAt;
+  }
+
+  /** Whose answer it waits for. */
+  protected awaitsText(a: AwaitedAnswer): string {
+    const who = { name: a.name || tr('another session'), computer: a.computer ?? '' };
+    return a.computer
+      ? tr('Waits for the answer of “{name}” on {computer}', who)
+      : tr('Waits for the answer of “{name}”', who);
   }
 
   /** Its session has given no sign of life in its turn for a while. */

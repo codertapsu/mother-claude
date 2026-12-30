@@ -218,6 +218,8 @@ idle role is, whoever still works, and its next move starts it again
 (`RoleSlot.rests`; so does one whose session ended by itself, never one a
 person stopped until its stopped team is resumed). The lead is handed the tasks
 of its own role as any role is (`tick`), and does them with what it plans with.
+Whose answer a role waits for (`session_ask`, in a call too) shows on its card
+(`RoleView::awaits`, `Asks::awaited`; a role elsewhere says it with its status).
 **A task its role sets aside**
 (`board::aside`, `task_update` `later`, `WaitKind::Later`: 5 minutes to 7
 days, with a note) waits for something outside of the team: the role keeps it

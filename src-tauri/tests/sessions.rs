@@ -384,14 +384,18 @@ async fn a_session_messages_and_asks_another_once_the_user_allows_it() {
     );
     assert!(h.st.pending.list(SID).is_empty());
 
-    // Too short a wait: what it knows.
-    let out = h
-        .tool(
-            "session_ask",
-            json!({ "session": b, "question": "slow", "timeout_s": 1 }),
-        )
-        .await
-        .unwrap();
+    // Too short a wait: what it knows. Meanwhile it shows whose answer it waits
+    // for.
+    let call = h.tool(
+        "session_ask",
+        json!({ "session": b, "question": "slow", "timeout_s": 1 }),
+    );
+    let waits = || h.st.mcp.asks().awaited(SID);
+    wait_for("the wait to show", || !waits().is_empty()).await;
+    let shown = waits().remove(0);
+    assert_eq!((shown.session, shown.question), (b.clone(), "slow".into()));
+    let out = call.await.unwrap();
+    assert!(waits().is_empty(), "with the call it is over");
     let v = &out["structuredContent"];
     assert_eq!(v["finished"], false, "{out}");
     assert!(v["note"].as_str().unwrap().contains("session_read"), "{v}");
@@ -421,6 +425,7 @@ async fn an_answer_comes_by_itself_to_a_session_that_does_not_wait() {
     assert!(v.get("finished").is_none(), "{v}");
     let here = h.a.path().to_path_buf();
     assert!(answers(&here).is_empty());
+    assert_eq!(h.st.mcp.asks().awaited(&a).len(), 1);
     // A role that ends its turn now has not stopped without a result.
     assert!(h.st.mcp.asks().waits(&a, now()) && !h.st.mcp.asks().waits(&b, now()));
 

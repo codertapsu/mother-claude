@@ -36,6 +36,7 @@ use crate::machines::grants::Grant;
 use crate::machines::work::target::FileSpec;
 use crate::machines::work::tasks::target::AccountAsk;
 use crate::machines::{self as m, moves};
+use crate::mcp::sessions::later::Awaited;
 use crate::orchestration::board::{Begin, RemoteWork, Start, Task};
 use crate::orchestration::launcher::{self, StartError};
 use crate::orchestration::outside;
@@ -1504,6 +1505,7 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
         false => Ok((404, Value::Null)),
     };
     let at = now();
+    let own = m::self_id(state).unwrap_or_default();
     let mut land_now = false;
     let before = state.teams.remote_status(&r.binding);
     match answer {
@@ -1530,6 +1532,22 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
                 s.place_due = says("placeDue");
                 let waits = v.get("waits").and_then(Value::as_str);
                 s.waits = waits.map(|w| w.chars().filter(|c| !c.is_control()).take(300).collect());
+                let awaits = v.get("awaits").and_then(Value::as_array);
+                let heard = |a: &Value| {
+                    let mut a = Awaited::from_peer(a, &own, at)?;
+                    // (By the name this computer knows it by.)
+                    if let Some(id) = a.machine.as_deref() {
+                        let known = state.machines.store_read(|f| f.peer(id).is_some());
+                        a.computer = known.then(|| m::peer_name(state, id)).or(a.computer);
+                    }
+                    Some(a)
+                };
+                s.awaits = awaits
+                    .into_iter()
+                    .flatten()
+                    .take(20)
+                    .filter_map(heard)
+                    .collect();
                 s.session = v
                     .get("session")
                     .and_then(Value::as_str)
@@ -1580,6 +1598,9 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
             s.gone,
             s.paused,
             s.unprompted,
+            (s.awaits.iter())
+                .map(|a| (a.session.clone(), a.question.clone()))
+                .collect::<Vec<_>>(),
         )
     };
     let changed = before.as_ref().map(seen) != after.as_ref().map(seen);

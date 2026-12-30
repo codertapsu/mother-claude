@@ -4654,6 +4654,14 @@ export class MockTeams {
       sessionId: ids.frontend,
       startedAt: now - 30 * M,
       guardDenials: 1,
+      awaits: [
+        {
+          session: ids.reviewer,
+          name: 'Payments API',
+          question: 'Which error does the API answer when a card is declined twice?',
+          since: now - 4 * M,
+        },
+      ],
     });
     set('backend', {
       state: 'waiting',
