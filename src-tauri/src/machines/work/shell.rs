@@ -14,7 +14,8 @@
 //!   session's child is (`control::SCRUBBED_ENV`, the account's tokens, API
 //!   keys and provider switches, `MOTHER_CLAUDE_OWNED`), plus
 //!   `MOTHER_CLAUDE_RUN=1` and `GIT_TERMINAL_PROMPT=0` (nothing may wait on
-//!   a prompt nobody sees). Its input is empty.
+//!   a prompt nobody sees), and on Windows `PYTHONUTF8=1` unless the user set
+//!   it. Its input is empty.
 //! * **The tree**: the shell starts in a process group of its own (unix)
 //!   or a job object (Windows; what was started outside of it is found by
 //!   the list of processes), so a cancel or a timeout ends everything it
@@ -136,7 +137,14 @@ impl Shell {
 /// log takes it (no progress bars, PowerShell 7's errors without colours),
 /// and the exit code of the program it ran last (a cmdlet that failed: 1) as
 /// its own — PowerShell would otherwise turn every native code into 0 or 1.
+///
+/// PowerShell reads a script whole before its first line runs, so `command` is
+/// a text in it that it reads once the output is set: what it cannot read is
+/// then quoted in the letters it was written in, and every error counts the
+/// command's own lines. (One that `return`s says nothing of how it went: only a
+/// program that failed counts then, or that it could not be read at all.)
 pub fn powershell_script(command: &str) -> String {
+    let command = quoted(&format!("{command}\n$mcRunOk = $?"));
     format!(
         "$ErrorActionPreference = 'Continue'\n\
          $ProgressPreference = 'SilentlyContinue'\n\
@@ -144,12 +152,30 @@ pub fn powershell_script(command: &str) -> String {
          try {{ [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}\n\
          $OutputEncoding = [System.Text.Encoding]::UTF8\n\
          $global:LASTEXITCODE = 0\n\
-         {command}\n\
-         $mcRunOk = $?\n\
+         $mcRunOk = $null\n\
+         Invoke-Expression {command}\n\
+         $mcRunRead = $?\n\
          if ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) {{ exit $global:LASTEXITCODE }}\n\
+         if ($null -eq $mcRunOk) {{ $mcRunOk = $mcRunRead }}\n\
          if (-not $mcRunOk) {{ exit 1 }}\n\
          exit 0\n"
     )
+}
+
+/// `text` as PowerShell quotes it: each mark it takes for a single quote, the
+/// curly ones too, stands twice.
+fn quoted(text: &str) -> String {
+    let marks = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push('\'');
+    for c in text.chars() {
+        out.push(c);
+        if marks.contains(&c) {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -245,7 +271,15 @@ pub fn scrub(cmd: &mut tokio::process::Command) {
     cmd.env_remove("MOTHER_CLAUDE_SESSION");
     cmd.env("MOTHER_CLAUDE_RUN", "1");
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    // Where its output is read, Python on Windows writes in the system's old code
+    // page, and stops with an error at a letter that has none.
+    if cfg!(windows) && std::env::var_os(PYTHON_UTF8).is_none() {
+        cmd.env(PYTHON_UTF8, "1");
+    }
 }
+
+/// Python's own switch for UTF-8 everywhere, as it has it by itself from 3.15 on.
+const PYTHON_UTF8: &str = "PYTHONUTF8";
 
 // ─── the process tree ──────────────────────────────────────────────────────────
 
@@ -786,9 +820,17 @@ mod tests {
         // As it is: each argument is quoted for the program as a whole.
         let script = powershell_script("cargo test; echo \"done\"");
         assert_eq!(args[4], OsString::from(&script));
-        assert!(script.contains("\ncargo test; echo \"done\"\n"));
+        assert!(
+            script.contains("\nInvoke-Expression 'cargo test; echo \"done\"\n$mcRunOk = $?'\n"),
+            "{script}"
+        );
         assert!(script.contains("exit $global:LASTEXITCODE"));
         assert!(script.ends_with("exit 0\n"));
+        // No quote of its own ends it.
+        assert_eq!(
+            quoted("echo 'it''s'; “Anna’s”"),
+            "'echo ''it''''s''; “Anna’’s”'"
+        );
         for k in [
             ShellKind::Zsh,
             ShellKind::Bash,
@@ -862,6 +904,57 @@ no-such-tool --version"#;
         }
     }
 
+    /// What PowerShell cannot read is quoted as it was written, by the
+    /// command's own lines, and a command ends as it did when it was part of the
+    /// script itself.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_reads_a_command_once_its_output_is_set() {
+        let root = std::env::var_os("SystemRoot").unwrap();
+        let old = Shell {
+            kind: ShellKind::Powershell,
+            program: PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        };
+        let run = |shell: Shell, command: &'static str| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, out) = sink();
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            let ending = execute(&shell, command, dir.path(), s, rx, deadline).await;
+            let Ok(Ending::Exited(Some(code))) = ending else {
+                panic!("{command}: {ending:?}");
+            };
+            let said = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+            (code, said)
+        };
+        for shell in [Shell::here().clone(), old] {
+            let (code, said) = run(shell.clone(), "Write-Output 'Tiếng Việt' }").await;
+            assert_eq!(code, 1, "{said}");
+            assert!(said.contains("Tiếng Việt"), "{shell:?}: {said}");
+            assert!(said.contains("Unexpected token '}'"), "{shell:?}: {said}");
+            assert!(!said.contains('\u{1b}'), "{shell:?}: {said}");
+            for (command, ends) in [
+                ("cmd /c exit 7", 7),
+                ("exit 5", 5),
+                ("& { exit 9 }", 9),
+                ("Get-Item C:\\not\\there", 1),
+                ("Get-Item C:\\not\\there; 'after'", 0),
+                ("throw 'broken'", 1),
+                ("return; 'never'", 0),
+                (
+                    "if (-not (Get-Command mc-none -ErrorAction SilentlyContinue)) { 'none'; return }",
+                    0,
+                ),
+                ("cmd /c exit 4; return", 4),
+                ("'it''s' # said", 0),
+                ("@'\nhere's one\n'@", 0),
+            ] {
+                let (code, said) = run(shell.clone(), command).await;
+                assert_eq!(code, ends, "{shell:?}: {command}: {said}");
+            }
+        }
+    }
+
     #[test]
     fn this_computer_has_a_shell_of_its_os() {
         let s = Shell::here();
@@ -901,6 +994,9 @@ no-such-tool --version"#;
             assert_eq!(get(gone), Some(None), "{gone} is removed");
         }
         assert_eq!(get("MOTHER_CLAUDE_RUN"), Some(Some("1".into())));
+        // Python writes as everything else does there, unless the user said how.
+        let unsaid = cfg!(windows) && std::env::var_os("PYTHONUTF8").is_none();
+        assert_eq!(get("PYTHONUTF8"), unsaid.then(|| Some("1".into())));
     }
 
     fn sink() -> (Sink, Arc<std::sync::Mutex<Vec<u8>>>) {

@@ -915,8 +915,12 @@ or add the shared folder it is under.
   tokens, API keys and provider switches are removed, as for the sessions
   Mother Claude starts. `MOTHER_CLAUDE_RUN=1` tells a script it runs this
   way, and `GIT_TERMINAL_PROMPT=0` keeps git from waiting for a password
-  nobody sees. Nothing can be typed into it: a command that asks a
-  question fails instead of waiting.
+  nobody sees. On Windows `PYTHONUTF8=1` has Python write every letter, as it
+  does by itself from 3.15 on: without it Python stops at one the system's old
+  code page lacks. It also reads and writes files in UTF-8 then; a test of how a
+  program does that by itself sets it to 0 first (`$env:PYTHONUTF8 = '0'`), and
+  one you set yourself stays. Nothing can be typed into it: a command that asks
+  a question fails instead of waiting.
 - **One at a time.** A second run in the same work folder waits for the
   first; its time limit counts meanwhile (it starts when the run reaches
   that computer).

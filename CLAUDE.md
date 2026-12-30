@@ -1936,7 +1936,10 @@ developed on `main`, as the rest of the app is. Invariants:
   the whole tree (process group / job object; what a Windows shell started
   outside of its job by its parent's number, and never one older than that
   parent: Windows gives a number away again, `takeover::started_in`). Audits
-  keep the program's name and the command's SHA-256, never the line. Tests run
+  keep the program's name and the command's SHA-256, never the line. **On Windows** the
+  wrapper sets the output to UTF-8 before PowerShell reads the command
+  (`Invoke-Expression`: its parser's errors, too) and runs get `PYTHONUTF8=1`;
+  after a change there run `shell.rs`'s Windows tests on the PC. Tests run
   real `echo`/`exit`/`sleep` in zsh or PowerShell, never `claude`.
 - **Tasks on another computer** (`machines::work::tasks`, plan Phase 4
   decision 6): `machine_task` needs the target's `run` grant and an
