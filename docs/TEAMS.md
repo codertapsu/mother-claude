@@ -4512,6 +4512,18 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   (keyword rules, or Claude Haiku when you switch that on); when nothing
   matches, the role's default model applies.
 
+## Whole teams with the real Claude Code, for free
+
+`cargo test --test teams_offline -- --ignored` runs two teams at once from
+their brief to done in Mother Claude's own server: one whose roles have
+worktrees, whose lead merges their work, and *Campaign studio*, whose roles
+share the folder. Their roles are real `claude` processes, and a pretend model
+on the same computer answers them, playing each role from what the team's tools
+and Mother Claude say. It needs Claude Code installed, no sign-in and no tokens,
+touches nothing of the person's (a home and a config directory of its own), and
+takes seconds. Run it after a change to how teams run, and with a new Claude
+Code: `MC_OFFLINE_LOG=<file>` keeps what each role was told and did.
+
 ## Spike (Claude Code 2.1.319, 2026-11-06)
 
 Every run: `--model haiku --max-budget-usd 0.25`, `MOTHER_CLAUDE_OWNED=1`,

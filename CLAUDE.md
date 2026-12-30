@@ -1976,6 +1976,11 @@ bash scripts/release/check-windows.sh   # clippy for the Windows target, from th
 # The bridge's live tests spend tokens and need `claude` signed in; they are
 # #[ignore]d so `cargo test` never touches the network or starts the Node host.
 cargo test --manifest-path src-tauri/Cargo.toml --test bridge -- --ignored
+
+# Two whole teams with the real `claude`, answered by a pretend model on this
+# computer: free, no sign-in, some seconds. After a change to how teams run,
+# and with a new Claude Code.
+cargo test --manifest-path src-tauri/Cargo.toml --test teams_offline -- --ignored
 ```
 
 `just` targets mirror these (`just lint`, `just test`, `just build`, `just dev`).
