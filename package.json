@@ -15,7 +15,8 @@
     "build:dev": "ng build --configuration development",
     "watch": "ng build --watch --configuration development",
     "test": "node scripts/test.mjs --watch=false",
-    "test:release": "node --test scripts/release/release-tools.test.mjs",
+    "test:release": "node --test scripts/release/release-tools.test.mjs scripts/page-reader/page-reader.test.mjs",
+    "page-reader:build": "node scripts/page-reader/build.mjs",
     "lint": "ng lint",
     "format": "prettier --write \"src/**/*.{ts,html,scss}\"",
     "format:check": "prettier --check \"src/**/*.{ts,html,scss}\"",
@@ -31,7 +32,7 @@
     "ext:watch": "node extension/build.mjs --watch",
     "ext:test": "node --test \"extension/test/unit/**/*.test.ts\"",
     "ext:e2e": "node extension/build.mjs --target chrome-e2e && node --test --test-concurrency=1 --test-timeout=600000 \"extension/test/e2e/**/*.e2e.ts\"",
-    "ext:lint": "tsc -p extension/tsconfig.json && tsc -p extension/test/tsconfig.json && eslint extension && prettier --check \"extension/**/*.{ts,mjs,html,css,json,md}\""
+    "ext:lint": "tsc -p extension/tsconfig.json && tsc -p extension/test/tsconfig.json && tsc -p scripts/page-reader/tsconfig.json && eslint extension && prettier --check \"extension/**/*.{ts,mjs,html,css,json,md}\""
   },
   "dependencies": {
     "@angular/common": "22.3.4",

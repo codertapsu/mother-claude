@@ -406,6 +406,11 @@ pub fn tool_detail(name: &str, input: &Value) -> Option<String> {
                 .to_string()
         })
     };
+    let name = if crate::pages::is_tool(name) {
+        "WebFetch"
+    } else {
+        name
+    };
     let out = match name {
         "Bash" | "PowerShell" => text("description").map(str::to_string).or_else(|| {
             text("command")

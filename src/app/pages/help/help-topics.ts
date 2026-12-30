@@ -3572,6 +3572,8 @@ const TOPICS: HelpTopicSource[] = [
       'inprivate',
       'private window',
       'window',
+      'public page',
+      'web page',
     ],
     sections: [
       {
@@ -3703,6 +3705,17 @@ const TOPICS: HelpTopicSource[] = [
           "The tab joins the session's tab group in its own window, a private one too. Later, **Tell it what to do** on its card sends more.",
           "The session gets your words and the site, never the page's title or path.",
           'A session that runs without permission prompts is told what to do from the desktop app only.',
+        ],
+      },
+      {
+        heading: 'Public pages, without your browser',
+        points: [
+          "A page anybody may read needs no paired browser: Chrome, Edge, Brave or Chromium on this computer opens it out of sight, in an empty profile that is signed in nowhere and deleted right after. The session gets the page's text once its scripts have run, and a picture of it when it wants to see it.",
+          'It only reads. For anything behind a sign-in, or to click and type, sessions use your own browser as above.',
+          'Only public addresses are opened, never anything on your computer or your home network.',
+          'A page that sends its visitors on to another site is not followed by itself: the session asks for that address too. So what you allow for one site stays with that site.',
+          'Claude Code asks you first, as the session’s permission mode says. **Allow for…** on that card allows web pages: this site or any, for the session, its project or everything on this computer. ChatGPT conversations ask the same way.',
+          '**Activity** lists each page read this way by its address, never what it said.',
         ],
       },
       {
@@ -4686,7 +4699,7 @@ const TOPICS: HelpTopicSource[] = [
     group: 'settings',
     summary: "Mother Claude's own tools for your sessions: the browser, the task board and more.",
     intro:
-      'Mother Claude gives every Claude Code session on your computer its own tools: the browser, the team task board, teams, your other computers (`machine_run` and the rest), your other sessions (`session_ask` and the rest), and Mother Claude itself. Sessions see them as `mcp__plugin_mother-claude_mc__<tool>`.',
+      'Mother Claude gives every Claude Code session on your computer its own tools: the browser, public web pages without it (`page_read`), the team task board, teams, your other computers (`machine_run` and the rest), your other sessions (`session_ask` and the rest), and Mother Claude itself. Sessions see them as `mcp__plugin_mother-claude_mc__<tool>`.',
     keywords: ['mcp', 'tools', 'server', 'services', 'plugin', 'reload-plugins'],
     sections: [
       {

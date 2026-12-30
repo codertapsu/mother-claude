@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, Component, computed, input, signal } from '@an
 
 import { tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
+import { shownAs } from '../core/page-read';
 import { UnifiedRow, editToRows, hunksToRows } from './diff';
 import { DiffViewComponent } from './diff-view.component';
 import { IconComponent } from './icon.component';
@@ -99,7 +100,8 @@ function accessOf(raw: unknown): Access {
 }
 
 /** Parse a tool call's input into what a human needs to decide on it. */
-export function buildPreview(name: string, raw: unknown): Preview {
+export function buildPreview(tool: string, raw: unknown): Preview {
+  const name = shownAs(tool);
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   if (name.startsWith('mcp__')) {
     const [, server = '', ...rest] = name.split('__');
@@ -165,6 +167,7 @@ export function buildPreview(name: string, raw: unknown): Preview {
             : undefined,
       };
     }
+    case 'Network':
     case 'WebFetch': {
       const url = str(input['url']);
       let host = url;

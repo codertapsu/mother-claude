@@ -113,6 +113,8 @@ describe('permission words (core/permission-rules.ts)', () => {
       'Changing files that match',
     );
     expect(ruleAction(rule({ tool: 'WebFetch', patterns: ['docs.rs'] }))).toBe('Fetching pages on');
+    expect(ruleAction(rule({ tool: 'Network' }))).toBe('Commands reaching any site');
+    expect(ruleAction(rule({ tool: 'Network', patterns: ['docs.rs'] }))).toBe('Commands reaching');
     expect(ruleAction(rule({ kind: 'run', tool: undefined, machineName: 'MacBook' }))).toBe(
       'Any command on MacBook',
     );

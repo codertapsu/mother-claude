@@ -47,6 +47,7 @@
   "Have ChatGPT make a picture?": "Để ChatGPT tạo một hình ảnh?",
   "“{from}” asks for: {text}": "“{from}” yêu cầu: {text}",
   "Picture": "Hình ảnh",
+  "Web page": "Trang web",
   "Saved in the folder above, never over a file. It uses your ChatGPT plan.": "Lưu trong thư mục ở trên, không bao giờ ghi đè lên tệp có sẵn. Việc này dùng gói ChatGPT của bạn.",
   "It reaches the session saying which session asks; this session waits for the answer.": "Câu hỏi đến phiên đó kèm theo tên phiên đang hỏi; phiên này chờ câu trả lời.",
   "It reaches the session saying which session asks; the answer comes to this session by itself, as a message.": "Câu hỏi đến phiên đó kèm theo tên phiên đang hỏi; câu trả lời tự đến phiên này dưới dạng tin nhắn.",

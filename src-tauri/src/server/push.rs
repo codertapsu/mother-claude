@@ -37,7 +37,7 @@
 //!
 //! Handlers live in `server/routes/push.rs`. AppState field: `state.push`.
 
-mod endpoint;
+pub(crate) mod endpoint;
 mod engine;
 mod payload;
 mod store;

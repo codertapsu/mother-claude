@@ -886,6 +886,8 @@ function chatGptTitle(t: string): string {
       return tr('ChatGPT wants to type into a command that runs');
     case 'ChatGPT wants to change a file':
       return tr('ChatGPT wants to change a file');
+    case 'ChatGPT wants to read a web page':
+      return tr('ChatGPT wants to read a web page');
     case 'ChatGPT asks for more access for this answer':
       return tr('ChatGPT asks for more access for this answer');
   }

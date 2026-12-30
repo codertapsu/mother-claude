@@ -407,7 +407,7 @@ too.
 | The session says | What to do |
 |---|---|
 | *No browser is paired* (`no_browser`) | Pair one (§2). |
-| *No paired browser is connected* | Open the browser; the extension reconnects by itself. For a page anybody may read the session is told how to do without: Chrome (or Edge) on this computer reads one without a window, in an empty profile that is signed in nowhere, as a command of its own that Mother Claude does not run. |
+| *No paired browser is connected* | Open the browser; the extension reconnects by itself. A page anybody may read needs none: the session has `page_read` for it (§13). |
 | *Browsing … is off* (`site_off`) / *read-only* (`site_read_only`) | Set the site's mode (§4) if you want the session there. |
 | *The user pressed Stop* (`stopped`) | Resume it on the Browser page, or wait a minute. |
 | *Nobody approved …* (`approval_timeout`) | Answer approvals sooner, or add a grant. |
@@ -417,3 +417,58 @@ too.
 | *… may not open private windows* (`private_not_allowed`) | Turn on **Allow in Incognito** (Edge: **Allow in InPrivate**) for the extension (chrome://extensions → Mother Claude → Details). |
 | *… is not connected right now* (`unavailable`) / *No paired browser is called …* (`invalid`) | Open that browser (the extension reconnects by itself), or name another; `browser_tabs` lists the paired ones. |
 | *Mother Claude could not tell which session is calling* (`no_session`) | The session reaches Mother Claude without its identity; check that the Mother Claude plugin is enabled in it. |
+
+## 13. Public pages, without your browser
+
+Much of what a session looks up is there for everybody, but many a page shows
+only once its scripts have run, which a plain download (Claude Code's own
+`WebFetch`, `curl`) does not see. `page_read` reads such a page without your
+browser, paired and open or not.
+
+- **How**: Chrome, Edge, Brave or Chromium as it is on this computer opens the
+  page without a window, in a new, empty profile that is signed in nowhere and
+  deleted right after. Your own browser is neither used nor changed, and what
+  Chrome would ask Google by itself is switched off. The session
+  gets the page's main content as Markdown (by the extension's own reader; a
+  picture on it is named by its description, without its address), and a picture
+  of the page when it asks for one. The page is read once nothing more is on its
+  way. The last one or two things are waited for three seconds, all of it 20; the
+  answer says when something was still missing then.
+- **What it cannot do**: sign in, click, type, upload, or keep a download. A
+  file (a PDF, an archive) is no page, and the session hears so. For any of that
+  there is your own browser, by your site modes.
+- **Public addresses only.** The way out of that browser is a gate of Mother
+  Claude's, which looks up each name itself and reaches public addresses alone:
+  never this computer, your router or another device at home, whatever the page,
+  a redirect or a script of it asks for (`not_public`). With IPv6 these have
+  public addresses, too, and are kept shut all the same. (Only the address your
+  router has on the internet looks like any other.) Where an administrator gave
+  the browser another way to the web, nothing is opened (`browser_managed`).
+- **One site at a time.** A page that sends its visitors on to another site is not
+  followed: the session is told the address and reads it with a call of its own,
+  so a permission for one site is never one for another. (`www.` or not is the
+  same site. A detour by way of the same domain, such as `idp.example.org` for
+  `www.example.org`, is taken when that one only sends the visitor back. What a
+  page shows inside itself, a frame of another site, is part of its picture.)
+- **Who is asked**: Claude Code asks before the tool runs, as the session's
+  permission mode says, and a permission you saved for web pages (*Allow for…*,
+  for a site or for any) covers it too. A ChatGPT conversation asks on a card,
+  unless it may do everything.
+- **What is recorded**: the activity names the page's address without its query,
+  the audit log its site, neither what it says.
+- A page that turns automated visitors away says so (HTTP 403 or 429): this
+  browser says what it is and does not pretend to be a person. Yours may be let
+  in.
+
+| Argument | |
+|---|---|
+| `url` | the page's address (`docs.rs/tokio` is one, too) |
+| `selector` | only the first element that matches this CSS selector; one that comes late is waited for, up to 8 seconds |
+| `picture` | `true`: also a JPEG, 1280 pixels wide, of its first 2400 pixels |
+| `maxChars`, `from` | how much of its text (40,000 characters, at most 100,000), and where to go on |
+
+Two pages are read at a time on a computer, each within a minute. A session has
+the tool only where one of those browsers is installed; it is `src-tauri/src/pages/`
+(`gate.rs`: the way out; `chrome.rs`: how the browser is started; `cdp.rs`: how it
+is spoken to; `read.rs`: how a page is read; `scripts/page-reader`: the reader
+inside the page).

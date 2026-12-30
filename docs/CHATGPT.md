@@ -162,12 +162,13 @@ the files, never only the reason ChatGPT gives:
   brings such a thing is refused.
 
 The rules about dangerous actions and the saved permissions apply as to
-Claude's, with three differences: a permission for files covers a change of
+Claude's, with four differences: a permission for files covers a change of
 several only when it covers **each** of them; a permission for a project covers
-a command that runs in that project, wherever the conversation is; and an ask
-for **more access** is always asked, dangerous when a folder it names holds a
-sensitive place. A question nobody answers, or that this build does not know,
-is refused.
+a command that runs in that project, wherever the conversation is; a site its
+commands want to reach is a permission of its own (`Network`), not the one for
+reading web pages; and an ask for **more access** is always asked, dangerous
+when a folder it names holds a sensitive place. A question nobody answers, or
+that this build does not know, is refused.
 
 **Agents** a conversation starts work in threads of their own, which show
 nowhere. What one asks is a card of its conversation (*Asked by a subagent*),
@@ -223,7 +224,7 @@ with the conversation, when ChatGPT is turned off, and with Mother Claude.
 | ChatGPT has | It does not have |
 |---|---|
 | `session_list`, `session_read`, `session_send`, `session_ask`, `session_start` | `machine_*` (the person's other computers) |
-| `browser_*`: the person's browser, through the extension | `task_*`, `team_*`, but a worker's ones while it is a role of a team |
+| `browser_*`: the person's browser, through the extension; `page_read`: a public page without it ([BROWSER.md](BROWSER.md#13-public-pages-without-your-browser)), asked on a card unless the conversation may do everything or a permission for web pages covers it | `task_*`, `team_*`, but a worker's ones while it is a role of a team |
 | `image_save`: a picture it made, as a file | `image_create`: it draws itself |
 | `mc_ping`, `mc_session` | |
 

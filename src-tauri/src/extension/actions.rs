@@ -118,28 +118,12 @@ fn no_session() -> ToolError {
     )
 }
 
-/// How a session reads a page anybody may read while no browser of the user's
-/// is there: with the one this computer has (`chromium`), without a window and
-/// in a profile of its own, which is signed in nowhere. A session's own command
-/// like any other: nothing here runs it. Nothing without such a browser.
-fn without_a_window(chromium: Option<(&str, std::path::PathBuf)>) -> String {
-    let Some((name, program)) = chromium else {
-        return String::new();
-    };
-    format!(
-        " A page anybody may read needs no browser of theirs: {name} here reads one without a \
-         window, signed in nowhere, once its scripts have run: \"{}\" --headless --disable-gpu \
-         --no-first-run --use-mock-keychain --user-data-dir=<a new, empty folder> \
-         --virtual-time-budget=9000 --dump-dom <address>, or --screenshot=<file.png> \
-         --window-size=1280,2400 in place of --dump-dom.",
-        program.display()
-    )
-}
-
 /// No browser to use, with how the user fixes it, and what needs none.
 pub fn no_browser(state: &AppState) -> ToolError {
-    let platform = crate::claude::browser::Platform::current();
-    let alone = without_a_window(state.opener.installed().chromium(platform));
+    let alone = match state.pages.can_read() {
+        true => " A page anybody may read needs no browser of theirs: page_read reads it.",
+        false => "",
+    };
     let paired: Vec<String> = state
         .extension
         .browsers
@@ -2254,16 +2238,6 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_page_anybody_may_read_needs_no_paired_browser() {
-        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-        let says = without_a_window(Some(("Google Chrome", chrome.into())));
-        assert!(says.starts_with(" A page anybody may read"), "{says}");
-        let runs = format!("\"{chrome}\" --headless");
-        assert!(says.contains(&runs) && says.contains("--dump-dom <address>"));
-        assert_eq!(without_a_window(None), "");
-    }
 
     #[test]
     fn errors_are_readable() {

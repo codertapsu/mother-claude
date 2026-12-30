@@ -213,6 +213,8 @@ pub struct Inner {
     /// Claude Code's temporary files (`claude::temp`): where a delete looks
     /// for a conversation's, nowhere until the app switches it on.
     pub claude_temp: crate::claude::temp::Temp,
+    /// Public web pages, read out of sight (`page_read`).
+    pub pages: crate::pages::Pages,
 }
 
 impl std::fmt::Debug for Inner {
@@ -311,6 +313,7 @@ impl Inner {
             chatgpt: crate::chatgpt::ChatGpt::load(data_dir),
             autostart: crate::autostart::Autostart::default(),
             claude_temp: crate::claude::temp::Temp::default(),
+            pages: crate::pages::Pages::default(),
             auth,
         })
     }

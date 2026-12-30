@@ -1716,6 +1716,69 @@ the `browser_*` tools are `extension::mcp`). Invariants:
   own Stops only, a desktop notice); other sessions acting in those
   browsers need approval meanwhile.
 
+## Public pages without the browser (docs/BROWSER.md §13)
+
+`page_read` (`src-tauri/src/pages/`), for Claude's sessions and ChatGPT's
+conversations. Invariants:
+
+- **Nothing of the person's**: Chrome, Edge, Brave or Chromium of this computer
+  starts for one call (`pages::chrome`), without a window, in a new, empty profile
+  that goes with it (`folder`: `<app data>/pages/<id>`, on a Mac among the
+  temporary files, since a profile in Application Support leaves a folder in
+  Caches), with an environment of the names in `KEPT_ENV` alone. It is told what
+  to do over two pipes (`--remote-debugging-pipe`; handles it inherits on
+  Windows), never over a port. It asks Google nothing of its own (`BEGINS`,
+  `WITHOUT`): look with `--log-net-log` when a new Chrome may.
+  Nothing of the system's opens for a page: the profile begins (`BEGINS`) with a
+  handler for `mailto:` that leads nowhere (Chrome would start the mail program
+  without a word), a key or a fingerprint is asked of nobody (`WebAuthn.enable`),
+  `print()` does nothing. It says what it is: never change its user agent to pass
+  for a person.
+- **Public addresses only** (`pages::gate`): its one way out
+  (`--proxy-server`, also for loopback) is a proxy of ours for that call, which
+  looks names up itself, connects to the address it judged
+  (`push::endpoint::is_public_ip`, and none of this computer's own network, where
+  with IPv6 everything has a public address: `elsewhere`), and says which hosts it
+  kept shut. The browser is sent nowhere before the gate has seen it come through
+  (`through`: an administrator's proxy goes before ours). A page without
+  encryption gets one request for each connection, and nothing a server says to a
+  proxy is passed on (`once`: Windows would answer it with who is signed in).
+  Never give that browser another way out, nor this tool a list of exceptions.
+- **One site for each call** (`cdp::Stay`): the page's own frame stays on the site
+  it was asked for (`www.` or not), stopped before the next one hears of it, and
+  nothing is loaded ahead of time (`BEGINS`); the session is told where it leads.
+  Hosts of the same owner's domain may send it back at once (`Way::Around`:
+  `idp.nature.com`; their answer is looked at before it is let through, and one
+  that the address itself names, as `google.com/url?q=` does, is another site).
+  Whose a domain is the browser says (`read::owner_of`): never a list of ours.
+  What is read is of that site or not handed over. The permissions for web pages
+  are for one site each.
+- **When a page is there** (`read::settled`): nothing more on its way
+  (`networkIdle`); the last one or two things are waited for `patience`, and the
+  answer says that something may be missing. A picture has a time of its own: a
+  page that was stopped before it showed anything is never drawn, and its text is
+  not lost for that. After a change there: the by-hand site has pages whose
+  content comes late, never, or by way of another address.
+- **A page decides how much it says**: a message has a size (`MESSAGE_MAX`), and of
+  what happens in the browser only what `settled` waits for is kept (`EVENTS`), up
+  to a size. Never `Network.enable`: it tells every address a page asks for.
+- **It reads** (`pages::read`): the extension's own reader, bundled by
+  `npm run page-reader:build` into `assets/page-reader.js` (checked in;
+  `test:release` says when it is out of date), runs in a world of its own that
+  the page's scripts do not reach. Its source is in `scripts/page-reader`, never
+  under `extension/src`: every file there changes the released extension's zip.
+  No click, no typing, no download, every dialog hears no.
+- **Asked as a web page is**: Claude Code asks for its sessions, and
+  `rules::family_of` makes it one of `WebFetch`, so a permission for web pages
+  covers both; a ChatGPT conversation raises that card itself unless it has
+  `Access::Full`. (What its commands reach is another permission, `Network`.) The
+  activity holds the address without its query, the audit only its site.
+- **Tests never start a browser**: one is looked for only once `lib.rs` called
+  `pages.enable_for_real()`; they name a stand-in that speaks the protocol
+  (`read::tests::browser`). After a change to how it is started or read, by hand
+  on both systems, for each browser they have: `cargo test --lib -- --ignored
+  the_browser_here`.
+
 ## Your other computers: Machines (docs/PLAN-MACHINES.md)
 
 `src-tauri/src/machines/`. Shipped in v0.11.0 (pairing and setup, seeing and

@@ -24,7 +24,7 @@ use super::format::noun;
 use super::target::{Me, Target};
 use super::APPROVAL_TIMEOUT;
 use crate::claude::model::{
-    Assistant, GrantOffer, PendingItem, PendingKind, PendingSource, RuleKind, TalkWith,
+    Assistant, GrantOffer, PendingItem, PendingKind, PendingSource, ResolvedBy, RuleKind, TalkWith,
 };
 use crate::mcp::ToolError;
 use crate::pending::{self, rules, WaitEnd};
@@ -366,26 +366,23 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
         Action::Picture => "this picture",
     };
     Ok(Allowed {
-        by: ask(state, item(&c), what).await?,
+        by: ask(state, item(&c), what).await?.and_then(|by| by.name),
         rule: None,
         dangerous,
     })
 }
 
-/// Raise a card and wait for a person: who allowed it. `what` it is about,
-/// for a refusal.
+/// Raise a card and wait for a person: who allowed it, or which permission of
+/// theirs. `what` it is about, for a refusal.
 pub(crate) async fn ask(
     state: &AppState,
     card: PendingItem,
     what: &str,
-) -> Result<Option<String>, ToolError> {
+) -> Result<Option<ResolvedBy>, ToolError> {
     let (guard, rx) = pending::raise(state, card).await;
     let id = guard.id().to_string();
     match pending::wait_end(rx, APPROVAL_TIMEOUT).await {
-        WaitEnd::Decided(d) if d.is_allow() => {
-            let answer = state.pending.resolution(&id);
-            Ok(answer.and_then(|r| r.by).and_then(|b| b.name))
-        }
+        WaitEnd::Decided(d) if d.is_allow() => Ok(state.pending.resolution(&id).and_then(|r| r.by)),
         WaitEnd::Decided(d) => {
             let note = d
                 .message

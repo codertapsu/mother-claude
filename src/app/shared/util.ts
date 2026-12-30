@@ -13,6 +13,7 @@ import {
 } from '../core/models';
 import { CHATGPT_ACCESS, chatGptEffort } from '../core/chatgpt';
 import { locale, tr } from '../core/i18n/i18n';
+import { shownAs } from '../core/page-read';
 import { tildePath } from '../core/paths';
 
 /** Tones map to the theme's status colours (see styles.scss). */
@@ -522,6 +523,7 @@ const SALIENT_ARGS: Record<string, string[]> = {
   Glob: ['pattern'],
   WebFetch: ['url'],
   WebSearch: ['query'],
+  Network: ['url'],
   Task: ['description'],
   Agent: ['description'],
   TodoWrite: [],
@@ -532,7 +534,7 @@ const SALIENT_ARGS: Record<string, string[]> = {
 export function toolSummary(name: string, input: unknown, max = 160): string {
   if (input == null || typeof input !== 'object') return '';
   const rec = input as Record<string, unknown>;
-  const keys = SALIENT_ARGS[name];
+  const keys = SALIENT_ARGS[shownAs(name)];
   if (keys?.length === 0) return '';
   const parts = keys
     ?.map((k) => rec[k])

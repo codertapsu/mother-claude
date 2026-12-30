@@ -57,6 +57,8 @@
 //! SHA-256 — never the text.
 
 mod approve;
+/// Raise a card and wait for a person: who allowed it.
+pub(crate) use approve::ask as ask_person;
 mod format;
 pub mod later;
 mod picture;
@@ -259,9 +261,12 @@ pub fn crosses(item: &PendingItem) -> bool {
 
 /// Whether a tool is in the list a session asks for now.
 pub fn listed(state: &AppState, tool: &str) -> bool {
-    tool != IMAGE_TOOL
-        || state.chatgpt.is_on()
-        || crate::chatgpt::elsewhere::any(state, crate::chatgpt::elsewhere::Use::Picture)
+    use crate::chatgpt::elsewhere;
+    match tool {
+        IMAGE_TOOL => state.chatgpt.is_on() || elsewhere::any(state, elsewhere::Use::Picture),
+        crate::pages::TOOL => state.pages.can_read(),
+        _ => true,
+    }
 }
 
 // ─── the tools ─────────────────────────────────────────────────────────────────

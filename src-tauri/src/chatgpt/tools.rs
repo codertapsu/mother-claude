@@ -159,6 +159,7 @@ pub fn offers(tool: &str) -> bool {
                 | "session_ask"
                 | "session_start"
                 | crate::mcp::sessions::SAVE_TOOL
+                | crate::pages::TOOL
         )
 }
 
@@ -181,9 +182,11 @@ Claude, or of a project one of them works on: a Claude Code session knows its pr
 ask it for facts instead of guessing them. Mother Claude may ask the user first; when they say \
 no, do not try another way.
 
-Its browser_ tools work in the user's own browser, signed in as the user, in a tab group of this \
-conversation: use them for anything on a website that searching the web does not answer. There is \
-no other browser here. The user decides per site what may be done, and can stop it at any time.
+page_read opens a public web page out of sight, in a browser that is signed in nowhere, and gives \
+you what it says once its scripts have run, and a picture of it. The browser_ tools work in the \
+user's own browser, signed in as the user, in a tab group of this conversation: use them for \
+anything on a website that neither searching the web nor page_read answers. There is no other \
+browser here. The user decides per site what may be done, and can stop it at any time.
 
 A picture you make stays in this conversation. When it is wanted as a file, in the project or \
 for another session, save it there with image_save.
@@ -302,7 +305,8 @@ mod tests {
         // Every tool it names is there, and is one it is offered.
         let named = ["list", "read", "ask", "send", "start"].map(|t| format!("session_{t}"));
         let tools = crate::mcp::registry();
-        for tool in named.into_iter().chain(["image_save".to_string()]) {
+        let others = ["image_save", "page_read"].map(String::from);
+        for tool in named.into_iter().chain(others) {
             assert!(ABOUT.contains(&tool) && offers(&tool), "{tool}");
             assert!(tools.get(&tool).is_some(), "{tool}");
         }

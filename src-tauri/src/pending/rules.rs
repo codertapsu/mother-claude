@@ -2,7 +2,8 @@
 //!
 //! A rule names a kind of action — a session's tool call (a tool family:
 //! `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit),
-//! `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact
+//! `Read` (Read, Glob, Grep, LS), `WebFetch` (and `page_read`), `WebSearch`,
+//! `Network` (what a ChatGPT conversation's commands reach), or one exact
 //! tool), a command a session runs on another computer, a task it hands to
 //! one, talking to other sessions (`session_read`, `session_send`,
 //! `session_ask`, `session_start`) — and where it applies: one session,
@@ -51,6 +52,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::chatgpt::approvals::NETWORK;
 use crate::claude::model::{
     GrantOffer, PatternKind, PendingItem, PendingKind, PendingSource, RuleKind, RuleScope,
 };
@@ -196,9 +198,11 @@ fn now() -> i64 {
 // ─────────────────────────────── what a rule names ───────────────────────────────
 
 /// The family a tool's calls belong to — what a rule for it names: the
-/// file-changing tools are one, the file-reading ones another.
+/// file-changing tools are one, the file-reading ones another; and a web page is
+/// one, whichever way it is read.
 pub fn family_of(tool: &str) -> &str {
     match tool {
+        page if crate::pages::is_tool(page) => "WebFetch",
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "Edit",
         "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" => "Read",
         other => other,
@@ -215,15 +219,15 @@ pub fn pattern_kind(kind: RuleKind, tool: Option<&str>) -> Option<PatternKind> {
         RuleKind::Tool => match tool? {
             "Bash" | "PowerShell" => Some(PatternKind::Command),
             "Edit" | "Read" => Some(PatternKind::Path),
-            "WebFetch" => Some(PatternKind::Domain),
+            "WebFetch" | NETWORK => Some(PatternKind::Domain),
             _ => None,
         },
     }
 }
 
-/// The host of a URL, lower case, without a trailing dot.
+/// The host of a URL (`docs.rs/tokio` is one), lower case, without a trailing dot.
 fn host_of(url: &str) -> Option<String> {
-    let u = url::Url::parse(url.trim()).ok()?;
+    let u = url::Url::parse(&crate::pages::in_full(url)).ok()?;
     let h = u.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     (!h.is_empty()).then_some(h)
 }
@@ -243,7 +247,7 @@ pub fn subject_of(tool: &str, input: &Value) -> Option<String> {
         "Read" => s("file_path")
             .or_else(|| s("notebook_path"))
             .or_else(|| s("path")),
-        "WebFetch" => s("url").and_then(|u| host_of(&u)),
+        "WebFetch" | NETWORK => s("url").and_then(|u| host_of(&u)),
         _ => None,
     }
 }
@@ -526,6 +530,7 @@ pub fn what(kind: RuleKind, tool: Option<&str>, machine_name: &str) -> String {
             "Edit" => "file edits".into(),
             "Read" => "file reads".into(),
             "WebFetch" => "web pages".into(),
+            NETWORK => "sites its commands reach".into(),
             "WebSearch" => "web searches".into(),
             other => format!("{other} calls"),
         },

@@ -16,6 +16,7 @@
 
 import { computerNoun, tr } from './i18n/i18n';
 import type { GrantKind, GrantOffer, GrantScope, PatternKind } from './models';
+import { shownAs } from './page-read';
 
 /** A remembered answer (`GET /api/permissions`). */
 export interface PermissionRule {
@@ -192,14 +193,14 @@ export interface GrantTarget {
 }
 
 /** The tools a permission names by what they do. */
-export type ToolFamily = 'shell' | 'edit' | 'read' | 'fetch' | 'search' | 'other';
+export type ToolFamily = 'shell' | 'edit' | 'read' | 'fetch' | 'search' | 'network' | 'other';
 
 /** What a tool does, as a permission says it: run commands (Bash,
  * PowerShell), change files (Edit, Write, MultiEdit, NotebookEdit), read
- * them (Read, Glob, Grep, LS), fetch pages, search the web, or anything
- * else (by its name). */
+ * them (Read, Glob, Grep, LS), fetch pages, search the web, reach a site from
+ * a command (ChatGPT's), or anything else (by its name). */
 export function familyOf(tool: string | undefined): ToolFamily {
-  switch (tool) {
+  switch (tool && shownAs(tool)) {
     case 'Bash':
     case 'PowerShell':
       return 'shell';
@@ -217,6 +218,8 @@ export function familyOf(tool: string | undefined): ToolFamily {
       return 'fetch';
     case 'WebSearch':
       return 'search';
+    case 'Network':
+      return 'network';
     default:
       return 'other';
   }
@@ -243,6 +246,8 @@ export function anyOf(t: GrantTarget): string {
       return tr('Fetching any web page');
     case 'search':
       return tr('Any web search');
+    case 'network':
+      return tr('Commands reaching any site');
     default:
       return tr('Every use of {tool}', { tool });
   }
@@ -267,6 +272,8 @@ export function matchingOf(t: GrantTarget & { patternKind?: PatternKind }): stri
       return tr('Fetching pages on');
     case 'search':
       return tr('Web searches on');
+    case 'network':
+      return tr('Commands reaching');
     default:
       break;
   }

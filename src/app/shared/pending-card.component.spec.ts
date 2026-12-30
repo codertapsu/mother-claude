@@ -203,6 +203,9 @@ describe('PendingCardComponent', () => {
       await useLanguage('vi');
       expect(pendingTitle('ChatGPT wants to change 3 files')).toBe('ChatGPT muốn sửa 3 tệp');
       expect(pendingTitle('ChatGPT wants to reach docs.rs')).toBe('ChatGPT muốn truy cập docs.rs');
+      expect(pendingTitle('ChatGPT wants to read a web page')).toBe(
+        'ChatGPT muốn đọc một trang web',
+      );
       expect(pendingTitle('ChatGPT wants to type into a command that runs')).toBe(
         'ChatGPT muốn nhập vào một lệnh đang chạy',
       );

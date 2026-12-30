@@ -429,6 +429,7 @@ const LIFECYCLE: Record<string, string> = {
   'lease.close': 'Stopped using the browser',
   stop: 'Stopped by you',
   download: 'Download started',
+  page_read: 'Read a public page, without your browser',
 };
 
 /** One activity line: "Clicked · github.com/issues". */

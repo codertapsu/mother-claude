@@ -80,6 +80,19 @@ fn tools_belong_to_families_and_each_says_what_its_patterns_name() {
         subject_of("WebFetch", &json!({"url": "https://Docs.RS./tokio/latest"})).as_deref(),
         Some("docs.rs")
     );
+    // However its address is written, and whichever way it is read.
+    let page = "mcp__plugin_mother-claude_mc__page_read";
+    for url in ["docs.rs/tokio", " https://docs.rs"] {
+        assert_eq!(
+            subject_of(page, &json!({ "url": url })).as_deref(),
+            Some("docs.rs")
+        );
+    }
+    assert_ne!(family_of("Network"), family_of(page));
+    assert_eq!(
+        pattern_kind(RuleKind::Tool, Some("Network")),
+        Some(PatternKind::Domain)
+    );
     assert_eq!(
         subject_of("Write", &json!({"file_path": "/a/b.rs", "content": "x"})).as_deref(),
         Some("/a/b.rs")

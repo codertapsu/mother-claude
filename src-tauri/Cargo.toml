@@ -114,6 +114,9 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 # IPv6, default ports) and the server-side redaction of what it reads. Both
 # are already in the dependency graph.
 url = "2.5.9"
+# What an address holds inside itself, however often it is encoded (`page_read`);
+# `url` has it already.
+percent-encoding = "2.3.2"
 regex = "1.13.2"
 # Machines (docs/PLAN-MACHINES.md): this user's computers, paired by key and
 # joined by QUIC — direct on the LAN, hole-punched or relayed across networks

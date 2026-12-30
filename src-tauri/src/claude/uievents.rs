@@ -124,6 +124,7 @@ pub fn tool_summary_in(name: &str, input: Option<&Value>, cwd: Option<&str>) -> 
         "Agent" | "Task" => get("description"),
         "Workflow" => get("name").or_else(|| get("workflow")),
         "WebFetch" => get("url"),
+        page if crate::pages::is_tool(page) => get("url"),
         "WebSearch" => get("query"),
         "Skill" => get("skill").or_else(|| get("name")),
         "Monitor" => get("description").or_else(|| get("command")),

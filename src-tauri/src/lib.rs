@@ -19,6 +19,7 @@ pub mod leftovers;
 pub mod machines;
 pub mod mcp;
 pub mod orchestration;
+pub mod pages;
 pub mod pending;
 pub mod permissions;
 pub mod persist;
@@ -380,6 +381,9 @@ pub fn run() {
     app_state.extensions.reads.enable_for_real();
     // Claude Code is asked for its list of models (never in a test).
     app_state.model_list.enable_for_real();
+    // Public pages are read in this computer's own browser, out of sight (a
+    // test names a stand-in).
+    app_state.pages.enable_for_real();
     // A deleted conversation's temporary files go too (tests name their own).
     app_state.claude_temp.enable_for_real();
     let in_tray = std::env::args().any(|a| a == autostart::TRAY_ARG);

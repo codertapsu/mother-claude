@@ -395,6 +395,53 @@ you sign in* is audited too (`app.autostart`).
 - Tokens, certificates and keys are created at runtime in the app data dir and
   are **never committed** (`.gitignore` excludes `*.pem`, `*.key`, `*.token`).
 
+## Reading public pages
+
+`page_read` ([BROWSER.md](docs/BROWSER.md#13-public-pages-without-your-browser))
+starts the Chrome, Edge, Brave or Chromium of this computer without a window,
+for one page:
+
+- **Nothing of yours**: a new, empty profile (0700, in the app data dir, on a Mac
+  among your temporary files), signed in nowhere and deleted after the call, its
+  cache with it. It clicks and types nothing, keeps no download, and answers every
+  dialog with no. Nothing of the system's opens for a page either: not your mail
+  program, no prompt for a key or a fingerprint, no print window.
+- **Nothing of its own**: what Chrome asks Google when it starts is switched off,
+  and so is Safe Browsing, which would look up there what is read. There is no
+  sign-in and no download in it to protect. (Where only Edge is installed, it asks
+  Microsoft some things when it starts, but the proxy keeps SmartScreen shut, so
+  not which page is read.)
+- **Public addresses only**: its only way out is a proxy of Mother Claude's on
+  `127.0.0.1`, open for that one call, which looks up each name itself and
+  connects to public addresses alone (the check push endpoints go through). So no
+  page, redirect or script of one reaches this computer or its network, and a
+  name that changes its address in between changes nothing. With IPv6 what is at
+  home has public addresses, too: those of this computer's own network (its /56;
+  its /24 where it has a public IPv4 address) are kept shut as well. Your
+  router's own public address cannot be told from any other.
+- **No way past it**: the browser is sent nowhere before the proxy has seen it
+  come through; where an administrator gave it another way to the web, no page is
+  opened. Calls between browsers (WebRTC) go through the proxy or not at all.
+- **Nobody learns who you are**: a server that plays the browser's proxy (`407`)
+  is not heard, and no site gets the Windows sign-in of this computer.
+- **One site at a time**: a page that sends its visitors on to another site is
+  not followed, and none is loaded ahead of time. The session hears the address
+  and asks for it by name, so a permission for one site reads no other. On its
+  way a page may be sent through other hosts of the same domain, by the browser's
+  own list of domains (`idp.example.org` looks who comes to `www.example.org`):
+  only by ones that send it on without a page of their own, and never by one that
+  the address itself names, so that a link which passes its visitors on carries
+  nothing past a permission. (What a page shows inside itself is part of it: a
+  picture of it has frames of other sites, too.)
+- It is told what to do over two pipes that only Mother Claude holds, never over
+  a debugging port that others on this computer could use.
+- It gets none of Mother Claude's environment but what a program needs to start:
+  no token, no key, no proxy.
+- A page's text is untrusted input to the model. Claude Code asks for the tool as
+  the session's permission mode says; a ChatGPT conversation asks on a card,
+  unless it may do everything. The activity holds the page's address without its
+  query, the audit log only its site.
+
 ## Claude accounts
 
 [ACCOUNTS.md](docs/ACCOUNTS.md) §7 in short:

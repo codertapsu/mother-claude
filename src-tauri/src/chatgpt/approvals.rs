@@ -31,6 +31,11 @@ use crate::state::AppState;
 /// permission answers it (`pending::rules`).
 pub const ACCESS: &str = "Access";
 
+/// The name on the card of a site its commands want to reach: a permission of
+/// its own, as the one for web pages is for reading them alone
+/// (`pending::rules`).
+pub const NETWORK: &str = "Network";
+
 /// Files a small card names; the full one shows them all.
 const NAMED_MAX: usize = 5;
 /// Changed lines one card shows, over all its files; it says how many more
@@ -254,7 +259,7 @@ fn item_for(
                     PendingKind::Permission,
                     format!("ChatGPT wants to reach {host}"),
                 );
-                item.tool_name = Some("WebFetch".into());
+                item.tool_name = Some(NETWORK.into());
                 item.input = Some(json!({
                     "url": format!("https://{host}/"), "description": reason,
                 }));
@@ -751,6 +756,8 @@ mod tests {
         );
         assert_eq!(item.title, "ChatGPT wants to reach docs.rs");
         assert_eq!(item.input.unwrap()["url"], "https://docs.rs/");
+        // (No permission to read web pages answers it.)
+        assert_eq!(item.tool_name.as_deref(), Some("Network"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Mother Claude's MCP server (docs/PLAN-BROWSER-AND-TEAMS.md §5.4): the tools
-//! Claude Code sessions call — the browser (`browser_*`), the task board and
-//! teams (`task_*`, `team_*`), the user's other computers (`machine_*`,
+//! Claude Code sessions call — the browser (`browser_*`), public web pages
+//! without it (`page_read`, [`crate::pages`]), the task board and teams
+//! (`task_*`, `team_*`), the user's other computers (`machine_*`,
 //! docs/PLAN-MACHINES.md Phase 4), the user's other sessions (`session_*`,
 //! [`sessions`]) and Mother Claude itself (`mc_*`).
 //!
@@ -303,6 +304,7 @@ pub fn registry() -> Registry {
     crate::orchestration::mcp::register(&mut r);
     crate::orchestration::proposals::register(&mut r);
     crate::machines::work::mcp::register(&mut r);
+    crate::pages::register(&mut r);
     sessions::register(&mut r);
     r
 }

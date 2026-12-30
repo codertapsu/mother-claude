@@ -1,0 +1,5 @@
+{
+  "extends": "../../extension/tsconfig.json",
+  "compilerOptions": { "types": ["chrome"] },
+  "include": ["*.ts"]
+}

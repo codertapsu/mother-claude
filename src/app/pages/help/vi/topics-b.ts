@@ -617,6 +617,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'cửa sổ ẩn danh',
       'inprivate',
       'cửa sổ',
+      'trang công khai',
+      'trang web công khai',
     ],
     sections: [
       {
@@ -750,6 +752,17 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Thẻ sẽ vào nhóm thẻ của phiên ngay trong cửa sổ của thẻ đó, kể cả cửa sổ ẩn danh. Về sau, nhấn **Tell it what to do** trên ô của phiên để gửi thêm.',
           'Phiên nhận lời bạn viết và trang web (chỉ địa chỉ gốc), không bao giờ nhận tiêu đề hay đường dẫn của trang.',
           'Phiên chạy mà không hỏi xin quyền chỉ nhận chỉ dẫn từ ứng dụng máy tính.',
+        ],
+      },
+      {
+        heading: 'Trang công khai, không cần trình duyệt của bạn',
+        points: [
+          'Trang ai cũng đọc được thì không cần trình duyệt đã ghép nối: Chrome, Edge, Brave hoặc Chromium trên máy tính này mở trang đó mà không hiện cửa sổ, trong một hồ sơ trống, không đăng nhập ở đâu cả và bị xóa ngay sau đó. Phiên nhận được nội dung của trang sau khi các script của trang đã chạy, và cả ảnh của trang khi cần xem.',
+          'Cách này chỉ để đọc. Với những gì nằm sau bước đăng nhập, hoặc khi cần nhấp và nhập, phiên dùng trình duyệt của bạn như ở trên.',
+          'Chỉ mở các địa chỉ công khai, không bao giờ mở thứ gì trên máy tính hay mạng trong nhà của bạn.',
+          'Trang chuyển khách sang một trang web khác thì không tự động được đi theo: phiên phải yêu cầu cả địa chỉ đó. Nhờ vậy, những gì bạn cho phép với một trang web chỉ có hiệu lực với trang web đó.',
+          'Claude Code hỏi bạn trước, theo chế độ quyền của phiên. **Cho phép và ghi nhớ…** trên thẻ đó cho phép đọc trang web: trang này hoặc mọi trang, cho phiên, dự án của phiên hoặc mọi thứ trên máy tính này. Cuộc trò chuyện ChatGPT cũng hỏi như vậy.',
+          '**Hoạt động** liệt kê từng trang đã đọc theo cách này bằng địa chỉ, không bao giờ ghi nội dung của trang.',
         ],
       },
       {
@@ -1732,7 +1745,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     summary:
       'Công cụ riêng của Mother Claude cho các phiên của bạn: trình duyệt, bảng tác vụ và nhiều thứ khác.',
     intro:
-      'Mother Claude cấp cho mọi phiên Claude Code trên máy tính của bạn các công cụ riêng: trình duyệt, bảng tác vụ của nhóm, các nhóm, các máy tính khác của bạn (`machine_run` và các công cụ đi kèm), các phiên khác của bạn (`session_ask` và các công cụ đi kèm), và chính Mother Claude. Phiên thấy chúng dưới tên `mcp__plugin_mother-claude_mc__<tool>`.',
+      'Mother Claude cấp cho mọi phiên Claude Code trên máy tính của bạn các công cụ riêng: trình duyệt, trang web công khai không cần trình duyệt của bạn (`page_read`), bảng tác vụ của nhóm, các nhóm, các máy tính khác của bạn (`machine_run` và các công cụ đi kèm), các phiên khác của bạn (`session_ask` và các công cụ đi kèm), và chính Mother Claude. Phiên thấy chúng dưới tên `mcp__plugin_mother-claude_mc__<tool>`.',
     keywords: ['công cụ', 'máy chủ MCP', 'dịch vụ', 'bật công cụ', 'tắt công cụ'],
     sections: [
       {
