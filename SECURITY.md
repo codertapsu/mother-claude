@@ -572,7 +572,10 @@ This is what a team adds.
   worktree of its own a role may also change and delete what git ignores
   there, its own runs' output — never what sets up Claude Code, git or a
   shell, a file whose name usually holds a secret, or what a link leads out
-  of it to. A write by a script, a build tool or git is not seen.
+  of it to. Every role may move and delete the files a run on another
+  computer brought into its project (`.mother-claude/artifacts/<run>/`, which
+  git ignores), but nothing outside that a link there leads to. A write by a
+  script, a build tool or git is not seen.
 - **Commands nobody approves at each run.** A template may have Mother
   Claude run its gate and checks: on each finished task, in the role's own
   worktree, and on a goal's whole change, in a folder of Mother Claude's own
@@ -649,9 +652,13 @@ This is what a team adds.
   diffs and deliverables. It writes only refs and branches of its own
   (`refs/mother-claude/…`, `mother-claude/…`) and registers worktrees that
   live in its data dir, with git run from an argument list and a private,
-  empty hooks folder. An application of several repositories is put together
-  in a repository of its own that borrows their objects and writes nothing
-  to them.
+  empty hooks folder. What a role leaves uncommitted in a folder it shares is
+  kept in commits under such a ref (`refs/mother-claude/work/<team>/<role>`),
+  so that its review can read it: the role's own files alone, and of one whose
+  name usually holds a secret only that it changed. They are on no branch, a
+  plain `git push` leaves them out, and the ref goes with the team. An
+  application of several repositories is put together in a repository of its own
+  that borrows their objects and writes nothing to them.
 
 ## ChatGPT beside Claude
 
