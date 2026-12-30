@@ -3826,6 +3826,7 @@ dependencies = [
  "libc",
  "notify",
  "notify-debouncer-full",
+ "png",
  "portable-pty",
  "qrcode",
  "rcgen",

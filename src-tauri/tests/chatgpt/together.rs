@@ -716,6 +716,13 @@ async fn it_works_in_the_persons_browser_by_the_same_rules() {
     );
 }
 
+/// The size of the PNG a tool answered (`path`): its header says it.
+fn size_of(answer: &Value) -> (u32, u32) {
+    let file = std::fs::read(answer["path"].as_str().unwrap()).unwrap();
+    let at = |i: usize| u32::from_be_bytes(file[i..i + 4].try_into().unwrap());
+    (at(16), at(20))
+}
+
 #[tokio::test]
 async fn a_claude_session_gets_a_picture_into_its_folder() {
     let t = Test::on(json!({ "config": { "mcp_servers": { "github": {} } } })).await;
@@ -791,6 +798,13 @@ async fn a_claude_session_gets_a_picture_into_its_folder() {
     assert_eq!(v["file"], "social/post/launch-day-2.png", "{v}");
     assert!(!t.st.chatgpt.is_needed(), "Codex may end again");
 
+    // Of a certain size: drawn in its proportions, and the file has it exactly.
+    let args = json!({ "prompt": "[picture A sail]", "name": "sail", "size": "120 x 63" });
+    let v = draw(args).await.unwrap()["structuredContent"].clone();
+    assert_eq!(size_of(&v), (120, 63), "{v}");
+    let said = t.last_call("turn/start")["input"][0]["text"].to_string();
+    assert!(said.contains("landscape, 120 by 63 pixels"), "{said}");
+
     // None made: why, in ChatGPT's words.
     let out = draw(json!({ "prompt": "[say I can't draw that.]" }))
         .await
@@ -859,9 +873,16 @@ async fn a_picture_it_made_becomes_a_file_where_it_may_write() {
     let over = r#"image_save {"name": "kite_v2", "folder": "art", "replace": true}"#;
     assert_eq!(t.tool_json(&id, over).await["file"], "art/kite_v2.png");
     assert_eq!(std::fs::read_dir(cwd.join("art")).unwrap().count(), 2);
+    // In the size it is needed in, whatever ChatGPT made.
+    let sized = r#"image_save {"name": "cover", "folder": "art", "size": "64x32"}"#;
+    let v = t.tool_json(&id, sized).await;
+    assert_eq!(size_of(&v), (64, 32), "{v}");
+    let told = v["size"].as_str().unwrap();
+    assert!(told.starts_with("64x32: made from "), "{told}");
     for (args, code) in [
         (r#"{"which": 3}"#, "no_picture"),
         (r#"{"which": 0}"#, "invalid_arguments"),
+        (r#"{"size": "large"}"#, "invalid_arguments"),
         (r#"{"folder": "../out"}"#, "invalid_folder"),
     ] {
         let out = t.calls_tool(&id, &format!("image_save {args}")).await;

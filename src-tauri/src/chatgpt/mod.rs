@@ -24,6 +24,7 @@ pub mod bring;
 pub mod draw;
 pub mod elsewhere;
 pub mod events;
+pub mod fit;
 pub mod home;
 pub mod images;
 pub mod install;

@@ -254,7 +254,7 @@ sessions there are, and gets their names, never their folders. Nor does an
 error name to it a session, a project, a computer or a folder it did not name
 itself.
 
-**Pictures for Claude** (`image_create {prompt, references?, folder?, name?}`,
+**Pictures for Claude** (`image_create {prompt, references?, folder?, name?, size?}`,
 `chatgpt/draw.rs`, `mcp/sessions/picture.rs`): ChatGPT makes one picture in a
 conversation that is kept nowhere, with Codex's read-only sandbox, none of its
 tools that run a command or look at a file (`shell_tool`, `unified_exec`,
@@ -268,7 +268,7 @@ its role may write. The tool is listed only while ChatGPT is turned on here or
 can be used on another computer ("From your other computers"). Codex keeps the
 picture in its own folder too. A picture nobody waits for any more is stopped.
 
-**Its own pictures as files** (`image_save {name?, folder?, which?, replace?}`,
+**Its own pictures as files** (`image_save {name?, folder?, which?, replace?, size?}`,
 `mcp/sessions/picture.rs`). A picture ChatGPT makes is in its conversation and in
 Codex's folder; this puts it into the conversation's folder, for the project or
 for another session: the newest unless `which` says another, never over a file
@@ -276,6 +276,17 @@ unless `replace` does. It is a change of a file like any other: a conversation
 that works in its folder saves without asking, one that only reads there asks on
 a card, and a team's guard answers for a role — each about the very name it is
 saved under, a free one when the one asked for is taken.
+
+**At an exact size** (`size` of either, such as `1200x630`; `chatgpt/fit.rs`).
+ChatGPT chooses a size near the one it is asked for, and a post, a cover or a
+page takes exactly one. The picture (a PNG, its sides up to 4096) is scaled, its
+proportions kept, until it covers that size, and what stands over is cut off,
+half on each side; the answer says from what size it was made, how much it was
+scaled and what was cut off. `image_create` also asks ChatGPT for those
+proportions, so that little is. A file written anew no longer carries what
+ChatGPT signs its pictures with (Content Credentials), so it says itself that it
+was made by AI (the IPTC's `trainedAlgorithmicMedia`, as XMP). One that has the
+size already stays as it is.
 
 **In a team** ([TEAMS.md](TEAMS.md#who-runs-a-role)) ChatGPT can run any role but
 the lead: its conversation changes only its role's own files, and has a worker's

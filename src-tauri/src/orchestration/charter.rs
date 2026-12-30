@@ -1260,7 +1260,8 @@ impl Charter<'_> {
             "- Change files with apply_patch, never with a command: your commands can read here \
              and change nothing. {GIT_IN_A_SANDBOX} Mother Claude looks at each change: one to \
              your files goes through by itself, one elsewhere is refused, and it tells you why. A \
-             picture you make becomes a file of yours with image_save, in the same turn.\n"
+             picture you make becomes a file of yours with image_save, in the same turn: name \
+             the size it must have there.\n"
         )
     }
 

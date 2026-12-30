@@ -17,6 +17,9 @@
 //! change of a file like any other it makes. A role of a team is answered by
 //! its guard; else a conversation that may change its folder does so, and
 //! one that may only read there asks ([`may_save`]).
+//!
+//! Either gives it the exact `size` it is needed in, when asked to
+//! (`chatgpt::fit`): ChatGPT chooses one near what it hears.
 
 use std::path::Path;
 
@@ -25,6 +28,7 @@ use serde_json::{json, Value};
 
 use super::approve::{self, Action, Card};
 use super::target::{self, Me};
+use crate::chatgpt::fit::{self, Size};
 use crate::chatgpt::{approvals, draw, elsewhere, images, transcript};
 use crate::claude::model::{
     Access, Assistant, ImageInput, PendingItem, PendingKind, PendingSource,
@@ -45,6 +49,8 @@ pub(super) struct Args {
     pub references: Vec<String>,
     pub folder: Option<String>,
     pub name: Option<String>,
+    /// Exactly how large the file is to be.
+    pub size: Option<Size>,
     /// Whose ChatGPT makes it: a computer's name or id.
     pub computer: Option<String>,
 }
@@ -133,10 +139,15 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     let (names, shown) = tokio::task::spawn_blocking(move || references(&st, &dir, &paths))
         .await
         .map_err(|e| ToolError::new("internal", e.to_string()))??;
+    // (Drawn in the proportions of its size, little of it is cut off.)
+    let prompt = match a.size {
+        Some(size) => format!("{}\n\n{}", a.prompt.trim(), size.proportions()),
+        None => a.prompt.clone(),
+    };
     // The card names what leaves with the words.
     let told = match names.as_slice() {
-        [] => a.prompt.clone(),
-        some => format!("{}\n\nIt is shown: {}", a.prompt.trim(), some.join(", ")),
+        [] => prompt.clone(),
+        some => format!("{}\n\nIt is shown: {}", prompt.trim(), some.join(", ")),
     };
     let allowed = approve::approve(
         state,
@@ -159,12 +170,17 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
     )
     .await?;
     let ask = draw::Ask {
-        prompt: a.prompt.clone(),
+        prompt,
         references: shown,
     };
     let picture = match place.machine() {
         Some(there) => elsewhere::draw_there(state, there, &ask).await?,
         None => draw::draw(state, ask).await.map_err(as_told)?,
+    };
+    // (One that cannot be made that size is still a picture they paid for.)
+    let (picture, fitted) = match sized(picture, a.size).await {
+        Ok(done) => done,
+        Err((picture, why)) => (picture, Some(format!("{why} It is as ChatGPT made it."))),
     };
     let words = [picture.prompt.as_deref(), Some(&a.prompt)];
     let name = name_for(a.name.as_deref(), &words);
@@ -184,9 +200,31 @@ pub(super) async fn create(state: &AppState, me: &Me, a: Args) -> Result<Value, 
         "path": saved.path,
         "madeFrom": prompt,
         "madeOn": place.machine().map(|_| place.name(state)),
+        "size": fitted,
         "approvedBy": allowed.by,
         "note": "Look at it with Read before you use it.",
     })))
+}
+
+/// `picture` in exactly the `size` that was asked for, and what was done to it;
+/// or itself, and why it cannot be.
+async fn sized(
+    mut picture: images::Bytes,
+    size: Option<Size>,
+) -> Result<(images::Bytes, Option<String>), (images::Bytes, String)> {
+    let Some(size) = size else {
+        return Ok((picture, None));
+    };
+    let bytes = picture.bytes.clone();
+    let done = tokio::task::spawn_blocking(move || fit::fit(&bytes, size)).await;
+    match done.map_err(|e| e.to_string()).and_then(|f| f) {
+        Ok(f) => {
+            let told = f.told();
+            picture.bytes = f.bytes;
+            Ok((picture, Some(told)))
+        }
+        Err(why) => Err((picture, why)),
+    }
 }
 
 /// A picture's file name: the one given, else the first there is from what
@@ -255,6 +293,8 @@ pub(super) struct Save {
     pub nth: usize,
     /// Over the file of that name.
     pub replace: bool,
+    /// Exactly how large the file is to be.
+    pub size: Option<Size>,
 }
 
 /// `image_save`.
@@ -275,6 +315,11 @@ pub(super) async fn save(state: &AppState, me: &Me, a: Save) -> Result<Value, To
     images::inside(&folder).map_err(as_told)?;
     let picture = images::read(state, id, &one.turn, &one.item, 0);
     let picture = picture.await.map_err(as_told)?;
+    let made = sized(picture, a.size).await;
+    let (picture, fitted) = made.map_err(|(_, why)| {
+        let why = format!("{why} Leave size out to save it as it is.");
+        ToolError::new("no_size", why)
+    })?;
     let named = name_for(a.name.as_deref(), &[one.prompt.as_deref()]);
     let (naming, name) = match a.replace {
         true => (images::Naming::Over, named),
@@ -290,7 +335,11 @@ pub(super) async fn save(state: &AppState, me: &Me, a: Save) -> Result<Value, To
     let what = one.prompt.as_deref().unwrap_or("A picture");
     may_save(state, id, kept.access, &kept.cwd, &path, what, a.replace).await?;
     let saved = write(state, &kept.cwd, &folder, &name, &picture, naming).await?;
-    Ok(json!({ "file": saved.file, "path": saved.path }))
+    Ok(approve::strip_nulls(json!({
+        "file": saved.file,
+        "path": saved.path,
+        "size": fitted,
+    })))
 }
 
 /// Whether conversation `id` may make the file `path`, as it may change any

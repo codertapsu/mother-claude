@@ -1320,6 +1320,7 @@ const TOPICS: HelpTopicSource[] = [
           'To stop the asking, choose **Allow for…** on the card, or turn on **Also between Claude and ChatGPT** in **Settings › Sessions working together**.',
           'ChatGPT asks before it sees which sessions you have. It gets their names and projects, never their folders.',
           "A picture made for a Claude session is saved into that session's folder, in `pictures` unless you say where. It never replaces a file.",
+          'When a picture must have an exact size, such as 1200 x 630 for a link preview, say so. ChatGPT only comes near it, so Mother Claude scales the file to that size and cuts off evenly what stands over. It still says that AI made it.',
           'ChatGPT runs no commands on your other computers. It can run a role in one of your teams.',
         ],
         links: [{ label: 'How sessions work together', path: '/help/sessions-together' }],

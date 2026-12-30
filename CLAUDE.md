@@ -1595,7 +1595,10 @@ Invariants:
   start that says nobody for a role ChatGPT would run is `409
   confirm_assistants`; a running team's role never has it.
 - **`image_save`** puts a picture its conversation made into its folder, a change
-  of a file as any other; Claude's sessions are not offered it.
+  of a file as any other; Claude's sessions are not offered it. Its `size`, and
+  `image_create`'s (`fit.rs`), makes the file exactly that large; as ChatGPT's own
+  mark in it (C2PA) is lost then, the new file says itself that AI made it: never
+  write one without that.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
   `full` needs the dangerous right and shows as `bypassPermissions`, so every
   gate for a session without prompts holds. A turn keeps the access it began

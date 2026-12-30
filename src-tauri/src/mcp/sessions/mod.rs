@@ -22,11 +22,11 @@
 //! * `session_start {folder? | project?, computer?, assistant?, prompt,
 //!   model?, wait?, timeout_s?}` — a new session Mother Claude runs, Claude's
 //!   or ChatGPT's, here or on a paired computer.
-//! * `image_create {prompt, references?, folder?, name?}` — a picture from
-//!   ChatGPT, saved into the calling Claude session's folder
+//! * `image_create {prompt, references?, folder?, name?, size?}` — a picture
+//!   from ChatGPT, saved into the calling Claude session's folder
 //!   ([`picture`]); listed only while ChatGPT is turned on.
-//! * `image_save {name?, folder?, which?, replace?}` — a picture a ChatGPT
-//!   conversation made, as a file in its folder; for those only.
+//! * `image_save {name?, folder?, which?, replace?, size?}` — a picture a
+//!   ChatGPT conversation made, as a file in its folder; for those only.
 //!
 //! **Approvals.** Reading, messaging, asking and starting each raise a card
 //! (`PendingSource::Session`, on the calling session) unless a permission
@@ -73,6 +73,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
+use crate::chatgpt::fit::{Size, SIDES};
 use crate::claude::model::{Assistant, PendingItem};
 use crate::state::AppState;
 
@@ -358,6 +359,19 @@ fn list_arg(args: &Value, key: &str, max: usize) -> Result<Vec<String>, ToolErro
         .collect()
 }
 
+/// `size`: the exact size of a picture's file.
+fn size_arg(args: &Value) -> Result<Option<Size>, ToolError> {
+    let Some(given) = text(args, "size") else {
+        return Ok(None);
+    };
+    Size::parse(&given).map(Some).ok_or_else(|| {
+        let (least, most) = (SIDES.start(), SIDES.end());
+        ToolError::invalid(format!(
+            "size is a width and a height in pixels, such as 1200x630, each {least} to {most}."
+        ))
+    })
+}
+
 /// `timeout_s`: 1 to [`ASK_MAX_SECS`], else the default.
 fn timeout_arg(args: &Value) -> Result<Duration, ToolError> {
     let secs = number(args, "timeout_s")?.unwrap_or(ASK_DEFAULT_SECS);
@@ -368,6 +382,12 @@ fn timeout_arg(args: &Value) -> Result<Duration, ToolError> {
     }
     Ok(Duration::from_secs(secs))
 }
+
+const SIZE: &str =
+    "The exact size the file must have, in pixels, such as 1200x630. The picture is \
+                    scaled until it covers that, and what stands over is cut off, half on each \
+                    side; the answer says how much. Without it the file is as large as ChatGPT \
+                    made it, which is only near the size it was asked for.";
 
 const COMPUTER: &str = "Which computer: this one (\"here\") or a paired computer's name. Without \
                         it, the session is looked for here and on every paired computer that \
@@ -670,6 +690,7 @@ pub(crate) fn register(r: &mut Registry) {
                     "references": { "type": "array", "items": { "type": "string" }, "maxItems": picture::REFERENCES_MAX, "description": "Pictures to show ChatGPT: files of this project (PNG, JPEG, GIF or WebP, 5 MB each at most)." },
                     "folder": { "type": "string", "description": "Where to save it, inside this session's folder (default pictures)." },
                     "name": { "type": "string", "description": "Its file name without the ending (default: from the description). Never over a file that is there." },
+                    "size": { "type": "string", "description": SIZE },
                     "computer": { "type": "string", "description": "Whose ChatGPT makes it, when the user names a computer (default: this one's, else another computer's that has it)." }
                 },
                 "required": ["prompt"],
@@ -692,6 +713,7 @@ pub(crate) fn register(r: &mut Registry) {
                 references,
                 folder: text(&args, "folder"),
                 name: text(&args, "name"),
+                size: size_arg(&args)?,
                 computer: text(&args, "computer"),
             };
             picture::create(&ctx.state, &me, asked)
@@ -714,6 +736,7 @@ pub(crate) fn register(r: &mut Registry) {
                     "name": { "type": "string", "description": "Its file name (the ending is the picture's own; default: from its description)." },
                     "folder": { "type": "string", "description": "Where, inside this conversation's folder (default pictures; in a team, a folder of your role's)." },
                     "which": { "type": "integer", "minimum": 1, "description": "Which one, when you made several: 1 is the newest (the default), 2 the one before it." },
+                    "size": { "type": "string", "description": SIZE },
                     "replace": { "type": "boolean", "description": "Write over the file of that name, for a new version of it. Without it the new one gets a number." }
                 },
                 "additionalProperties": false
@@ -737,6 +760,7 @@ pub(crate) fn register(r: &mut Registry) {
                 folder: text(&args, "folder"),
                 nth: usize::try_from(which).unwrap_or(usize::MAX),
                 replace: flag(&args, "replace").unwrap_or(false),
+                size: size_arg(&args)?,
             };
             picture::save(&ctx.state, &me, asked)
                 .await

@@ -51,6 +51,9 @@ tauri-plugin-single-instance = "2.5.5"
 # a task dialog on Windows, whose common controls v6 tauri-build's manifest
 # already asks for); used from Rust only, so no JavaScript permission.
 tauri-plugin-dialog = "=2.9.0"
+# A ChatGPT picture at an exact size (`chatgpt::fit`). Tauri's own icons are read
+# with it: it is in Cargo.lock already, so nothing new is downloaded.
+png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tracing = "0.1.45"
