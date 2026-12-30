@@ -278,6 +278,14 @@ const KIND = 'kind:';
               </ul>
             </div>
           }
+          @if (t.packetOnly) {
+            <div class="small muted" data-packet-only>
+              {{
+                'Its role gets this packet alone: not the goal, nor what the tasks before it found.'
+                  | t
+              }}
+            </div>
+          }
           @if (t.model) {
             <div class="small muted">
               {{ t.model.model }}{{ t.model.effort ? ' @ ' + t.model.effort : '' }}

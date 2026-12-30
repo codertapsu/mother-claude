@@ -463,7 +463,10 @@ At each `task_done` Mother Claude reads that range's summary itself, before
 the board takes the finish (`work::changed_of`, `TaskReport.changed`: files,
 lines, names, and the ones the packet's `files` do not match by the guard's
 matcher) — for the lead and the
-reviewer, never a refusal. **A task's deliverables** (`Task.deliverables`,
+reviewer, never a refusal. **A task handed out alone** (`Task.packet_only`,
+the lead's or the user's to say) is for a role that is to come to it cold: its
+packet and its `task_get` leave out the goal and what it builds on. **A task's
+deliverables** (`Task.deliverables`,
 at most 10 paths in its role's checkout) are checked then too
 (`work::delivered_of`, `TaskReport.delivered`): in the commit the board
 records where the role commits its work (its own worktree here, work

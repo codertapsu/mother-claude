@@ -1493,6 +1493,9 @@ export interface TeamTask {
    * Claude checks them when it is finished. */
   deliverables?: string[];
   constraints?: string[];
+  /** Its role gets this packet alone: neither its goal's brief nor what the
+   * tasks it builds on found. */
+  packetOnly?: boolean;
   claimedBy?: string;
   progress?: TaskNote[];
   blocked?: string;

@@ -694,6 +694,16 @@ fn a_proposal_comes_from_the_task_its_worker_holds_and_stays_bounded() {
     };
     let e = b.create(with_model, &wf, &roles(), 3).unwrap_err();
     assert_eq!(e.code(), "invalid_arguments");
+    // Nor does it say that its role is told nothing of the goal.
+    let alone = TaskDraft {
+        packet_only: true,
+        ..from(1)
+    };
+    let e = b.create(alone, &wf, &roles(), 3).unwrap_err();
+    assert!(
+        e.to_string().starts_with("Only the lead or the user"),
+        "{e}"
+    );
     // At most so many of a role's wait at once…
     for _ in 1..MAX_OPEN_PROPOSALS {
         b.create(from(1), &wf, &roles(), 4).unwrap();

@@ -291,6 +291,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         #[serde(default)]
         constraints: Vec<String>,
         #[serde(default)]
+        packet_only: bool,
+        #[serde(default)]
         goal_id: Option<u64>,
         #[serde(default)]
         depends_on: Vec<u64>,
@@ -326,6 +328,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         files: a.files,
         deliverables: a.deliverables,
         constraints: a.constraints,
+        packet_only: a.packet_only,
         model: None,
         goal_id: a.goal_id,
         depends_on: a.depends_on,
@@ -486,7 +489,8 @@ async fn task_get(state: &AppState, m: Member, args: Value) -> Result<ToolOutput
             // (The lead reads its goals with team_goal.)
             let mine = task.claimed_by.as_deref() == Some(m.session.as_str());
             let goal = task.review_of_goal.or(task.goal_id);
-            let goal = goal.filter(|_| mine || !m.binding.lead);
+            // (Nor does one whose role is to come to it cold tell of it.)
+            let goal = goal.filter(|_| (mine || !m.binding.lead) && !task.packet_only);
             Some((task.clone(), goal.and_then(|g| goal_of(board, task, g))))
         })
         .ok_or_else(|| board_error(BoardError::NotFound(id)))?;

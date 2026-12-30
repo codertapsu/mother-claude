@@ -834,6 +834,11 @@ pub struct Task {
     pub deliverables: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
+    /// Its role gets this packet and nothing else: neither its goal's brief
+    /// nor what the tasks it builds on found. For a cold reading, whose reader
+    /// must not know beforehand what the text is meant to say.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub packet_only: bool,
     /// The session that holds it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<String>,
@@ -1198,6 +1203,8 @@ pub struct TaskDraft {
     /// The files it must deliver, relative to its role's folder.
     pub deliverables: Vec<String>,
     pub constraints: Vec<String>,
+    /// Its role gets nothing but this packet ([`Task::packet_only`]).
+    pub packet_only: bool,
     /// The user's model choice for it.
     pub model: Option<ModelChoice>,
     /// The goal it is for (an open one of this board).
@@ -1272,6 +1279,8 @@ pub struct TaskPatch {
     /// The files it must deliver: the whole list (`[]` for none).
     pub deliverables: Option<Vec<String>>,
     pub constraints: Option<Vec<String>>,
+    /// Whether its role gets nothing but its packet ([`Task::packet_only`]).
+    pub packet_only: Option<bool>,
     pub class: Option<String>,
     /// With `status: todo`: the next run gets a stronger model or more
     /// effort (the escalation count rises).
@@ -1487,6 +1496,7 @@ impl Board {
             files: clean_list(&draft.files, FILES_MAX, ITEM_MAX),
             deliverables,
             constraints: clean_list(&draft.constraints, most(ITEMS_MAX), most(ITEM_MAX)),
+            packet_only: draft.packet_only,
             model_override: draft.model,
             created_at: now,
             updated_at: now,
@@ -1577,6 +1587,13 @@ impl Board {
                 "The {role} role has {open} proposals waiting for the lead: wait until it accepts \
                  or declines one."
             )));
+        }
+        if draft.packet_only {
+            return Err(BoardError::Invalid(
+                "Only the lead or the user has a task handed out alone (packetOnly): say in the \
+                 proposal that its role should come to it cold."
+                    .into(),
+            ));
         }
         if draft.model.is_some() {
             return Err(BoardError::Invalid(
@@ -2212,6 +2229,7 @@ impl Board {
             || patch.acceptance.is_some()
             || patch.deliverables.is_some()
             || patch.constraints.is_some()
+            || patch.packet_only.is_some()
             || patch.class.is_some()
             || patch.model.is_some()
             || patch.goal_id.is_some()
@@ -2504,6 +2522,10 @@ impl Board {
         }
         if let Some(d) = deliverables {
             task.deliverables = d;
+            edited = true;
+        }
+        if let Some(alone) = patch.packet_only.filter(|p| *p != task.packet_only) {
+            task.packet_only = alone;
             edited = true;
         }
         if let Some(m) = &patch.model {

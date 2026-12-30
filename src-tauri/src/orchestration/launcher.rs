@@ -3145,6 +3145,30 @@ mod tests {
             ),
             "{p}"
         );
+        // A cold reading: its reader hears neither, and is told why.
+        let alone = |on: bool| TaskPatch {
+            packet_only: Some(on),
+            ..Default::default()
+        };
+        b.update(2, alone(true), &lead, &roles, 8).unwrap();
+        let p = packet(b.get(2).unwrap(), &b);
+        for told in ["The login page", "Users sign in", "It builds on", "The API"] {
+            assert!(!p.contains(told), "{told}: {p}");
+        }
+        assert!(p.contains("\nGoal: The form, done.\n"), "{p}");
+        assert!(p.contains("\nYou get this packet and nothing else, on purpose"));
+        let frontend = Actor::Session {
+            session: "s-fe".into(),
+            role: "frontend".into(),
+            lead: false,
+        };
+        b.assign(2, "s-fe", &t.role("frontend").unwrap().role_ref(), 9)
+            .unwrap();
+        let own = b.update(2, alone(false), &frontend, &roles, 10);
+        assert!(own.is_err(), "a packet is the lead's to change");
+        b.update(2, alone(false), &lead, &roles, 11).unwrap();
+        assert!(packet(b.get(2).unwrap(), &b).contains("The login page"));
+
         // A task of no goal that builds on nothing says neither.
         b.create(
             TaskDraft {

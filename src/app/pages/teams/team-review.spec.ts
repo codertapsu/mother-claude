@@ -586,6 +586,19 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
     expect(text(s.querySelector('.result'))).not.toContain('src/claimed.ts');
   });
 
+  it('says when a role gets its packet alone', async () => {
+    tasks = [task(2, 'todo', { packetOnly: true }), task(3, 'todo')];
+    const el = await render();
+    card(el, 2)?.click();
+    await settle();
+    expect(text(sheet(el).querySelector('[data-packet-only]'))).toBe(
+      'Its role gets this packet alone: not the goal, nor what the tasks before it found.',
+    );
+    card(el, 3)?.click();
+    await settle();
+    expect(sheet(el).querySelector('[data-packet-only]')).toBeNull();
+  });
+
   it('says a finished task changed nothing, and lists criteria nobody answered', async () => {
     tasks = [
       task(2, 'review', {

@@ -84,6 +84,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "files": { "type": "array", "items": { "type": "string" }, "maxItems": FILES_MAX, "description": "Files to read or change, relative to the project." },
                     "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, relative to its role's checkout (its worktree, else its folder), with / between folders: at its task_done Mother Claude checks that each is there, not empty and changed by the task, and outcome \"done\" is refused while one is not." },
                     "constraints": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CRITERIA },
+                    "packetOnly": { "type": "boolean", "description": "true: hand out this packet and nothing else, neither the goal's brief nor what the tasks it builds on found. For a cold reading, whose reader must not know beforehand what the text is meant to say. (Not on a worker's proposal.)" },
                     "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
                     "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done and its work merged." },
                     "parent": { "type": "integer", "minimum": 1, "description": "A worker's proposal: the task you hold that it comes from (by default the one you hold)." }
@@ -164,7 +165,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 records what it decided rather than let the work stall (ruling: decided, why, \
                 costIfWrong), reprioritises (priority), reassigns (role; or kind, for any role \
                 of that kind), edits the packet (title, goal, acceptance, files, deliverables, \
-                constraints, class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
+                constraints, packetOnly, class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
                 nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
                 needs) or declines it (status cancelled, with a note saying why), accepts a task \
                 in review (status done: the tasks that depend on it start once its work is \
@@ -192,6 +193,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "files": { "type": "array", "items": { "type": "string" }, "maxItems": FILES_MAX },
                     "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, the whole list ([] for none)." },
                     "constraints": { "type": "array", "items": { "type": "string", "maxLength": ITEM_MAX }, "maxItems": MAX_CRITERIA },
+                    "packetOnly": { "type": "boolean", "description": "Whether its role gets this packet and nothing else (see task_create)." },
                     "class": { "type": "string", "enum": classes },
                     "escalate": { "type": "boolean" },
                     "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },

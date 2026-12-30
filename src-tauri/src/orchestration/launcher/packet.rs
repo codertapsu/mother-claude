@@ -111,8 +111,13 @@ pub fn packet(task: &Task, board: &Board) -> String {
         }
     }
     // What it is for, and what it builds on: what the board knows of them
-    // now, in short (task_get has the rest).
-    if let Some(g) = task.goal_id.and_then(|id| board.goal(id)) {
+    // now, in short (task_get has the rest) — but to one who is to come to it
+    // knowing nothing else.
+    if task.packet_only {
+        out.push_str(PACKET_ONLY);
+    }
+    let told = !task.packet_only;
+    if let Some(g) = task.goal_id.filter(|_| told).and_then(|id| board.goal(id)) {
         let plan = g
             .plan_ref
             .as_deref()
@@ -130,6 +135,7 @@ pub fn packet(task: &Task, board: &Board) -> String {
     let builds_on: Vec<&Task> = task
         .depends_on
         .iter()
+        .filter(|_| told)
         .filter_map(|id| board.get(*id))
         .collect();
     if !builds_on.is_empty() {
@@ -655,6 +661,12 @@ pub(super) fn changed_line(work: &Task, r: &TaskReport) -> Option<String> {
     }
     Some(out)
 }
+
+/// What a packet says instead of its goal and of what it builds on, when its
+/// role is to know neither ([`Task::packet_only`]).
+const PACKET_ONLY: &str = "\nYou get this packet and nothing else, on purpose: come to what it \
+                           names without knowing more. Read neither its goal nor other tasks \
+                           before you have given your answer.\n";
 
 /// The files outside its packet's a review packet names (task_get has
 /// more).

@@ -67,10 +67,10 @@ kind (`kind`) when roles share the work:
 - **Acceptance criteria** (`acceptance`) a worker checks by running
   something: the command, and what it prints when it passes. "Works well"
   is not one.
-- **Deliverables** (`deliverables`), when its result is a document, a
-  report or an asset rather than code: the files it must leave, relative to
-  its role's folder. Mother Claude checks each at `task_done`, and your user
-  reads them from the task.
+- **Deliverables** (`deliverables`), when its result is a document or an
+  asset, not code: the files it leaves, relative to its role's folder.
+  Mother Claude checks each at `task_done`.
+- **A cold reading** gets its packet alone: `packetOnly: true`.
 - **Order** (`dependsOn`): the tasks it truly builds on. Mother Claude hands
   a task out only once those are reviewed and merged, so write the whole plan
   at once. Two tasks that only agree on an interface do not build on each

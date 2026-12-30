@@ -1454,6 +1454,7 @@
   "{who} reads the change and sends it back with findings.": "{who} đọc thay đổi và trả lại kèm các phát hiện.",
   "Blocked": "Bị chặn",
   "Criterion {n}, no longer in its list": "Tiêu chí {n}, không còn trong danh sách",
+  "Its role gets this packet alone: not the goal, nor what the tasks before it found.": "Vai trò chỉ nhận đúng nội dung này: không kèm mục tiêu, cũng không kèm kết quả của các tác vụ trước đó.",
   "The answers are its role’s, given when it finished.": "Các câu trả lời là của vai trò, đưa ra khi nó làm xong.",
   "What it changed, read by Mother Claude": "Những gì nó đã thay đổi, do Mother Claude đọc",
   "Another role works in this folder too, so some of it may be its.": "Một vai trò khác cũng làm việc trong thư mục này, nên một phần có thể là của vai trò đó.",
