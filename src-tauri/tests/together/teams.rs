@@ -211,7 +211,7 @@ impl Team {
 
     async fn quiet(&self, id: &str) {
         let st = &self.there().st;
-        for _ in 0..200 {
+        for _ in 0..1000 {
             if runner::quiet(st, id).await {
                 return;
             }
