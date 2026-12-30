@@ -30,6 +30,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
+#[cfg(windows)]
+use crate::claude::takeover::{self, Process};
+
 /// How long a stopped tree gets to end before it is killed (unix).
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(3);
@@ -337,14 +340,25 @@ impl Drop for Job {
 #[cfg(windows)]
 const GATHER: Duration = Duration::from_millis(500);
 
-/// Takes what the shell `pid` started into its job: PowerShell from the Microsoft
-/// Store starts its programs outside of every job it is in itself, and they would
-/// go on once the run is stopped. Whether its programs are in the job by
-/// themselves: nothing has to be gathered then.
+/// A run's shell on Windows, by which what it started is found.
 #[cfg(windows)]
-fn gather(job: &Job, pid: u32) -> bool {
-    let started = crate::claude::takeover::started_by(pid);
-    let known = started.iter().filter(|p| job.take(**p)).count();
+struct Started {
+    /// What ran before the shell did: none of the run's, whatever the clock says.
+    before: Vec<Process>,
+    shell: Process,
+    /// No other process gets its number while this is held.
+    _held: std::os::windows::io::OwnedHandle,
+}
+
+/// Takes what the shell started into its job: PowerShell from the Microsoft Store
+/// starts its programs outside of every job it is in itself, and they would go on
+/// once the run is stopped. Whether its programs are in the job by themselves:
+/// nothing has to be gathered then.
+#[cfg(windows)]
+fn gather(job: &Job, shell: &Started) -> bool {
+    let started = takeover::started_by(&[shell.shell], &shell.before);
+    let started = started.unwrap_or_default();
+    let known = started.iter().filter(|(pid, _)| job.take(*pid)).count();
     known > 0 && known == started.len()
 }
 
@@ -353,9 +367,8 @@ pub struct Tree {
     pub child: tokio::process::Child,
     #[cfg(windows)]
     job: Option<Arc<Job>>,
-    /// The shell's number, which no other process gets while its handle is held.
     #[cfg(windows)]
-    shell: Option<(u32, std::os::windows::io::OwnedHandle)>,
+    shell: Option<Arc<Started>>,
     #[cfg(unix)]
     group: Option<i32>,
 }
@@ -369,6 +382,10 @@ impl Tree {
         #[cfg(windows)]
         cmd.creation_flags(crate::proc::CREATE_NO_WINDOW);
         cmd.kill_on_drop(true);
+        #[cfg(windows)]
+        let began = std::time::UNIX_EPOCH.elapsed();
+        #[cfg(windows)]
+        let (began, before) = (began.map_or(0, |d| d.as_secs()), takeover::running());
         let child = cmd.spawn()?;
         #[cfg(windows)]
         {
@@ -384,6 +401,14 @@ impl Tree {
                     .ok()
             });
             let shell = child.id().zip(held);
+            let shell = shell.map(|(pid, _held)| {
+                let shell = (pid, began);
+                Arc::new(Started {
+                    before,
+                    shell,
+                    _held,
+                })
+            });
             Ok(Tree { child, job, shell })
         }
         #[cfg(unix)]
@@ -399,12 +424,12 @@ impl Tree {
     /// (`gather`); ends by itself where there is nothing to gather.
     #[cfg(windows)]
     fn gathers(&self) -> Option<tokio::task::JoinHandle<()>> {
-        let (job, pid) = (self.job.clone()?, self.shell.as_ref()?.0);
+        let (job, shell) = (self.job.clone()?, self.shell.clone()?);
         Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(GATHER).await;
-                let job = job.clone();
-                let done = tokio::task::spawn_blocking(move || gather(&job, pid)).await;
+                let (job, shell) = (job.clone(), shell.clone());
+                let done = tokio::task::spawn_blocking(move || gather(&job, &shell)).await;
                 if done.unwrap_or(true) {
                     return;
                 }
@@ -416,10 +441,10 @@ impl Tree {
     #[cfg(windows)]
     async fn end_job(&self) {
         let Some(job) = self.job.clone() else { return };
-        let pid = self.shell.as_ref().map(|s| s.0);
+        let shell = self.shell.clone();
         let all = tokio::task::spawn_blocking(move || {
-            if let Some(pid) = pid {
-                gather(&job, pid);
+            if let Some(shell) = shell {
+                gather(&job, &shell);
             }
             job.terminate();
         });

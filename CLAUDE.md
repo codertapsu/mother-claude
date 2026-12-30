@@ -1923,9 +1923,11 @@ developed on `main`, as the rest of the app is. Invariants:
   data>/machines/work/<wk_…>`: a detached worktree of the target's checkout
   reset to each snapshot, ignored files kept, the checkout never touched;
   scrubbed environment plus `MOTHER_CLAUDE_RUN=1`; a cancel or timeout ends
-  the whole tree (process group / job object). Audits keep the program's name and the command's
-  SHA-256, never the line. Tests run real `echo`/`exit`/`sleep` in zsh or
-  PowerShell, never `claude`.
+  the whole tree (process group / job object; what a Windows shell started
+  outside of its job by its parent's number, and never one older than that
+  parent: Windows gives a number away again, `takeover::started_in`). Audits
+  keep the program's name and the command's SHA-256, never the line. Tests run
+  real `echo`/`exit`/`sleep` in zsh or PowerShell, never `claude`.
 - **Tasks on another computer** (`machines::work::tasks`, plan Phase 4
   decision 6): `machine_task` needs the target's `run` grant and an
   approval on the source unless a permission covers it (tasks from the

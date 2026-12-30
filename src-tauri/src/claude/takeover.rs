@@ -229,6 +229,10 @@ pub fn first_message(prompt: &str, stopped: Option<&str>) -> String {
     }
 }
 
+/// A process: its number and when it began (seconds since 1970; 0: nobody can
+/// tell), as Windows gives a number away again.
+pub type Process = (u32, u64);
+
 /// Stop process `pid` and every process it started (its children's
 /// children too). How many were told to stop.
 pub fn kill_tree(pid: u32) -> usize {
@@ -236,48 +240,81 @@ pub fn kill_tree(pid: u32) -> usize {
         tracing::warn!(pid, "processes cannot be read: nothing stopped");
         return 0;
     };
-    let root = Pid::from_u32(pid);
-    if sys.process(root).is_none() {
+    let process = |pid: u32| sys.process(Pid::from_u32(pid));
+    let Some(root) = process(pid) else {
         return 0;
-    }
+    };
     // The root first, so it starts nothing new; then what it started.
-    let tree = std::iter::once(root).chain(started_by_in(&sys, root));
-    tree.filter(|p| sys.process(*p).is_some_and(|proc_| proc_.kill()))
+    let its = started_in(&listed(&sys), &[(pid, root.start_time())], &[], now());
+    let tree = std::iter::once(pid).chain(its.into_iter().map(|(pid, _)| pid));
+    tree.filter(|p| process(*p).is_some_and(|proc_| proc_.kill()))
         .count()
 }
 
-/// The processes `pid` started, and the ones those did. `pid` may have ended,
-/// while its number can be no other process's.
-pub fn started_by(pid: u32) -> Vec<u32> {
-    let all = processes().map(|sys| started_by_in(&sys, Pid::from_u32(pid)));
-    let all = all.unwrap_or_default();
-    all.into_iter().map(Pid::as_u32).collect()
+/// Every process there is now; none when they cannot be read.
+pub fn running() -> Vec<Process> {
+    let all = processes().map(|sys| listed(&sys)).unwrap_or_default();
+    all.into_iter().map(|(p, _)| p).collect()
+}
+
+/// The processes that `roots` started, and the ones those did, each behind the one
+/// that started it; none of `before`, which ran earlier than the roots. A root may
+/// have ended, while its number can be no other process's. `None`: the processes
+/// cannot be read.
+pub fn started_by(roots: &[Process], before: &[Process]) -> Option<Vec<Process>> {
+    let all = processes().map(|sys| listed(&sys))?;
+    Some(started_in(&all, roots, before, now()))
 }
 
 fn processes() -> Option<System> {
     let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    Some(sys)
+    // (At least this one runs.)
+    (!sys.processes().is_empty()).then_some(sys)
 }
 
-fn started_by_in(sys: &System, root: Pid) -> Vec<Pid> {
-    let began = |p: Pid| sys.process(p).map_or(0, |p| p.start_time());
-    let mut tree = vec![root];
+/// Seconds since 1970.
+fn now() -> u64 {
+    let since = std::time::UNIX_EPOCH.elapsed();
+    since.map_or(0, |d| d.as_secs())
+}
+
+/// A process, and its parent's number.
+type Listed = (Process, Option<u32>);
+
+fn listed(sys: &System) -> Vec<Listed> {
+    let one = |(pid, p): (&Pid, &sysinfo::Process)| {
+        let parent = p.parent().map(Pid::as_u32);
+        ((pid.as_u32(), p.start_time()), parent)
+    };
+    sys.processes().iter().map(one).collect()
+}
+
+/// [`started_by`], of the processes `all`, read at `now`.
+///
+/// Never one that is older than its parent: that one's parent was an earlier
+/// process of the same number, which ended. Windows gives a number away again, and
+/// a program keeps its parent's for as long as it runs — the user's desktop, whose
+/// parent ends as it starts, and all they opened from it. Nor one whose age or
+/// parent's age nobody can tell, or that begins later than `now` while its parent
+/// does not: the clock was wrong when it did.
+fn started_in(all: &[Listed], roots: &[Process], before: &[Process], now: u64) -> Vec<Process> {
+    let mut tree = roots.to_vec();
     let mut i = 0;
-    while i < tree.len() {
-        let parent = tree[i];
-        // One that is older than its parent was started by an earlier process
-        // of that number: Windows soon gives a number away again.
-        let of = |p: &sysinfo::Process| {
-            p.parent() == Some(parent) && (p.start_time() == 0 || p.start_time() >= began(parent))
-        };
-        let children = sys.processes().iter();
-        let children = children.filter(|(child, p)| of(p) && !tree.contains(child));
-        let children: Vec<Pid> = children.map(|(child, _)| *child).collect();
-        tree.extend(children);
+    while let Some((parent, began)) = tree.get(i).copied() {
         i += 1;
+        let until = if began > now { u64::MAX } else { now };
+        let known = |p: &Process| before.contains(p) || tree.iter().any(|(t, _)| *t == p.0);
+        let its = |(p, its): &&Listed| {
+            *its == Some(parent) && (began..=until).contains(&p.1) && !known(p)
+        };
+        let its: Vec<Process> = match began {
+            0 => Vec::new(),
+            _ => all.iter().filter(its).map(|(p, _)| *p).collect(),
+        };
+        tree.extend(its);
     }
-    tree.split_off(1)
+    tree.split_off(roots.len())
 }
 
 fn not_running() -> ApiError {
@@ -309,6 +346,41 @@ mod tests {
         assert!(m.starts_with("(Mother Claude took this session over after it restarted"));
         assert!(m.contains("and with it: Wait in the background for the 8 new downloads."));
         assert!(m.ends_with("\n\ngo on"));
+    }
+
+    /// A program keeps its parent's number after that one ended, and Windows gives
+    /// the number away again.
+    #[test]
+    fn what_an_earlier_process_of_the_same_number_started_is_not_its_own() {
+        const SHELL: u32 = 700;
+        let all: Vec<Listed> = vec![
+            // The user's desktop, whose parent had the shell's number, and an app.
+            ((40, 100), Some(SHELL)),
+            ((41, 5_000), Some(40)),
+            // Another such, begun while the clock was hours ahead.
+            ((42, 9_000), Some(SHELL)),
+            // What the shell started, and what that one did.
+            ((50, 5_000), Some(SHELL)),
+            ((51, 5_001), Some(50)),
+            // Older than 50, whose number its own parent had.
+            ((52, 4_000), Some(50)),
+            // Nobody can tell how old it is.
+            ((53, 0), Some(SHELL)),
+            ((54, 5_002), None),
+        ];
+        let its = |root: Process| started_in(&all, &[root], &[], 5_010);
+        assert_eq!(its((SHELL, 5_000)), [(50, 5_000), (51, 5_001)]);
+        assert_eq!(its((SHELL, 0)), []);
+        // Two roots, one of which the other started.
+        let both = [(SHELL, 5_000), (50, 5_000)];
+        assert_eq!(started_in(&all, &both, &[], 5_010), [(51, 5_001)]);
+        // Hours later the clock says nothing against the other one any more: that
+        // it ran before the shell does.
+        let later = |before: &[Process]| started_in(&all, &both[..1], before, 9_100);
+        assert!(later(&[]).contains(&(42, 9_000)));
+        assert_eq!(later(&[(42, 9_000)]), [(50, 5_000), (51, 5_001)]);
+        // One that began while the clock was ahead, as what it started did.
+        assert_eq!(started_in(&all, &[(50, 5_000)], &[], 200), [(51, 5_001)]);
     }
 
     #[test]
