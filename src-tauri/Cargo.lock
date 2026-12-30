@@ -3803,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "mother-claude"
-version = "0.30.2"
+version = "0.30.3"
 dependencies = [
  "age",
  "anyhow",
