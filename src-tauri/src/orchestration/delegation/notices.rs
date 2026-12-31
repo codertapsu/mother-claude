@@ -98,6 +98,9 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                     if c.beside {
                         extra.push("another role in that folder may have changed some".into());
                     }
+                    if let Some(words) = c.meanwhile_words() {
+                        extra.push(format!("some of it may be {words}"));
+                    }
                 }
                 None if !r.changed_files.is_empty() => {
                     extra.push(format!("{} files changed", r.changed_files.len()));
@@ -383,8 +386,8 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     if change.held_by.is_some() && !by_worker && !by_holder {
         if change.is(ChangeKind::Aside) {
             to_holder = Some(format!(
-                "[Mother Claude · board] Task {}: {who} set it aside. {} End your turn now: \
-                 Mother Claude hands it back to you then.",
+                "[Mother Claude · board] Task {}: {who} set it aside. {} Mother Claude hands it \
+                 back to you then.",
                 t.id,
                 t.blocked.as_deref().unwrap_or_default()
             ));
@@ -454,6 +457,24 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         to_lead = None;
     }
     (to_lead, to_holder)
+}
+
+/// What ends a notice of `change` for the session that held the task: what it
+/// goes on with (`others`: the tasks it can work on besides), or that it has
+/// nothing to do now.
+pub(super) fn goes_on(change: &Change, others: Option<&str>) -> String {
+    let over = [
+        ChangeKind::Aside,
+        ChangeKind::Cancelled,
+        ChangeKind::Reassigned,
+    ];
+    let over = over.iter().any(|k| change.is(*k));
+    match others {
+        Some(others) if over => format!(" Go on with {others}."),
+        Some(others) => format!(" You work on {others} too."),
+        None if change.is(ChangeKind::Aside) => " End your turn now.".into(),
+        None => String::new(),
+    }
 }
 
 /// The lead's part at a stage it reviews: what to read, how to answer.

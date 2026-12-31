@@ -391,6 +391,29 @@ pub(super) fn tune_role(state: &AppState, team: &str, role: &str) {
     });
 }
 
+/// `role`'s session goes back to `task`, which it had set aside while it took
+/// others ([`Task::takes_next`]): with the model and the effort of this one,
+/// before it is told.
+pub(crate) async fn tune_back(state: &AppState, team: &Team, role: &str, task: &Task) {
+    let Some(role) = team.role(role).filter(|_| task.takes_next) else {
+        return;
+    };
+    let slot = team.slot(&role.id);
+    let Some(session) = slot.session_id.clone() else {
+        return;
+    };
+    if !liveness(state, &slot).await.0 {
+        // (Started again for it, it starts with them.)
+        return;
+    }
+    let d = choose(state, team, role, Some(task));
+    let d = tune::tune(state, team, role, &session, Some(task), d).await;
+    let _ = state.teams.boards.mutate(&team.project, |b| {
+        b.set_model(task.id, d.choice, &d.reason, now_ms());
+        Ok::<_, super::board::BoardError>(())
+    });
+}
+
 /// The escalation a task's next round runs at: its own or the steps its
 /// failed gates earned, whichever is higher — one step more for a new
 /// session of its role after repeated send-backs ([`Task::wants_fresh`]),
@@ -1369,9 +1392,7 @@ pub(super) async fn launch(
                 let took = owned::took_first_message(state, &new_id, owned::FIRST_MESSAGE_WAIT);
                 if let Err(e) = took.await {
                     unmark();
-                    if assigned.is_some() {
-                        give_back(state, team, &id, "its session did not start");
-                    }
+                    give_back(state, team, &id, assigned.as_ref(), false, DID_NOT_START);
                     return Err(StartError::Failed(match taken {
                         true => format!(
                             "Claude Code ended before the session started as the {} role.",
@@ -1401,12 +1422,8 @@ pub(super) async fn launch(
         }
         Err(e) => {
             unmark();
-            // Give the task back: one claimed for it now, or taken over from
-            // the role's last session. (One its own conversation holds stays
-            // its own: the next start goes on with it.)
-            if assigned.is_some() || previous.as_deref() != Some(id.as_str()) {
-                give_back(state, team, &id, "its session did not start");
-            }
+            let new = previous.as_deref() != Some(id.as_str());
+            give_back(state, team, &id, assigned.as_ref(), new, DID_NOT_START);
             Err(StartError::Failed(owned::spawn_error(e).message))
         }
     }
@@ -1571,10 +1588,29 @@ pub(crate) fn claim_for(
     }
 }
 
-/// The tasks a session that did not start held go back to the board.
-pub(crate) fn give_back(state: &AppState, team: &Team, session: &str, why: &str) {
+/// Why a task went back to the board: the session it was claimed for did not
+/// start.
+pub(crate) const DID_NOT_START: &str = "its session did not start";
+
+/// `session` did not start: the task claimed for it (`assigned`) goes back to
+/// the board, and with a `new` one what it took over from the role's last. What
+/// the role's own conversation held before stays its own: the next start goes on
+/// with it.
+pub(crate) fn give_back(
+    state: &AppState,
+    team: &Team,
+    session: &str,
+    assigned: Option<&super::board::Change>,
+    new: bool,
+    why: &str,
+) {
+    let now = now_ms();
     let _ = state.teams.boards.mutate(&team.project, |b| {
-        Ok::<_, super::board::BoardError>(b.release(session, why, now_ms()))
+        Ok::<_, super::board::BoardError>(match assigned {
+            _ if new => b.release(session, why, now),
+            Some(c) => b.release_one(c.task.id, session, why, now),
+            None => Vec::new(),
+        })
     });
 }
 

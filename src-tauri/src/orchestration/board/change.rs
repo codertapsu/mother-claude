@@ -102,6 +102,14 @@ impl Change {
         self.kinds.contains(&k)
     }
 
+    /// Whoever held it is not at it any more: handed in, ended, given away, set
+    /// aside, or waiting for an answer. (What is said later of a task that ended
+    /// is none of that, though it names its session on.)
+    pub fn leaves_hand(&self) -> bool {
+        let waits = self.is(ChangeKind::Aside) || self.is(ChangeKind::Blocked);
+        self.before.held() && (!self.task.status.held() || waits)
+    }
+
     /// It ended with this operation.
     pub fn ended(&self) -> bool {
         self.task.status.ended() && !self.before.ended()

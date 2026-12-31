@@ -2,6 +2,7 @@
 //! arguments each takes.
 
 use super::*;
+use crate::orchestration::board::ASIDE_MAX;
 use crate::orchestration::teams::ROLE_REQUESTS_OPEN_MAX;
 use crate::orchestration::templates::MAX_ROLES;
 
@@ -158,7 +159,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 at once for access; an empty blocked clears it), set it aside until later when it \
                 waits for something outside that nobody here can answer for, such as a render, a \
                 deployment or a sign-off in another app (later, with a note that says what: then \
-                end your turn, and Mother Claude hands it back to you at that time), or give it \
+                end your turn, and Mother Claude hands it back to you at that time; takeNext: \
+                true when you can do your next task meanwhile), or give it \
                 back (status todo). \
                 The lead also answers what a task needs (blocked: \"\" with a note) or passes \
                 the question on to your user when only they can answer it (askUser: true), \
@@ -183,6 +185,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "note": { "type": "string", "maxLength": NOTE_MAX },
                     "blocked": { "type": "string", "maxLength": NOTE_MAX },
                     "later": { "type": "string", "description": "With note: how long until it is looked at again, \"5m\" to \"7d\" (\"30m\", \"2h\", \"1h30m\"). \"now\" ends it early: your own, or as the lead a worker's." },
+                    "takeNext": { "type": "boolean", "description": format!("With later: true when you can do another of your tasks meanwhile. Mother Claude hands you your next one, and this one back at its time. A role keeps at most {ASIDE_MAX} set aside so, and one that works in a worktree of its own none. Left out: as you said the last time, at first false.") },
                     "forUser": { "type": "string", "maxLength": ITEM_MAX, "description": "With later, when it waits for your user to do something elsewhere: what, in one line, with the address when there is one. They read it under What needs you, are told once, and have nothing to answer. It stays there while you set the task aside again, until you send another, or \"\" once it is done." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "role": { "type": "string" },

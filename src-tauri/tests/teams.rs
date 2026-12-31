@@ -15363,6 +15363,7 @@ async fn a_teams_activity_and_what_its_goals_cost() {
             started_at: now - 10 * 60_000,
             ended_at: now,
             handed_in_at: None,
+            without: Vec::new(),
             result,
             gate_passed: None,
             escalations: 0,
@@ -18719,6 +18720,7 @@ async fn a_templates_routines_are_offered_at_the_start_and_keep_their_history() 
             started_at: ended - 60_000,
             ended_at: ended,
             handed_in_at: None,
+            without: Vec::new(),
             result: TaskResult::Done,
             gate_passed: None,
             escalations: 0,
@@ -19013,6 +19015,13 @@ async fn a_task_set_aside_goes_back_to_its_role_at_its_time() {
 
     // ── set aside ──
     let note = "the user's second sign-off";
+    // (Not to take another meanwhile: its worktree holds what it has of this.)
+    let next = json!({ "id": t1, "later": "30m", "note": note, "takeNext": true });
+    let why = error_of(&f.tool(Some(&fe), "task_update", next).await);
+    assert!(
+        why.contains("The frontend role works in a checkout of its own"),
+        "{why}"
+    );
     let aside = json!({ "id": t1, "later": "30m", "note": note });
     let out = json_of(&f.tool(Some(&fe), "task_update", aside).await);
     assert!(
@@ -19753,6 +19762,346 @@ async fn a_delivered_film_is_played_in_parts_and_saved() {
     file.set_modified(yesterday).unwrap();
     sweep();
     assert!(kept().is_none());
+}
+
+/// A lead and a filmmaker who share a folder, each with files of its own; the
+/// filmmaker is at its first film ("Film a", hard work), and the second is
+/// written ("Film b").
+struct Films {
+    f: Fixture,
+    team: String,
+    lead: String,
+    maker: String,
+}
+
+impl Films {
+    async fn begun() -> Self {
+        let f = boot().await;
+        repository(&f.project);
+        let template = json!({ "id": "films", "name": "Films", "integration": { "review": false },
+            "roles": [
+                { "id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                    "paths": ["papers/**"] },
+                { "id": "maker", "title": "Filmmaker", "paths": ["films/**"] },
+            ] });
+        let (s, v) = f
+            .call("POST", "/team-templates", &f.desktop(), Some(template))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let start = json!({ "project": f.project(), "template": "films" });
+        let (s, team) = f.call("POST", "/teams", &f.desktop(), Some(start)).await;
+        assert_eq!(s, StatusCode::CREATED, "{team}");
+        let team = team["id"].as_str().unwrap().to_string();
+        launcher::tick(&f.st).await;
+        let lead = f.role_session(&team, "lead").expect("the lead started");
+        let mut films = Self {
+            f,
+            team,
+            lead,
+            maker: String::new(),
+        };
+        assert_eq!(films.film("a", "architecture").await, 1);
+        assert_eq!(films.film("b", "implement").await, 2);
+        films.taken(1).await;
+        films.maker = films.f.role_session(&films.team, "maker").unwrap();
+        until_quiet(&films.f, &films.maker).await;
+        films
+    }
+
+    fn task(&self, id: u64) -> mother_claude_lib::orchestration::board::Task {
+        let boards = &self.f.st.teams.boards;
+        let project = self.f.project();
+        boards.read(&project, |b| b.get(id).cloned()).unwrap()
+    }
+
+    fn edit(&self, id: u64, change: impl Fn(&mut mother_claude_lib::orchestration::board::Task)) {
+        let change = |b: &mut mother_claude_lib::orchestration::board::Board| {
+            b.tasks.iter_mut().filter(|t| t.id == id).for_each(&change);
+            Ok::<_, ()>(())
+        };
+        let boards = &self.f.st.teams.boards;
+        boards.mutate(&self.f.project(), change).unwrap();
+    }
+
+    /// The lead writes the task for a film: its number.
+    async fn film(&self, name: &str, class: &str) -> u64 {
+        let task = json!({ "title": format!("Film {name}"), "goal": "Make it.", "role": "maker",
+            "class": class, "files": [format!("films/{name}/**")],
+            "deliverables": [format!("films/{name}/cut.txt")] });
+        self.leads("task_create", task).await["task"]["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    async fn leads(&self, tool: &str, args: Value) -> Value {
+        json_of(&self.f.tool(Some(&self.lead), tool, args).await)
+    }
+
+    async fn makers(&self, tool: &str, args: Value) -> Value {
+        json_of(&self.f.tool(Some(&self.maker), tool, args).await)
+    }
+
+    /// The filmmaker sets task `id` aside.
+    async fn aside(&self, id: u64, time: &str, next: Option<bool>) -> Value {
+        let args = json!({ "id": id, "later": time, "note": "a render", "takeNext": next });
+        self.makers("task_update", args).await
+    }
+
+    /// The filmmaker has task `id` in hand.
+    async fn taken(&self, id: u64) {
+        let has = || self.task(id).status.as_str() == "claimed";
+        tick_until(&self.f.st, "the task to be handed out", has).await;
+    }
+
+    /// The time task `id` was set aside to has come.
+    async fn comes_back(&self, id: u64) {
+        let now = mother_claude_lib::claude::registry::now_ms();
+        self.edit(id, |t| t.wait.as_mut().unwrap().until = Some(now - 1));
+        launcher::tick(&self.f.st).await;
+    }
+
+    /// What the filmmaker's session was told that has `text` in it.
+    fn heard(&self, text: &str) -> Vec<String> {
+        let all = self.f.messages(&self.maker);
+        all.into_iter().filter(|m| m.contains(text)).collect()
+    }
+
+    /// The model the filmmaker's session runs with, as its page has it.
+    fn runs(&self) -> String {
+        let slot = self.f.st.teams.get(&self.team).unwrap().slot("maker");
+        slot.model.unwrap().model
+    }
+
+    /// A file of the project, written so many minutes ago.
+    fn write(&self, file: &str, text: &str, minutes_ago: u64) {
+        let path = self.f.project.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let at = std::time::SystemTime::now() - Duration::from_secs(minutes_ago * 60);
+        let file = std::fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+    }
+}
+
+/// A role that waits for something may say that it can do another task
+/// meanwhile (docs/TEAMS.md "A task that looks again later"): it gets its next
+/// one at once, and the first back at its time beside that one. What it wrote
+/// ahead of a task counts for it, and what each of the two changed in the
+/// folder they share is told apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_takes_its_next_task_while_one_is_set_aside() {
+    use mother_claude_lib::claude::registry::now_ms;
+    let films = Films::begun().await;
+    let (f, team_id, maker) = (&films.f, &films.team, &films.maker);
+    let task = |id: u64| films.task(id);
+    films.write("films/a/script.md", "Lan meets Nam.", 0);
+    // The second film is ready before its task comes, long after it was
+    // planned.
+    films.edit(2, |t| t.created_at = now_ms() - 60 * 60_000);
+    films.write("films/b/cut.txt", "The second film.", 30);
+
+    // ── the first waits: the second comes at once ──
+    let out = films.aside(1, "30m", Some(true)).await;
+    let next = out["next"].as_str().unwrap();
+    assert!(
+        next.contains("Mother Claude hands you your next task when there is one"),
+        "{out}"
+    );
+    launcher::tick(&f.st).await;
+    assert_eq!(task(2).claimed_by.as_deref(), Some(maker.as_str()));
+    assert!(task(1).aside().is_some());
+    let shown = |v: Value| {
+        let roles = v["roles"].as_array().unwrap().clone();
+        let its = roles.into_iter().find(|r| r["id"] == "maker").unwrap();
+        its["currentTask"].clone()
+    };
+    let at = format!("/teams/{team_id}");
+    let (_, v) = f.call("GET", &at, &f.desktop(), None).await;
+    assert_eq!(shown(v), 2);
+    until_quiet(f, maker).await;
+
+    // ── its time comes while the second is under way ──
+    let comes = "Look at task 1 «Film a» again";
+    films.comes_back(1).await;
+    wait_for("it hears of the first", || films.heard(comes).len() == 1).await;
+    let said = films.heard(comes).remove(0);
+    assert!(
+        said.ends_with(" You work on task 2 «Film b» too."),
+        "{said}"
+    );
+    until_quiet(f, maker).await;
+    // It still waits, and the role does the same as before — whatever else it
+    // said of the task in between.
+    let note = json!({ "id": 1, "note": "80 of 100" });
+    films.makers("task_update", note).await;
+    let out = films.aside(1, "1h", None).await;
+    let next = out["next"].as_str().unwrap();
+    assert!(next.contains("Go on with task 2 «Film b» now"), "{out}");
+    assert!(task(1).aside().unwrap().take_next);
+
+    // ── the second is done: written ahead, and none of it the first's ──
+    films.write("films/b/notes.md", "Cut twice.", 0);
+    let done = |id: u64| json!({ "id": id, "summary": "The film." });
+    let out = films.makers("task_done", done(2)).await;
+    assert_eq!(out["delivered"][0]["state"], "ok", "{out}");
+    let next = out["next"].as_str().unwrap();
+    assert!(next.starts_with("Wait for Mother Claude's next message"));
+    let read = |id: u64| task(id).result.unwrap().changed.unwrap();
+    let second = read(2);
+    assert_eq!(second.names, ["films/b/notes.md"], "{second:?}");
+    assert!(second.outside.is_empty() && second.meanwhile.is_empty());
+
+    // ── back to the first, with its own model ──
+    assert_eq!(films.runs(), "sonnet");
+    until_quiet(f, maker).await;
+    films.comes_back(1).await;
+    wait_for("it hears of it again", || films.heard(comes).len() == 2).await;
+    assert!(!films.heard(comes)[1].contains("You work on"));
+    assert_eq!(films.runs(), "opus");
+    films.write("films/a/cut.txt", "The first film.", 0);
+    films.write("films/ideas.md", "A third one?", 0);
+    films.makers("task_done", done(1)).await;
+    let first = read(1);
+    assert_eq!(first.files, 5, "{first:?}");
+    assert_eq!(first.outside, ["films/ideas.md"], "what neither names");
+    assert_eq!(first.meanwhile, [2]);
+    let diff = films.leads("task_diff", json!({ "id": 1 })).await;
+    let notes = diff["notes"].to_string();
+    assert!(
+        notes.contains("Some of it may be task 2's, which its role did meanwhile"),
+        "{diff:#}"
+    );
+
+    // ── what another task left as it is counts for no later one ──
+    let again = json!({ "title": "Shorten film b", "goal": "Cut it.", "role": "maker",
+        "deliverables": ["films/b/cut.txt"] });
+    films.leads("task_create", again).await;
+    films.edit(3, |t| t.created_at = now_ms() - 60 * 60_000);
+    films.taken(3).await;
+    let why = error_of(&f.tool(Some(maker), "task_done", done(3)).await);
+    assert!(
+        why.contains("films/b/cut.txt is unchanged since the task started"),
+        "{why}"
+    );
+    films.write("films/b/cut.txt", "The second film, shorter.", 0);
+    films.makers("task_done", done(3)).await;
+}
+
+/// A role with two tasks in hand hears which one it goes on with whenever one
+/// of them ends, waits or is taken away, runs with the model of the one that is
+/// left, and what its session used counts for one of them at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_with_two_tasks_in_hand_is_told_which_one_it_goes_on_with() {
+    let films = Films::begun().await;
+    let (f, maker) = (&films.f, &films.maker);
+    films.write("films/a/cut.txt", "The first film.", 0);
+    films.aside(1, "30m", Some(true)).await;
+    films.taken(2).await;
+    until_quiet(f, maker).await;
+    assert_eq!(films.runs(), "sonnet");
+    films.comes_back(1).await;
+    wait_for("the first is back", || {
+        films.heard("Look at task 1").len() == 1
+    })
+    .await;
+    // Both are its own now: whatever is said of one names the other.
+    let note = json!({ "id": 2, "note": "Use the new logo." });
+    films.leads("task_update", note).await;
+    let said = || films.heard("Use the new logo.");
+    wait_for("the lead's note", || said().len() == 1).await;
+    assert!(
+        said()[0].ends_with(" You work on task 1 «Film a» too."),
+        "{:?}",
+        said()
+    );
+
+    // ── the second is done: on with the first, as that one runs ──
+    films.write("films/b/cut.txt", "The second film.", 0);
+    let done = |id: u64| json!({ "id": id, "summary": "The film." });
+    let out = films.makers("task_done", done(2)).await;
+    assert_eq!(out["next"], "Go on with task 1 «Film a» now.", "{out}");
+    wait_for("the first one's model", || films.runs() == "opus").await;
+    films.makers("task_done", done(1)).await;
+
+    // ── what it used is of one at a time ──
+    let outcome = |id: u64| {
+        use mother_claude_lib::orchestration::delegation::outcome_id;
+        let named = outcome_id(&f.project(), id);
+        let all = f.st.scheduler.outcomes().all();
+        let its = all.into_iter().find(|r| r.outcome.task_id == named);
+        its.expect("its outcome").outcome
+    };
+    let (first, second) = (outcome(1), outcome(2));
+    let came_back = second.without[0].0;
+    assert_eq!(second.without, [(came_back, second.ended_at)]);
+    assert_eq!(first.without, [(second.started_at, came_back)]);
+
+    // ── one of two is taken away, or set aside by another ──
+    assert_eq!(films.film("c", "implement").await, 3);
+    assert_eq!(films.film("d", "implement").await, 4);
+    films.taken(3).await;
+    until_quiet(f, maker).await;
+    films.aside(3, "30m", Some(true)).await;
+    films.taken(4).await;
+    until_quiet(f, maker).await;
+    let gone = json!({ "id": 3, "status": "cancelled", "note": "Not needed." });
+    films.leads("task_update", gone).await;
+    let heard = |text: &str| films.heard(text).pop().unwrap_or_default();
+    wait_for("the third is gone", || {
+        heard("Task 3 was cancelled").ends_with("Go on with task 4 «Film d».")
+    })
+    .await;
+    let waits = json!({ "id": 4, "later": "2h", "note": "the new logo" });
+    films.leads("task_update", waits).await;
+    wait_for("the fourth waits", || {
+        let said = heard("set it aside");
+        said.contains("Task 4: ") && said.ends_with("hands it back to you then. End your turn now.")
+    })
+    .await;
+}
+
+/// A lead writes its papers in its own order: one it wrote while it was at
+/// another counts for its own task, also when nobody handed that one out. What
+/// was there before, or what the other task was to write, does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lead_hands_in_the_papers_it_wrote_ahead() {
+    use mother_claude_lib::claude::registry::now_ms;
+    let films = Films::begun().await;
+    let f = &films.f;
+    let paper = |title: &str, file: &str| {
+        let task = json!({ "title": title, "goal": "Write it.", "role": "lead",
+            "deliverables": [file] });
+        async { films.leads("task_create", task).await["task"]["id"].as_u64() }
+    };
+    let planned = |id: u64, minutes_ago: i64| {
+        films.edit(id, |t| t.created_at = now_ms() - minutes_ago * 60_000);
+    };
+    let done = |id: u64| json!({ "id": id, "summary": "Written." });
+    let refused = |r: &ToolOutput| error_of(r).contains("is unchanged since the task started");
+
+    // The first is handed to it; the second it writes meanwhile, and hands in
+    // before anybody hands that one out.
+    assert_eq!(paper("Research", "papers/research.md").await, Some(3));
+    assert_eq!(paper("Strategy", "papers/strategy.md").await, Some(4));
+    planned(3, 90);
+    planned(4, 60);
+    films.write("papers/strategy.md", "From last year.", 80);
+    films.taken(3).await;
+    until_quiet(f, &films.lead).await;
+    films.write("papers/research.md", "Who buys.", 0);
+    let tool = |args: Value| f.tool(Some(&films.lead), "task_done", args);
+    assert!(refused(&tool(done(4)).await), "it is last year's still");
+    films.write("papers/strategy.md", "What to tell them.", 30);
+    json_of(&tool(done(4)).await);
+    assert_eq!(films.task(4).started_at, None, "nobody handed it out");
+    json_of(&tool(done(3)).await);
+
+    // The same paper again: what the last task handed in is that one's.
+    assert_eq!(paper("Shorter", "papers/strategy.md").await, Some(5));
+    planned(5, 50);
+    assert!(refused(&tool(done(5)).await), "as task 4 delivered it");
+    films.write("papers/strategy.md", "What to tell them, in short.", 0);
+    json_of(&tool(done(5)).await);
 }
 
 /// A team of the built-in "Research" template whose lead runs, with a

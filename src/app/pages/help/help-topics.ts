@@ -4206,7 +4206,7 @@ const TOPICS: HelpTopicSource[] = [
           'Meanwhile nothing runs for it and nobody is reminded. Its card says **looks again at 14:30**, and the task says what it waits for.',
           'Press **Look now** on the task to have its role go on at once, with a note if you like.',
           'When it waits for you, **Needs you** says what you do elsewhere, with a link to the place, and your phone is told once. Do it there, then press **Done**: the work goes on at once. Without that it goes on by itself when the role looks again. It stays on the list until one of you says it is done.',
-          'The role keeps the task and takes no other meanwhile. For two such pieces of work at a time, give the template two roles of one kind.',
+          'The role keeps the task. It does another one meanwhile when it says that it can: up to five wait so at a time, and each comes back to it at its time. A role that works in a worktree of its own takes no other, as the next task would land on top of this one. For two such pieces of work at a time, give the template two roles of one kind.',
         ],
       },
       {

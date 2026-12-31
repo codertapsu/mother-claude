@@ -598,6 +598,9 @@ export interface WorkChanged {
   /** Another role may change some of these files too, in the folder both work
    * in: they may be its. */
   beside?: boolean;
+  /** The tasks its role did meanwhile in the same folder that some of these
+   * files may be of. */
+  meanwhile?: number[];
 }
 
 /** What Mother Claude found of a file a task names to deliver
@@ -806,6 +809,8 @@ export interface TaskWait {
   note?: string;
   /** What you do elsewhere for it meanwhile, in a line. */
   forUser?: string;
+  /** Its role takes other tasks meanwhile. */
+  takeNext?: boolean;
 }
 
 /** What the lead or the user decided, rather than let the work stall. */
@@ -2548,8 +2553,14 @@ export function waitLine(t: TeamTask, team?: TeamView): string {
     }
     case 'later': {
       const time = resetClock(w.until);
-      return w.note
-        ? tr('Looks again at {time}: {note}', { time, note: w.note })
+      const { note = '' } = w;
+      if (w.takeNext) {
+        return note
+          ? tr('Looks again at {time}; its role does other tasks meanwhile: {note}', { time, note })
+          : tr('Looks again at {time}; its role does other tasks meanwhile.', { time });
+      }
+      return note
+        ? tr('Looks again at {time}: {note}', { time, note })
         : tr('Looks again at {time}.', { time });
     }
     default:

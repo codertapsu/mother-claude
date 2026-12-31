@@ -1253,7 +1253,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Trong lúc đó không có gì chạy cho nó và không ai bị nhắc. Ô của nó ghi **xem lại lúc 14:30**, và tác vụ cho biết nó chờ điều gì.',
           'Nhấn **Xem lại ngay** trên tác vụ để vai trò tiếp tục ngay, kèm một ghi chú nếu bạn muốn.',
           'Khi nó chờ bạn, **Cần bạn** cho biết bạn cần làm gì ở nơi khác, kèm liên kết đến chỗ đó, và điện thoại của bạn được báo một lần. Hãy làm việc đó, rồi nhấn **Xong**: công việc tiếp tục ngay. Nếu không, nó tự tiếp tục khi vai trò xem lại. Việc đó ở lại trong danh sách cho đến khi bạn hoặc vai trò nói là đã xong.',
-          'Vai trò giữ tác vụ và không nhận tác vụ khác trong lúc đó. Muốn làm hai việc như vậy cùng lúc, hãy cho mẫu hai vai trò cùng loại.',
+          'Vai trò giữ tác vụ. Trong lúc đó nó làm tác vụ khác nếu nó nói là làm được: tối đa năm tác vụ cùng chờ như vậy, và mỗi tác vụ trở lại với nó đúng giờ. Vai trò làm việc trong worktree riêng thì không nhận tác vụ khác, vì tác vụ tiếp theo sẽ chồng lên tác vụ này. Muốn làm hai việc như vậy cùng lúc, hãy cho mẫu hai vai trò cùng loại.',
         ],
       },
       {

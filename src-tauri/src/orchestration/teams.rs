@@ -624,8 +624,17 @@ impl Team {
             .roles
             .iter()
             .filter(|r| self.folder_of(r).is_some())
-            .map(RoleDef::role_ref)
+            .map(|r| super::board::RoleRef {
+                own_checkout: self.own_checkout(r),
+                ..r.role_ref()
+            })
             .collect()
+    }
+
+    /// Whether `role` works in a checkout of its own, which holds what it has
+    /// of one task: a worktree, or a copy of the project on another computer.
+    pub fn own_checkout(&self, role: &RoleDef) -> bool {
+        role.worktree || self.runs_elsewhere(role) && self.in_place_on(role).is_none()
     }
 
     /// How its board reviews a worker's finished task: the template's
@@ -2053,12 +2062,15 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         } else {
             RoleState::NotStarted
         };
+        // What it works on, else what it keeps set aside.
         let current = slot.session_id.as_deref().and_then(|sid| {
-            tasks
-                .iter()
-                .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(sid))
+            let kept = || {
+                let mut its = tasks.iter().filter(|t| t.status.held());
+                its.find(|t| t.claimed_by.as_deref() == Some(sid))
+            };
+            super::board::held_of(&tasks, sid)
+                .or_else(kept)
                 .map(|t| t.id)
-                .min()
         });
         let silent = match alive && busy {
             true => role_silent_since(state, &slot).await,

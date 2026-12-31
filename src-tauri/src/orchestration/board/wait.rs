@@ -51,6 +51,9 @@ pub struct Wait {
     /// address ([`WaitKind::Later`]): theirs to see, and nothing to answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub for_user: Option<String>,
+    /// Its role takes others meanwhile ([`WaitKind::Later`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub take_next: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

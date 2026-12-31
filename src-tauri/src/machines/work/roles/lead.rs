@@ -37,7 +37,7 @@ use crate::machines::work::target::FileSpec;
 use crate::machines::work::tasks::target::AccountAsk;
 use crate::machines::{self as m, moves};
 use crate::mcp::sessions::later::Awaited;
-use crate::orchestration::board::{Begin, RemoteWork, Start, Task};
+use crate::orchestration::board::{Begin, Change, RemoteWork, Start, Task};
 use crate::orchestration::launcher::{self, StartError};
 use crate::orchestration::outside;
 use crate::orchestration::router;
@@ -613,6 +613,11 @@ pub async fn start(
         true => None,
         false => claim(&session, begin.clone()),
     };
+    // It did not start: what was claimed for it goes back.
+    let back = |assigned: &Option<Change>, why: &str| {
+        let new = resume.is_none();
+        launcher::give_back(state, team, &session, assigned.as_ref(), new, why);
+    };
     // A new binding is kept before that computer hears of it. A start that
     // fails or waits from here on, or whose answer never arrives, goes on
     // with the same one — the next `prepare` says whether it is known there,
@@ -646,13 +651,13 @@ pub async fn start(
         (None, _) => Ok(()),
     };
     if let Err(e) = sent {
-        launcher::give_back(state, team, &session, "its session did not start");
+        back(&assigned, launcher::DID_NOT_START);
         return Err(e);
     }
     // Its code may have been on the way for minutes: nothing starts for a
     // team that was stopped meanwhile.
     if state.teams.get(&team.id).is_none_or(|t| t.stopped) {
-        launcher::give_back(state, team, &session, "its team was stopped");
+        back(&assigned, "its team was stopped");
         return Err(StartError::Refused("The team was stopped.".into()));
     }
     let place = Place {
@@ -730,12 +735,12 @@ pub async fn start(
     let v = match started {
         Ok(v) => v,
         Err(e) => {
-            launcher::give_back(state, team, &session, "its session did not start");
+            back(&assigned, launcher::DID_NOT_START);
             return Err(StartError::Failed(e.message));
         }
     };
     if v.get("state").and_then(Value::as_str) == Some("waiting") {
-        launcher::give_back(state, team, &session, "its computer had no room for it yet");
+        back(&assigned, "its computer had no room for it yet");
         let reasons = there_of(&v).reasons;
         return Err(StartError::Waiting(
             reasons.iter().map(|r| format!("on {name}: {r}")).collect(),
@@ -809,7 +814,9 @@ pub async fn start(
             false => say(state, team, &peer.id, &binding, &words.text).await,
         };
         if let Err(e) = said {
-            launcher::give_back(state, team, &session, "its session did not start");
+            let new = !resumed;
+            let why = launcher::DID_NOT_START;
+            launcher::give_back(state, team, &session, assigned.as_ref(), new, why);
             let bound = state.teams.get(&team.id);
             let team = bound.as_ref().unwrap_or(team);
             stop(state, team, &role.id, "its first message did not go in").await;

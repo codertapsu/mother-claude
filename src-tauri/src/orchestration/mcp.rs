@@ -680,9 +680,18 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
                  «{line}». (Is it done already? Send forUser \"\".)"
             )
         });
+        let now = match (others_of(state, &m, id), w.take_next) {
+            (Some(others), _) => {
+                format!("Go on with {others} now: Mother Claude hands this one")
+            }
+            (None, true) => "End your turn now: Mother Claude hands you your next task when there \
+                             is one, and this one"
+                .to_string(),
+            (None, false) => "End your turn now: Mother Claude hands it".to_string(),
+        };
         out["next"] = json!(format!(
-            "Set aside until {until}.{sees} End your turn now: Mother Claude hands it back to you \
-             then, with your note, in this conversation."
+            "Set aside until {until}.{sees} {now} back to you then, with your note, in this \
+             conversation."
         ));
     }
     if let Some(merge) = to_merge_next(state, &m, id).filter(|_| accepted) {
@@ -703,6 +712,22 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     Ok(ToolOutput::json(out))
 }
 
+/// What the caller can work on besides task `id` (0: all it has), named: it
+/// looked at that one in between, or took the other while that was set aside.
+fn others_of(state: &AppState, m: &Member, id: u64) -> Option<String> {
+    let read = |b: &super::board::Board| super::launcher::works_on_too(b, &m.session, id);
+    state.teams.boards.read(&m.team.project, read)
+}
+
+/// What the caller does now that it is done with task `id`: the other one it
+/// has, or else `alone`.
+fn done_with(state: &AppState, m: &Member, id: u64, alone: &str) -> String {
+    match others_of(state, m, id) {
+        Some(others) => format!("Go on with {others} now."),
+        None => alone.to_string(),
+    }
+}
+
 /// What the lead that just accepted task `id` does with its work, when that
 /// waits to be merged ([`super::merged::words`]).
 fn to_merge_next(state: &AppState, m: &Member, id: u64) -> Option<String> {
@@ -713,6 +738,11 @@ fn to_merge_next(state: &AppState, m: &Member, id: u64) -> Option<String> {
         b.get(id).and_then(|t| super::merged::words(&m.team, b, t))
     })
 }
+
+/// What a role with nothing else to do is told as it has done something.
+const WAIT_FOR_NEXT: &str = "Wait for Mother Claude's next message.";
+/// … and as it hands in a task.
+const WAIT: &str = "Wait for Mother Claude's next message; do not start other work on your own.";
 
 async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
     let id = task_id(&args)?;
@@ -924,24 +954,27 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 true => "on your work",
                 false => "in your worktree",
             };
+            let alone = "Wait for Mother Claude's next message; do not start other work on your \
+                         own, nor change your worktree.";
             format!(
                 "Mother Claude runs {} {place} first: a failure comes back to you with its \
-                 output; once it passes, {then}. Wait for Mother Claude's next message; do not \
-                 start other work on your own, nor change your worktree.",
-                g.map(|g| g.named()).unwrap_or_default()
+                 output; once it passes, {then}. {}",
+                g.map(|g| g.named()).unwrap_or_default(),
+                done_with(state, &m, id, alone)
             )
         }
         (TaskStatus::Review, Some(st)) => format!(
             "It goes to review: stage {}, by {}; sent back, it comes back to you with the \
-             findings. Wait for Mother Claude's next message; do not start other work on your \
-             own.",
+             findings. {}",
             st.stage,
-            st.who()
+            st.who(),
+            done_with(state, &m, id, WAIT)
         ),
-        (TaskStatus::Review, None) => "It waits for the lead's review. Wait for Mother Claude's \
-             next message; do not start other work on your own."
-            .to_string(),
-        _ => "Wait for Mother Claude's next message.".to_string(),
+        (TaskStatus::Review, None) => format!(
+            "It waits for the lead's review. {}",
+            done_with(state, &m, id, WAIT)
+        ),
+        _ => done_with(state, &m, id, WAIT_FOR_NEXT),
     };
     let mut out = json!({ "task": task.row(), "next": next });
     // What Mother Claude read of its work, which its reviewer hears too: how
@@ -1184,7 +1217,8 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     };
     let next = match m.binding.lead {
         true => next,
-        false => format!("{next} Wait for Mother Claude's next message."),
+        // (Its review task has ended with its verdict.)
+        false => format!("{next} {}", done_with(state, &m, 0, WAIT_FOR_NEXT)),
     };
     Ok(ToolOutput::json(json!({
         "task": task.row(),
@@ -1217,6 +1251,11 @@ async fn goal_review(
     super::delegation::on_goal_change(state, &m.team.id, change).await;
     super::delegation::on_changes(state, &m.team.id, settled).await;
     let next = super::delegation::final_next(&m.team, &goal, m.binding.lead);
+    let next = match m.binding.lead {
+        true => next,
+        // (Its review task has ended with its verdict.)
+        false => format!("{next} {}", done_with(state, &m, 0, WAIT_FOR_NEXT)),
+    };
     Ok(ToolOutput::json(json!({
         "goal": goal.id,
         "verdict": goal.review.as_ref().and_then(|r| r.verdicts.last()).map(super::board::verdict_line),

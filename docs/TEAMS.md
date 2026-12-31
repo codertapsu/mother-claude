@@ -2095,11 +2095,27 @@ task_update {"id": 5, "later": "30m", "note": "waits for the second sign-off"}
   wants to wait longer. The note says what it waits for, and is required: the role
   reads it again when the time comes.
 * **Meanwhile nothing runs for it.** The role keeps the task and takes no other
-  one, whoever starts it or hands it one (`Board::aside_of`): two such pieces of
-  work at a time are two roles of one
-  kind (*Several roles of one kind*). Nobody is asked or reminded, the team is not
+  one, whoever starts it or hands it one (`Board::aside_of`), unless it says that
+  it can (next point). Nobody is asked or reminded, the team is not
   stalled, and the role's session may be stopped as an idle one is. The board says
   *looks again at 14:30*, and why (`wait: {kind: "later", until, note}`).
+* **`"takeNext": true`** with `later`: it can do another of its tasks meanwhile
+  (`Wait::take_next`). It is handed its next one at once, and this one comes back at
+  its time beside that, with a word that both are its own. Whenever one of them
+  ends, waits or is taken away, it is told which it goes on with, and once one is left
+  alone its session takes that one's model and effort
+  (`delegation::follow_session`). What the session uses counts for one of them at a
+  time, the one it was handed or that came back last (`board::at_others`, an outcome's
+  `without`). Its word
+  stands until it says otherwise (`false`) or the task is another role's, however often
+  it sets the task aside (`Task::takes_next`). A role keeps five so at most
+  (`board::ASIDE_MAX`), and one with a checkout
+  of its own none: a worktree, or a copy of the project on another computer, holds
+  what it has of the first task, and the next would land on top of it. Two such
+  pieces of work there are two roles of one kind (*Several roles of one kind*).
+  In the folder it shares, what both changed is in the range of each: none of the
+  other's files counts as outside a task's packet, and which task some of it may be
+  of is said (`changed.meanwhile`).
 * **At its time** the task goes back to the role with the note, in the same
   conversation: said into its session, or in the packet its session starts with
   again. Until it says something of the task, a session that starts anew hears of
@@ -2363,7 +2379,8 @@ never a list the finisher gave (`work::changed_of`) — and keeps its
 summary with the result (`changed`): how many files changed and the lines
 added and removed in them, the first 50 files by name, and the ones that
 match none of the files the task's packet names (`outside`: the first 20,
-`outsideTotal` all of them; none when the packet names no file). A
+`outsideTotal` all of them; none when the packet names no file). One the
+packet has delivered (*Deliverables*) is named by that. A
 packet's files match as the guard's paths do (*The guard*): from the
 repository's top or from the role's folder below it, a renamed file by
 either of its names, without case on Windows only. In a folder it shares, a file
@@ -2406,9 +2423,13 @@ playbook says when. The packet lists them and says how they are checked.
   in place) each file as it is in the folder, inside it once its links
   are resolved, not empty, and *unchanged* only when last written two
   minutes or more before the task was first handed out (a clock elsewhere
-  may be a little off) — a lead's own, before it was planned, as a lead
-  writes the next of its papers while it waits for what that one builds on;
-  its SHA-256 is kept when it is known in time (all of
+  may be a little off). Where nobody else writes — among the role's own files,
+  or a paper of the lead's — a file written ahead counts from when the task was
+  planned: a role does what it can of its next piece of work while it waits for
+  this one. So does what a task delivers that its lead finishes without handing it
+  out. What another task that names the file by its path left there stays that one's:
+  it counts only once written since that one was done with it (`work::ahead_since`),
+  and not as that one delivered it. The file's SHA-256 is kept when it is known in time (all of
   them together get 8 seconds: a large film takes longer, and is found there all
   the same; `code::hash_within`). A role in place
   on another computer is checked by that computer (`teamDeliverables`;
@@ -3195,7 +3216,7 @@ out of the audit log.
 | `task_create` | lead; a worker proposes | write a packet for one role (`role`), for any role of a kind (`kind`), or for a team that works for this one (`team`, the lead's: *Teams that work for a team*), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*), handed out alone when its role is to come to it cold (`packetOnly`: neither the goal's brief nor what the tasks before it found is in what the role gets, and `task_get` leaves the goal out too); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal); one task whole and, for a worker, the brief of its goal |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, set aside until `later` and what you do elsewhere meanwhile (`forUser`), give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, have one that was set aside looked at `now`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, set aside until `later`, whether it takes its next task meanwhile (`takeNext`) and what you do elsewhere for it (`forUser`), give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, have one that was set aside looked at `now`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict; with `team` and `goal`, the lead's: a goal of a team that works for this one |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*); with `team` too, the leading lead's, the last in a goal it gave to a team in a repository of its own |

@@ -100,12 +100,13 @@ pub fn finish_words(team: &Team, g: &Goal) -> String {
 
 /// What the one who gave a verdict in goal `g`'s final review is told
 /// comes next (`task_review {goal}`'s answer): the lead, what is its to do.
+/// (What a reviewer goes on with its caller says.)
 pub fn final_next(team: &Team, g: &Goal, lead: bool) -> String {
     let id = g.id;
     let Some(r) = &g.review else {
         return String::new();
     };
-    let next = match r.state {
+    match r.state {
         FinalState::Approved if lead => format!(
             "Goal {id}'s final review approved it. {}",
             finish_words(team, g)
@@ -132,10 +133,6 @@ pub fn final_next(team: &Team, g: &Goal, lead: bool) -> String {
             "Goal {id}'s final review goes on to stage {}.",
             stage_line(&r.at)
         ),
-    };
-    match lead {
-        true => next,
-        false => format!("{next} Wait for Mother Claude's next message."),
     }
 }
 

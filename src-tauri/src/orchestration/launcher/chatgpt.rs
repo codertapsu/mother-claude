@@ -162,8 +162,9 @@ pub(super) async fn launch(
             .map(|_| ()),
     };
     if let Err(e) = said {
-        // (Also a task it held before, which is this conversation's now.)
-        give_back(state, team, &id, "its session did not start");
+        // (A new conversation also gives back what it took over from the last.)
+        let new = !opened.resumed;
+        give_back(state, team, &id, assigned.as_ref(), new, DID_NOT_START);
         // As it was: the conversation it had is its last one again.
         state.teams.update(&team.id, |t| {
             t.roles.insert(role.id.clone(), slot.clone());

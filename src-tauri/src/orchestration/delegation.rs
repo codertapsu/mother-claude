@@ -406,9 +406,15 @@ pub(crate) async fn hand_over_notices(state: &AppState, team: &Team) {
 
 /// Record how a task ended (every end, a send-back and an escalation too).
 pub fn record(state: &AppState, team: &Team, change: &Change) {
-    if let Some(outcome) = outcome_of(team, change, now_ms()) {
-        metrics::record_outcome(state, &outcome);
-    }
+    let Some(mut outcome) = outcome_of(team, change, now_ms()) else {
+        return;
+    };
+    // What its session did for others of its tasks meanwhile is theirs.
+    let (from, to) = (outcome.started_at, outcome.worked_until());
+    outcome.without = state.teams.boards.read(&team.project, |b| {
+        super::board::at_others(&b.tasks, &change.task, from, to)
+    });
+    metrics::record_outcome(state, &outcome);
 }
 
 /// The scheduler's record of a change that ends a round of a task (an end,
@@ -476,6 +482,7 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         started_at,
         ended_at: t.ended_at.unwrap_or(now),
         handed_in_at: handed_in.filter(|at| *at >= started_at),
+        without: Vec::new(),
         result,
         gate_passed,
         escalations: t.escalations,
@@ -574,20 +581,29 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     }
     // (Not into the middle of another task: a role goes on with one while an
     // earlier one is in review or comes back, and that one's next packet
-    // carries what was said of it.)
+    // carries what was said of it. One it had in hand is another matter.)
     let elsewhere = |holder: &str| {
-        let holds =
-            |t: &super::board::Task| t.status.held() && t.claimed_by.as_deref() == Some(holder);
+        let holds = |t: &super::board::Task| t.held_by(holder);
         state.teams.boards.read(&team.project, |b| {
             b.held_by(holder).is_some() && !b.get(change.task.id).is_some_and(holds)
         })
     };
+    let told = to_holder.is_some();
     if let (Some(text), Some(holder)) = (to_holder, change.held_by.as_deref()) {
-        if let Some(role) = team.role_of(holder).filter(|_| !elsewhere(holder)) {
-            let role = role.to_string();
-            deliver(state, &team, &role, &text).await;
+        let silent = |_: &&str| !change.before.held() && elsewhere(holder);
+        if let Some(role) = team.role_of(holder).filter(|r| !silent(r)) {
+            // It may work on others, which it took while this was set aside.
+            let id = change.task.id;
+            let too = |b: &super::board::Board| super::launcher::works_on_too(b, holder, id);
+            let too = state.teams.boards.read(&team.project, too);
+            if too.is_none() && change.is(ChangeKind::LooksAgain) {
+                super::launcher::tune_back(state, &team, role, &change.task).await;
+            }
+            let text = format!("{text}{}", goes_on(&change, too.as_deref()));
+            deliver(state, &team, role, &text).await;
         }
     }
+    follow_session(state, &team, &change, told);
     // The answer to a proposal reaches its role while it runs; the board
     // keeps it either way.
     if let Some((role, text)) = proposer_notice(&change) {
@@ -664,6 +680,36 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         super::launcher::tune_role(state, team_id, &lead.id);
     }
     state.teams.nudge();
+}
+
+/// After `change` its holder's session may be at another of its tasks: what it
+/// uses counts for that one from now on ([`metrics::at_task`]) — and where that
+/// is the only one it can work on, it goes on with that one's model and effort.
+/// (`told`: it was told of the change, and set for it before.)
+fn follow_session(state: &AppState, team: &Team, change: &Change, told: bool) {
+    let t = &change.task;
+    let holder = change.held_by.as_deref().or(t.claimed_by.as_deref());
+    let Some((holder, role)) = holder.and_then(|h| Some((h, team.role_of(h)?))) else {
+        return;
+    };
+    let (at, works) = state.teams.boards.read(&team.project, |b| {
+        let works = super::board::works_on(&b.tasks, holder);
+        let works: Vec<u64> = works.iter().map(|t| t.id).collect();
+        (super::board::at_now(&b.tasks, holder), works)
+    });
+    if let Some(at) = at {
+        metrics::at_task(state, holder, &outcome_id(&team.project, at));
+    }
+    let &[one] = works.as_slice() else {
+        return;
+    };
+    let goes_on = match one == t.id {
+        true => !told && t.takes_next && change.is(ChangeKind::LooksAgain),
+        false => change.leaves_hand(),
+    };
+    if goes_on {
+        super::launcher::tune_role(state, &team.id, role);
+    }
 }
 
 /// [`on_change`] for each of `changes`: the waits a change set or cleared
@@ -2370,8 +2416,7 @@ mod tests {
         );
         assert_eq!(
             final_next(&t, &approved.goal, false),
-            "Goal 1's final review approved it: its finish step is the lead's. Wait for Mother \
-             Claude's next message."
+            "Goal 1's final review approved it: its finish step is the lead's."
         );
         // A lead that hears of the goal whole hears where its review stands.
         assert_eq!(
@@ -2466,7 +2511,7 @@ mod tests {
         assert_eq!(
             final_next(&t, &due.goal, false),
             "Goal 1 waits for the lead's ruling: its final review asked for changes again (round \
-             2). Wait for Mother Claude's next message."
+             2)."
         );
     }
 

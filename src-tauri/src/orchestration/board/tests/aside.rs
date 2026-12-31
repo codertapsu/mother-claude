@@ -516,3 +516,179 @@ fn a_plain_question_is_not_set_aside_either() {
     let e = put(&mut b, later("30m", "a render"), &w, 6).unwrap_err();
     assert!(e.to_string().contains("Which voice?"), "{e}");
 }
+
+/// Its role takes others meanwhile, when it says that it can: the one it is at
+/// is the one it works on, and it is free for the next while there is none.
+#[test]
+fn its_role_takes_others_meanwhile_when_it_says_so() {
+    let (mut b, w) = held();
+    for title in ["Post", "Banner"] {
+        b.create(draft(title, "frontend"), &lead(), &roles(), 3)
+            .unwrap();
+    }
+    let next = |b: &Board| b.next_for(&role_ref("frontend")).map(|t| t.id);
+    let takes = |time: &str, on: Option<bool>| TaskPatch {
+        take_next: on,
+        ..later(time, "a render")
+    };
+    put(&mut b, takes("30m", None), &w, 10).unwrap();
+    assert_eq!(next(&b), None, "it says nothing: it takes no other");
+    assert_eq!(b.held_by("w1").map(|t| t.id), Some(1));
+    let c = put(&mut b, takes("30m", Some(true)), &w, 11).unwrap();
+    assert!(c.task.aside().unwrap().take_next);
+    assert!(b.held_by("w1").is_none() && next(&b) == Some(2));
+    // It takes the next one, and that is the one it is at …
+    b.claim(2, &w, &roles(), 12).unwrap();
+    assert_eq!(b.held_by("w1").map(|t| t.id), Some(2));
+    let found = b.create(draft("A bug on the way", "backend"), &w, &roles(), 13);
+    assert_eq!(found.unwrap().task.parent, Some(2), "what it is at");
+    // … also as the first comes back, less urgent or not: both are its own.
+    let until = 11 + 30 * MIN;
+    assert_eq!(b.looks_due(until), [1]);
+    let c = b.look_again(1, until).unwrap();
+    assert_eq!(c.held_by.as_deref(), Some("w1"));
+    let ids = |b: &Board| -> Vec<u64> {
+        let these = works_on(&b.tasks, "w1");
+        these.iter().map(|t| t.id).collect()
+    };
+    assert_eq!(ids(&b), [1, 2]);
+    // Set aside again without a word of it: as before, whatever else it said of
+    // the task in between; and not any more.
+    let note = TaskPatch {
+        note: Some("80 of 100".into()),
+        ..Default::default()
+    };
+    put(&mut b, note, &w, until + 1).unwrap();
+    let c = put(&mut b, takes("1h", None), &w, until + 1).unwrap();
+    assert!(c.task.aside().unwrap().take_next);
+    assert_eq!(ids(&b), [2]);
+    // What waits for an answer hides none it can work on.
+    let asks = TaskPatch {
+        blocked: Some("Which voice?".into()),
+        ..Default::default()
+    };
+    put(&mut b, later("now", ""), &w, until + 1).unwrap();
+    put(&mut b, asks, &w, until + 1).unwrap();
+    assert_eq!(b.held_by("w1").map(|t| t.id), Some(2), "task 1 asks");
+    assert_eq!(ids(&b), [2]);
+    let answer = TaskPatch {
+        blocked: Some(String::new()),
+        ..Default::default()
+    };
+    put(&mut b, answer, &lead(), until + 1).unwrap();
+    let c = put(&mut b, takes("1h", Some(false)), &w, until + 2).unwrap();
+    assert!(!c.task.aside().unwrap().take_next);
+    assert_eq!(b.held_by("w1").map(|t| t.id), Some(2), "what it works on");
+    b.finish(2, report(&[]), Outcome::Done, false, &w, until + 3)
+        .unwrap();
+    assert_eq!(next(&b), None);
+    assert_eq!(b.held_by("w1").map(|t| t.id), Some(1));
+    let e = b.claim(3, &w, &roles(), until + 4).unwrap_err();
+    assert!(e.to_string().contains("You keep task 1 set aside"), "{e}");
+    // Kept as it is over a restart; a board from before says nothing of it.
+    put(&mut b, takes("1h", Some(true)), &w, until + 5).unwrap();
+    let mut v = serde_json::to_value(&b).unwrap();
+    assert_eq!(v["tasks"][0]["wait"]["takeNext"], true);
+    assert_eq!(serde_json::from_value::<Board>(v.clone()).unwrap(), b);
+    v["tasks"][0]["wait"]
+        .as_object_mut()
+        .unwrap()
+        .remove("takeNext");
+    let old: Board = serde_json::from_value(v).unwrap();
+    assert_eq!(next(&old), None);
+}
+
+#[test]
+fn a_role_takes_no_other_where_that_would_go_wrong() {
+    let takes = || TaskPatch {
+        take_next: Some(true),
+        ..later("30m", "a render")
+    };
+    // In a checkout of its own the next task would mix with this one.
+    let (mut b, w) = held();
+    let mut alone = roles();
+    for r in &mut alone {
+        r.own_checkout = r.id == "frontend";
+    }
+    let before = b.clone();
+    for who in [&w, &lead()] {
+        let e = b.update(1, takes(), who, &alone, 10).unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert!(e.to_string().contains("a checkout of its own"), "{e}");
+    }
+    // Without a time it says nothing.
+    let bare = TaskPatch {
+        take_next: Some(true),
+        ..Default::default()
+    };
+    for p in [
+        bare,
+        TaskPatch {
+            take_next: Some(true),
+            ..later("now", "")
+        },
+    ] {
+        let e = put(&mut b, p, &w, 10).unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments", "{e}");
+    }
+    assert_eq!(b, before);
+    // It begins only so many before it ends one.
+    let most = ASIDE_MAX as u64;
+    for id in 1..=most + 1 {
+        if id > 1 {
+            b.create(draft("Film", "frontend"), &lead(), &roles(), 11)
+                .unwrap();
+            b.claim(id, &w, &roles(), 12).unwrap();
+        }
+        let set = b.update(id, takes(), &w, &roles(), 13);
+        match id > most {
+            true => {
+                let e = set.unwrap_err();
+                assert!(e.to_string().contains("5 tasks set aside already"), "{e}");
+            }
+            false => assert!(set.is_ok(), "{id}: {set:?}"),
+        }
+    }
+    // One of those says again how long: it is none more.
+    assert!(b.update(1, takes(), &w, &roles(), 14).is_ok());
+    // What it said before holds no longer where it may not: one more than that,
+    // or in a checkout of its own by now. Nothing is refused for it.
+    let again = |b: &mut Board, id: u64, roles: &[RoleRef]| {
+        let patch = later("1h", "a render");
+        let c = b.update(id, patch, &w, roles, 15).unwrap();
+        c.task.aside().unwrap().take_next
+    };
+    b.tasks[most as usize].takes_next = true;
+    assert!(!again(&mut b, most + 1, &roles()));
+    assert!(again(&mut b, 1, &roles()));
+    assert!(!again(&mut b, 1, &alone));
+    assert!(again(&mut b, 1, &roles()), "its word stands");
+    // Another role has said nothing.
+    let given = TaskPatch {
+        role: Some("backend".into()),
+        ..Default::default()
+    };
+    let c = b.update(1, given, &lead(), &roles(), 16).unwrap();
+    assert!(!c.task.takes_next && c.task.aside().is_none());
+}
+
+/// A hand-out that failed gives back that task alone: what else its session
+/// keeps stays its own.
+#[test]
+fn one_task_is_given_back_alone() {
+    let (mut b, w) = held();
+    let takes = TaskPatch {
+        take_next: Some(true),
+        ..later("30m", "a render")
+    };
+    put(&mut b, takes, &w, 10).unwrap();
+    b.create(draft("Post", "frontend"), &lead(), &roles(), 11)
+        .unwrap();
+    b.assign(2, "w1", &role_ref("frontend"), 12).unwrap();
+    assert!(b.release_one(2, "w2", "not its own", 13).is_empty());
+    let back = b.release_one(2, "w1", "it could not take it", 13);
+    assert_eq!(back.iter().map(|c| c.task.id).collect::<Vec<_>>(), [2]);
+    assert_eq!(b.get(2).unwrap().status, TaskStatus::Todo);
+    assert!(b.get(1).unwrap().held_by("w1") && b.get(1).unwrap().aside().is_some());
+    assert_eq!(b.release("w1", "it is gone", 14).len(), 1);
+}

@@ -57,6 +57,11 @@ pub struct TaskOutcome {
     /// since, so what it used for this one ends there. Absent: at its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handed_in_at: Option<i64>,
+    /// The times in between that its session spent on other tasks of its role,
+    /// which it took while this one was set aside: what it used then is theirs
+    /// (each from, until).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<(i64, i64)>,
     pub result: TaskResult,
     /// Whether the integration gate (tests) passed, when one ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +76,15 @@ pub struct TaskOutcome {
     /// its own plan, so it has no price here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant: Option<Assistant>,
+}
+
+impl TaskOutcome {
+    /// Until when its session worked on it.
+    pub fn worked_until(&self) -> i64 {
+        self.handed_in_at
+            .unwrap_or(self.ended_at)
+            .min(self.ended_at)
+    }
 }
 
 /// How long after a task's end its usage is read (the transcript's last
@@ -98,6 +112,21 @@ pub struct LiveTask {
     /// cost is known).
     #[serde(skip)]
     pub baseline_usd: Option<f64>,
+    /// While its session is at another of its tasks: what it had cost as it
+    /// left this one …
+    #[serde(skip)]
+    pub left_usd: Option<f64>,
+    /// … and what it had cost for others by then, since this one started.
+    #[serde(skip)]
+    pub others_usd: f64,
+}
+
+impl LiveTask {
+    /// What it has cost, once its session has cost `session` in all.
+    pub fn spent(&self, session: Option<f64>) -> f64 {
+        let until = self.left_usd.or(session).unwrap_or(0.0);
+        until - self.baseline_usd.unwrap_or(0.0) - self.others_usd
+    }
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -253,11 +282,8 @@ pub fn join(state: &AppState, mut record: OutcomeRecord, files: &[std::path::Pat
     } else if files.is_empty() {
         record.note = Some("no transcript found for the session".into());
     } else {
-        let usage = crate::claude::index::window::usage_between(
-            files,
-            o.started_at,
-            o.handed_in_at.unwrap_or(o.ended_at).min(o.ended_at) + END_GRACE_MS,
-        );
+        let within = (o.started_at, o.worked_until() + END_GRACE_MS);
+        let usage = crate::claude::index::window::usage_between(files, within, &o.without);
         if usage.partial {
             record.note = Some("part of the transcript could not be read".into());
         } else if usage.unpriced > 0 {
@@ -299,6 +325,8 @@ pub fn task_started(
             session_id: session_id.to_string(),
             started_at: now_ms(),
             baseline_usd: baseline,
+            left_usd: None,
+            others_usd: 0.0,
         },
     );
     // A task never reported as ended is forgotten after a day.
@@ -306,9 +334,47 @@ pub fn task_started(
     tasks.retain(|_, t| t.started_at >= cutoff);
 }
 
+/// Session `session_id` is at `task_id` now, of the tasks it was handed: what it
+/// costs from here on is that one's, and none of the others'.
+pub fn at_task(state: &AppState, session_id: &str, task_id: &str) {
+    let cost = state.scheduler.spend().session_cost(session_id);
+    let id = clip(task_id, ID_MAX);
+    let mut tasks = lock(&state.scheduler.tasks);
+    for t in tasks.values_mut().filter(|t| t.session_id == session_id) {
+        match t.left_usd {
+            Some(left) if t.task_id == id => {
+                t.others_usd += cost.unwrap_or(left) - left;
+                t.left_usd = None;
+            }
+            None if t.task_id != id => t.left_usd = cost.or(t.baseline_usd).or(Some(0.0)),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's cost counts for the task it is at, and for one alone.
+    #[test]
+    fn a_task_costs_nothing_while_its_session_is_at_another() {
+        let mut t = LiveTask {
+            task_id: "p#1".into(),
+            project: "/p".into(),
+            role: None,
+            session_id: "s".into(),
+            started_at: 0,
+            baseline_usd: Some(2.0),
+            left_usd: None,
+            others_usd: 0.0,
+        };
+        assert_eq!(t.spent(Some(3.5)), 1.5);
+        t.left_usd = Some(3.5);
+        assert_eq!(t.spent(Some(9.0)), 1.5, "left at 3.5");
+        (t.left_usd, t.others_usd) = (None, 9.0 - 3.5);
+        assert_eq!(t.spent(Some(10.0)), 2.5);
+    }
 
     #[test]
     fn an_outcome_is_made_safe_to_keep() {
@@ -322,6 +388,7 @@ mod tests {
             started_at: 9_000,
             ended_at: 0,
             handed_in_at: None,
+            without: Vec::new(),
             result: TaskResult::Done,
             gate_passed: None,
             escalations: 0,

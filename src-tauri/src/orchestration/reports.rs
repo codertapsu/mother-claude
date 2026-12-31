@@ -495,6 +495,7 @@ mod tests {
                 started_at: 1_000,
                 ended_at: 1_000 + minutes * 60_000,
                 handed_in_at: None,
+                without: Vec::new(),
                 result,
                 gate_passed: gate,
                 escalations: 0,

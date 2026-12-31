@@ -152,12 +152,12 @@ fn mentions_usage(line: &[u8]) -> bool {
     line.windows(NEEDLE.len()).any(|w| w == NEEDLE)
 }
 
-/// Read one transcript into `seen`; returns the bytes read and whether a
-/// line had to be skipped.
+/// Read one transcript into `seen`, the messages that count told by when each
+/// began (`counts`); returns the bytes read and whether a line had to be
+/// skipped.
 fn read_into(
     reader: impl std::io::Read,
-    from_ms: i64,
-    to_ms: i64,
+    counts: &dyn Fn(i64) -> bool,
     budget: u64,
     seen: &mut HashMap<String, Seen>,
 ) -> std::io::Result<(u64, bool)> {
@@ -199,8 +199,7 @@ fn read_into(
             Some(Seen::Outside) => {}
             Some(Seen::Inside { usage, .. }) => *usage = detail,
             None => {
-                let at = parse_ts(line.timestamp.get());
-                let inside = at.is_some_and(|t| t >= from_ms && t <= to_ms);
+                let inside = parse_ts(line.timestamp.get()).is_some_and(counts);
                 seen.insert(
                     id.to_string(),
                     if inside {
@@ -218,17 +217,24 @@ fn read_into(
     Ok((read, skipped))
 }
 
-/// Usage of the API messages that started within `[from_ms, to_ms]` in
-/// `files` (a session's main transcript and its subagents'). Blocking: run
-/// it off the async runtime.
-pub fn usage_between<P: AsRef<Path>>(files: &[P], from_ms: i64, to_ms: i64) -> WindowUsage {
+/// Usage of the API messages that started within `[from, to]` (epoch ms), but
+/// for the times in it `without` names (each from, until), in `files` (a
+/// session's main transcript and its subagents'). Blocking: run it off the
+/// async runtime.
+pub fn usage_between<P: AsRef<Path>>(
+    files: &[P],
+    (from, to): (i64, i64),
+    without: &[(i64, i64)],
+) -> WindowUsage {
+    let elsewhere = |at: i64| without.iter().any(|w| (w.0..w.1).contains(&at));
+    let counts = |at: i64| (from..=to).contains(&at) && !elsewhere(at);
     let mut seen: HashMap<String, Seen> = HashMap::new();
     let mut out = WindowUsage::default();
     let mut budget = READ_MAX;
     for path in files {
         let path = path.as_ref();
         match std::fs::File::open(path) {
-            Ok(f) => match read_into(f, from_ms, to_ms, budget, &mut seen) {
+            Ok(f) => match read_into(f, &counts, budget, &mut seen) {
                 Ok((read, skipped)) => {
                     budget = budget.saturating_sub(read);
                     out.partial |= skipped;
@@ -353,7 +359,8 @@ mod tests {
             &[msg("s1", "claude-haiku-4-5", T0 + 5_000, 2_000, 100, 0, 0)],
         );
         let missing = dir.path().join("gone.jsonl");
-        let u = usage_between(&[main, sub, missing], T0, T0 + 60_000);
+        let files = [main, sub, missing];
+        let u = usage_between(&files, (T0, T0 + 60_000), &[]);
         assert_eq!(u.messages, 3);
         assert_eq!(u.input, 1_000 + 200 + 2_000);
         assert_eq!(u.output, 500 + 300 + 100);
@@ -372,6 +379,13 @@ mod tests {
         assert_eq!(u.models.len(), 2);
         assert_eq!(u.models["claude-sonnet-5-5"].messages, 2);
         assert_eq!(u.tokens(), 3_200 + 900 + 50_000 + 4_000);
+        // Not in the times it was at something else.
+        let but = |without: &[(i64, i64)]| {
+            let u = usage_between(&files, (T0, T0 + 60_000), without);
+            (u.messages, u.output)
+        };
+        assert_eq!(but(&[(T0, T0 + 3_000)]), (2, 400), "until then, not at it");
+        assert_eq!(but(&[(T0, T0 + 1_001), (T0 + 5_000, T0 + 9_000)]), (1, 300));
     }
 
     #[test]
@@ -385,7 +399,7 @@ mod tests {
             "t.jsonl",
             &[long, msg("m1", "gpt-x", T0 + 1, 10, 10, 0, 0)],
         );
-        let u = usage_between(&[p], T0, T0 + 1_000);
+        let u = usage_between(&[p], (T0, T0 + 1_000), &[]);
         assert!(u.partial);
         assert_eq!(u.messages, 1);
         assert_eq!(u.unpriced, 1);

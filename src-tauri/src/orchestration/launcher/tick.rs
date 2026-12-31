@@ -139,12 +139,9 @@ async fn hand(
         task_started(state, team, role, session, tid);
     } else {
         // Nobody took it: back on the board.
+        let why = "its session could not take it";
         let _ = state.teams.boards.mutate(&team.project, |b| {
-            Ok::<_, super::super::board::BoardError>(b.release(
-                &sid,
-                "its session could not take it",
-                now_ms(),
-            ))
+            Ok::<_, super::super::board::BoardError>(b.release_one(tid, &sid, why, now_ms()))
         });
     }
 }
@@ -632,15 +629,10 @@ async fn tick_team(
         // Goals the lead's conversation has not heard of.
         let untold = role.lead
             && !super::super::delegation::untold_goals(state, team, &slot.goals_told).is_empty();
-        let held = sid.as_deref().and_then(|s| {
-            tasks
-                .iter()
-                .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(s))
-                .min_by_key(|t| (t.priority, t.id))
-                .cloned()
-        });
+        let held = sid.as_deref().and_then(|s| board::held_of(&tasks, s));
+        let held = held.cloned();
         // Set aside until later: its role keeps it, takes no other, and need
-        // not run meanwhile.
+        // not run meanwhile. (One that takes others is free for the next.)
         let aside = held.as_ref().is_some_and(|t| t.aside().is_some());
         // While its task is in review it takes only reviews, or a task on
         // a line of its own: its next commits would blur that task's diff.

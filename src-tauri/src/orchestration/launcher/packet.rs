@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::orchestration::board::{clock, Look};
+use crate::orchestration::board::{clock, works_on, Look};
 
 /// What a packet says of a task that was set aside and is looked at again.
 fn set_aside(task: &Task, l: &Look) -> String {
@@ -60,11 +60,24 @@ pub(crate) fn look_again(t: &Task) -> Option<String> {
     Some(format!(
         "[Mother Claude · board] Look at task {id} «{title}» again: {why}{what}. See how that \
          stands now, and go on from where the work is. While it still waits, set it aside again \
-         with task_update {{\"id\": {id}, \"later\": \"30m\", \"note\": \"what it waits for\"}} \
-         and end your turn.{}",
+         with task_update {{\"id\": {id}, \"later\": \"30m\", \"note\": \"what it waits for\"}}, \
+         then go on with what else you have, or end your turn.{}",
         theirs(t),
         id = t.id
     ))
+}
+
+/// The other tasks session `session` can work on beside task `id`, named: it
+/// took them while that one was set aside, or the other way round. What it goes
+/// on with when there is nothing to do for that one. `None`: there is none.
+pub(crate) fn works_on_too(board: &Board, session: &str, id: u64) -> Option<String> {
+    let named = |t: &&Task| {
+        let title: Vec<&str> = t.title.split_whitespace().collect();
+        format!("task {} «{}»", t.id, title.join(" "))
+    };
+    let works = works_on(&board.tasks, session).into_iter();
+    let others: Vec<String> = works.filter(|t| t.id != id).map(|t| named(&t)).collect();
+    (!others.is_empty()).then(|| crate::orchestration::charter::and_list(others))
 }
 
 /// The first message of a role session started (or woken) for a task:
@@ -639,6 +652,9 @@ pub(super) fn changed_line(work: &Task, r: &TaskReport) -> Option<String> {
     if c.beside {
         out.push_str(" Another role in that folder may have changed some of it.");
     }
+    if let Some(words) = c.meanwhile_words() {
+        out.push_str(&format!(" Some of it may be {words}."));
+    }
     if c.outside_total > 0 {
         let shown: Vec<String> = c
             .outside
@@ -1051,9 +1067,12 @@ pub(super) fn opening_body(
     // another role or session, back on the board or to its end meanwhile.
     let current = task.and_then(|t| {
         state.teams.boards.read(&team.project, |b| {
-            b.get(t.id)
-                .filter(|x| x.status.held() && x.claimed_by.as_deref() == Some(session))
-                .map(|x| packet(x, b))
+            let its = |x: &&Task| x.status.held() && x.claimed_by.as_deref() == Some(session);
+            let x = b.get(t.id).filter(its)?;
+            Some(match works_on_too(b, session, t.id) {
+                None => packet(x, b),
+                Some(others) => format!("{}\nYou work on {others} too.\n", packet(x, b)),
+            })
         })
     });
     // What waited for it (its team was paused) comes first.

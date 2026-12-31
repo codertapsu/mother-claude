@@ -40,8 +40,9 @@ use crate::machines::work::roles::lead::Place;
 /// its own goes on with a task that builds on none of its work in review. 12
 /// (v0.29.0): a task that waits for something outside is set aside until a
 /// time. 13 (v0.30.3): what roles change in a folder they share is read as they
-/// leave it, and the lead commits it.
-pub const CHARTER_REV: u32 = 13;
+/// leave it, and the lead commits it. 14: a role that shares its folder may
+/// take its next task while one is set aside.
+pub const CHARTER_REV: u32 = 14;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
@@ -267,6 +268,10 @@ const UPDATES: &[Update] = &[
         rev: 13,
         note: beside_note,
     },
+    Update {
+        rev: 14,
+        note: next_note,
+    },
 ];
 
 /// Revision 13: what the roles beside each other in one folder change is read
@@ -307,6 +312,22 @@ fn beside(team: &Team) -> Option<String> {
 fn later_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
     (!role.lead && place.is_none_or(|p| p.later)).then(|| LATER.to_string())
 }
+
+/// Revision 14: a task it set aside may leave a role free for the next one.
+fn next_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    takes_next(team, role, place)
+        .then(|| format!("A task you set aside can leave you free for another. {TAKE_NEXT}"))
+}
+
+/// Whether `role` may take its next task while one is set aside: a worker here
+/// whose folder others share, as no code of one task is under the other's.
+fn takes_next(team: &Team, role: &RoleDef, place: Option<&Place>) -> bool {
+    !role.lead && place.is_none() && !team.own_checkout(role)
+}
+
+/// How such a worker says that it can do another task meanwhile.
+const TAKE_NEXT: &str = "When you can do another task meanwhile, add takeNext: true to later: \
+                         Mother Claude hands you your next one at once.";
 
 /// What a worker does with a task that waits for something outside.
 const LATER: &str =
@@ -1913,8 +1934,12 @@ impl Charter<'_> {
                  you cannot do it).",
             ),
         };
+        let next = match takes_next(self.team, role, self.place) {
+            true => format!(" {TAKE_NEXT}"),
+            false => String::new(),
+        };
         let later = match self.place.is_none_or(|p| p.later) {
-            true => format!(" {LATER}"),
+            true => format!(" {LATER}{next}"),
             false => String::new(),
         };
         format!(
@@ -2471,11 +2496,15 @@ mod tests {
         );
     }
 
-    /// What a role is told but for revision 12's note, which every worker
-    /// hears; `None`: nothing else.
+    /// What a role is told but for the notes on a task set aside (revisions 12
+    /// and 14), which most workers hear; `None`: nothing else.
     fn but_later(told: Option<String>) -> Option<String> {
-        told.map(|t| t.replace(&format!("- {LATER}\n"), ""))
-            .filter(|t| t.contains("\n- "))
+        let of_later = |l: &&str| l.contains(LATER) || l.contains(TAKE_NEXT);
+        let rest = |t: String| {
+            let lines = t.split_inclusive('\n').filter(|l| !of_later(l));
+            lines.collect::<String>()
+        };
+        told.map(rest).filter(|t| t.contains("\n- "))
     }
 
     /// Revision 12: a worker hears that it may set a task aside, where its
@@ -2491,6 +2520,27 @@ mod tests {
         );
         assert_eq!(update_for(&team, lead, 11, None), None);
         assert!(charter(&team, worker).contains(LATER) && !charter(&team, lead).contains(LATER));
+    }
+
+    /// Revision 14: … and that it may take its next task meanwhile, where that
+    /// one's work does not come on top of what it has of the first.
+    #[test]
+    fn a_worker_that_shares_its_folder_hears_that_it_may_take_the_next_task() {
+        let mut team = started(templates::builtins().remove(0));
+        let hears = |team: &Team, role: &str, place: Option<&Place>| {
+            let role = team.role(role).unwrap();
+            let told = update_for(team, role, 13, place).is_some_and(|t| t.contains(TAKE_NEXT));
+            assert_eq!(charter_for(team, role, place).contains(TAKE_NEXT), told);
+            told
+        };
+        // In a worktree of its own, and as the lead: no.
+        assert!(!hears(&team, "backend", None) && !hears(&team, "lead", None));
+        let backend = team.template.roles.iter_mut().find(|r| r.id == "backend");
+        backend.unwrap().worktree = false;
+        assert!(hears(&team, "backend", None));
+        // On another computer it works on a copy of its own, or its tools may
+        // not know of it.
+        assert!(!hears(&team, "backend", Some(&place(true))));
     }
 
     #[test]

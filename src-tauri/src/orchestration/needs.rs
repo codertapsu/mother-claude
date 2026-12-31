@@ -376,7 +376,10 @@ pub fn of(
         }
         let doing =
             |r: &RoleFacts<'_>| Some(r.id) == t.role.as_deref() && r.state == RoleState::Running;
-        if let Some((line, since)) = t.for_user(roles.iter().any(doing), now) {
+        // (At work on another one too, it may not have come to this yet.)
+        let holder = t.claimed_by.as_deref();
+        let alone = holder.is_some_and(|s| super::board::works_on(tasks, s).len() == 1);
+        if let Some((line, since)) = t.for_user(alone && roles.iter().any(doing), now) {
             // (Its role's words, never Mother Claude's.)
             let who = t.role.as_deref().and_then(|r| team.role(r));
             let who = who.map_or("Its role".to_string(), |r| format!("The {} role", r.title));

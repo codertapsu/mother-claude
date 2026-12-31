@@ -187,6 +187,7 @@ fn outcome(task: &str, result: TaskResult) -> TaskOutcome {
         started_at: now_ms() - 600_000,
         ended_at: now_ms(),
         handed_in_at: None,
+        without: Vec::new(),
         result,
         gate_passed: Some(result == TaskResult::Done),
         escalations: 0,

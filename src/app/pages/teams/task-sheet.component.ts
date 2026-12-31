@@ -44,6 +44,7 @@ import {
   mayReadDeliverable,
   unmerged,
   setAside,
+  tasksNamed,
   waitLine,
   waitsForBoard,
 } from '../../core/teams';
@@ -337,6 +338,14 @@ const KIND = 'kind:';
                     @if (c.beside) {
                       <div class="small muted beside">
                         {{ 'Another role works in this folder too, so some of it may be its.' | t }}
+                      </div>
+                    }
+                    @if (c.meanwhile?.length) {
+                      <div class="small muted meanwhile">
+                        {{
+                          'Its role did {tasks} meanwhile, so some of it may belong there.'
+                            | t: { tasks: meanwhileNames(c) }
+                        }}
                       </div>
                     }
                   } @else {
@@ -1062,6 +1071,11 @@ export class TaskSheetComponent {
     const names = (c.names ?? []).join(', ');
     const more = c.files - (c.names?.length ?? 0);
     return more > 0 ? tr('{files} and {n} more', { files: names, n: more }) : names;
+  }
+
+  /** The tasks its role did meanwhile that some of the change may be of. */
+  protected meanwhileNames(c: WorkChanged): string {
+    return tasksNamed(c.meanwhile ?? []);
   }
 
   /** The files it changed that its task does not name. */

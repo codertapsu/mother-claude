@@ -211,12 +211,8 @@ pub(super) async fn moved_to(
     tokio::spawn(async move { lead::remove(&st, &before, &id).await });
     // What the conversation that is gone held is anybody's again.
     if let Some(gone) = slot.session_id.as_deref() {
-        give_back(
-            state,
-            team,
-            gone,
-            "the computer it was done on is not paired any more",
-        );
+        let why = "the computer it was done on is not paired any more";
+        give_back(state, team, gone, None, true, why);
     }
     let left = state.teams.update(&team.id, |t| {
         let slot = t.roles.entry(role.id.clone()).or_default();

@@ -534,6 +534,10 @@ pub struct Changed {
     /// work in: they may be its.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub beside: bool,
+    /// The tasks its role did meanwhile in the same folder that some of these
+    /// files may be of ([`Wait::take_next`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub meanwhile: Vec<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -545,31 +549,63 @@ fn is_zero_u32(n: &u32) -> bool {
 /// Whether one of `globs` names `path` (a path in the repository, from its
 /// top): as it is, or below its role's folder (`prefix`).
 pub fn names_it(globs: &[String], path: &str, prefix: Option<&str>, fold_case: bool) -> bool {
-    let whole: Vec<String> = path
-        .split('/')
-        .filter(|c| !c.is_empty())
-        .map(str::to_string)
-        .collect();
-    let same = |a: &str, b: &str| match fold_case {
-        true => a.to_lowercase() == b.to_lowercase(),
-        false => a == b,
-    };
-    let below = prefix.and_then(|p| {
-        let pre: Vec<&str> = p.split('/').filter(|c| !c.is_empty()).collect();
-        let inside = !pre.is_empty()
-            && whole.len() > pre.len()
-            && pre.iter().zip(&whole).all(|(a, b)| same(a, b));
-        inside.then(|| whole[pre.len()..].to_vec())
-    });
-    globs.iter().any(|g| {
-        glob_matches(g, &whole, fold_case)
-            || below
-                .as_ref()
-                .is_some_and(|b| glob_matches(g, b, fold_case))
+    let ways = ways_to(path, prefix, fold_case);
+    globs
+        .iter()
+        .any(|g| ways.iter().any(|w| glob_matches(g, w, fold_case)))
+}
+
+/// Whether `path` (as in [`names_it`]) is one of `files`, each a file's path
+/// and no glob, from the repository's top or from its role's folder.
+pub fn is_one_of(files: &[String], path: &str, prefix: Option<&str>, fold_case: bool) -> bool {
+    let ways = ways_to(path, prefix, fold_case);
+    files.iter().any(|f| {
+        let f: Vec<&str> = f.split('/').filter(|c| !c.is_empty()).collect();
+        let is = |w: &Vec<String>| {
+            w.len() == f.len() && f.iter().zip(w).all(|(a, b)| same_name(a, b, fold_case))
+        };
+        ways.iter().any(is)
     })
 }
 
+/// `path`, from its repository's top, as its folders and its name: whole, and
+/// from `prefix`, when it is below that.
+fn ways_to(path: &str, prefix: Option<&str>, fold_case: bool) -> Vec<Vec<String>> {
+    let parts = |p: &str| -> Vec<String> {
+        let named = p.split('/').filter(|c| !c.is_empty());
+        named.map(str::to_string).collect()
+    };
+    let whole = parts(path);
+    let pre = prefix.map(parts).unwrap_or_default();
+    let inside = !pre.is_empty()
+        && whole.len() > pre.len()
+        && pre
+            .iter()
+            .zip(&whole)
+            .all(|(a, b)| same_name(a, b, fold_case));
+    let below = inside.then(|| whole[pre.len()..].to_vec());
+    std::iter::once(whole).chain(below).collect()
+}
+
+fn same_name(a: &str, b: &str, fold_case: bool) -> bool {
+    match fold_case {
+        true => a.to_lowercase() == b.to_lowercase(),
+        false => a == b,
+    }
+}
+
 impl Changed {
+    /// Which other tasks of its role some of it may be of, as a sentence's end:
+    /// "task 6's, which its role did meanwhile".
+    pub fn meanwhile_words(&self) -> Option<String> {
+        let these = tasks_named(&self.meanwhile);
+        match self.meanwhile.len() {
+            0 => None,
+            1 => Some(format!("{these}'s, which its role did meanwhile")),
+            _ => Some(format!("of {these}, which its role did meanwhile")),
+        }
+    }
+
     /// `path` as a [`Changed`] keeps it: no control character, at most
     /// [`CHANGED_NAME_MAX`] characters.
     pub fn name(path: &str) -> String {
@@ -628,12 +664,16 @@ pub(super) struct Proposer {
 
 /// A role of the team as the board checks a task against it: its id, its
 /// kind when it has one (the roles of one kind share the tasks written for
-/// the kind), and whether it changes nothing (`RoleDef::read_only`).
+/// the kind), whether it changes nothing (`RoleDef::read_only`) and where it
+/// works.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoleRef {
     pub id: String,
     pub kind: Option<String>,
     pub read_only: bool,
+    /// It works in a checkout of its own: a worktree, or a copy of the project
+    /// on another computer.
+    pub own_checkout: bool,
 }
 
 impl RoleRef {
@@ -641,7 +681,7 @@ impl RoleRef {
         Self {
             id: id.to_string(),
             kind: kind.map(str::to_string),
-            read_only: false,
+            ..Default::default()
         }
     }
 }
@@ -703,6 +743,13 @@ fn check_later(
         return Err(BoardError::Invalid(
             "forUser says what your user does while the task is set aside: give it with later, \
              the time until you look again."
+                .into(),
+        ));
+    }
+    if patch.take_next.is_some() && !matches!(later, Some(Later::In(_))) {
+        return Err(BoardError::Invalid(
+            "takeNext says whether you take other tasks while this one is set aside: give it with \
+             later, the time until you look again."
                 .into(),
         ));
     }
@@ -886,6 +933,11 @@ pub struct Task {
     /// that, until it says something of the task ([`Look`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// Its role takes others while this one is set aside, as it last said
+    /// ([`Wait::take_next`]): so it does the next time too, until it says
+    /// otherwise or the task goes to somebody else.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_next: bool,
     /// What its user was last told it waits for them to do elsewhere
     /// ([`Told`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1263,6 +1315,9 @@ pub struct TaskPatch {
     /// With `later`: what the user has to do elsewhere for it meanwhile
     /// ([`Wait::for_user`]).
     pub for_user: Option<String>,
+    /// With `later`: whether its role takes others meanwhile
+    /// ([`Wait::take_next`]); left out, as the last time.
+    pub take_next: Option<bool>,
     /// With `later: now`, the user's: when what they did was asked of them, as
     /// their screen has it ([`Told::at`]). Refused once their role asks
     /// something else of them: what they did is not that.
@@ -1392,12 +1447,10 @@ impl Board {
             .min_by_key(|t| (t.priority, t.id))
     }
 
-    /// The task a session holds (claimed or in progress), if any.
+    /// The task a session holds (claimed or in progress) and is at, if any
+    /// ([`held_of`]).
     pub fn held_by(&self, session: &str) -> Option<&Task> {
-        self.tasks
-            .iter()
-            .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(session))
-            .min_by_key(|t| (t.priority, t.id))
+        held_of(&self.tasks, session)
     }
 
     /// Create a task. A worker's is a proposal ([`WaitKind::Proposal`]): it
@@ -1551,11 +1604,15 @@ impl Board {
         role: &str,
         draft: &TaskDraft,
     ) -> Result<Proposer, BoardError> {
-        let held: Vec<&Task> = self
+        let mut held: Vec<&Task> = self
             .tasks
             .iter()
             .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(session))
             .collect();
+        // Of several, the one it is at: not what it set aside meanwhile.
+        if draft.parent.is_none() && held.iter().any(|t| t.aside().is_none()) {
+            held.retain(|t| t.aside().is_none());
+        }
         let parent =
             match (draft.parent, held.as_slice()) {
                 (Some(p), held) => held.iter().copied().find(|t| t.id == p).ok_or_else(|| {
@@ -2147,6 +2204,10 @@ impl Board {
             let after = facts.wanted_for(status, false, goal, deps, t.team.as_ref())?;
             Some(BoardError::Conflict(still_waits(id, &after)))
         });
+        let bound = match patch.later {
+            Some(_) => self.may_take_next(id, roles).err(),
+            None => None,
+        };
         let task = self.get_mut(id)?;
         let before = task.status;
         let held_by = task.claimed_by.clone();
@@ -2269,8 +2330,15 @@ impl Board {
             .map(Later::read)
             .transpose()
             .map_err(BoardError::Invalid)?;
-        if later.is_some() || patch.for_user.is_some() {
+        if later.is_some() || patch.for_user.is_some() || patch.take_next.is_some() {
             check_later(task, &patch, later, matches!(actor, Actor::User(_)))?;
+        }
+        // (As it was said before, it holds only where it may.)
+        let takes_next = patch
+            .take_next
+            .unwrap_or(task.takes_next && bound.is_none());
+        if let Some(e) = bound.filter(|_| takes_next) {
+            return Err(e);
         }
         let need =
             match patch.need.as_deref().map(str::trim) {
@@ -2441,6 +2509,7 @@ impl Board {
             if let Some(s) = task.review.as_mut() {
                 s.fresh = false;
             }
+            task.takes_next = false;
         }
         if reassigned.is_some() || to_kind.is_some() || to == Some(TaskStatus::Todo) {
             task.looks_again(Some(&by), now);
@@ -2630,7 +2699,9 @@ impl Board {
                     kinds.push(ChangeKind::ForUser);
                 }
                 let for_user = task.told_user.as_ref().map(|t| t.line.clone());
-                let wait = Wait::later(until, note, for_user);
+                let mut wait = Wait::later(until, note, for_user);
+                wait.take_next = takes_next;
+                task.takes_next = patch.take_next.unwrap_or(task.takes_next);
                 task.blocked = Some(wait.text());
                 task.log_aside(now, &by, wait.text());
                 task.wait = Some(wait);
@@ -3045,13 +3116,26 @@ impl Board {
     /// Tasks a session held go back to `todo` (its process ended without
     /// finishing them, or its role was taken away).
     pub fn release(&mut self, session: &str, why: &str, now: i64) -> Vec<Change> {
+        self.release_these(session, |_| true, why, now)
+    }
+
+    /// [`Self::release`] of task `id` alone, which could not be handed to
+    /// `session`: what else that holds stays its own.
+    pub fn release_one(&mut self, id: u64, session: &str, why: &str, now: i64) -> Vec<Change> {
+        self.release_these(session, |t| t.id == id, why, now)
+    }
+
+    fn release_these(
+        &mut self,
+        session: &str,
+        which: impl Fn(&Task) -> bool,
+        why: &str,
+        now: i64,
+    ) -> Vec<Change> {
+        let its = |t: &Task| t.held_by(session) && which(t);
         let facts = self.wait_facts();
         let mut out = Vec::new();
-        for task in self
-            .tasks
-            .iter_mut()
-            .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(session))
-        {
+        for task in self.tasks.iter_mut().filter(|t| its(t)) {
             let before = task.status;
             task.status = TaskStatus::Todo;
             task.claimed_by = None;

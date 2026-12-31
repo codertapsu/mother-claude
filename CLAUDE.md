@@ -223,7 +223,10 @@ Whose answer a role waits for (`session_ask`, in a call too) shows on its card
 **A task its role sets aside**
 (`board::aside`, `task_update` `later`, `WaitKind::Later`: 5 minutes to 7
 days, with a note) waits for something outside of the team: the role keeps it
-and takes no other, nobody is asked or reminded, its session may stop as
+and takes no other — unless it says that it can (`takeNext`, `Wait::take_next`:
+five at most, never a role in a checkout of its own, where the next task would
+land on top of this one; its word stays with the task, `Task::takes_next`; what
+its session uses counts for one of them at a time, `board::at_others`) —, nobody is asked or reminded, its session may stop as
 idle, and at its time (`tick::look_again_due`) or at `now` (the holder's, the
 lead's, the user's) it goes back to the role with the note, in the same
 conversation (`Task.look`). `forUser` says what the user does elsewhere

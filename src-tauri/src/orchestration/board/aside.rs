@@ -1,7 +1,8 @@
 //! A task its holder set aside until a time (docs/TEAMS.md "A task that looks
 //! again later"): it waits for something outside of the team — a render, a
 //! deployment, a sign-off in another app — that nobody on the board can
-//! answer for. Its role keeps it and takes no other meanwhile; no model runs
+//! answer for. Its role keeps it and takes no other meanwhile, unless it says
+//! that it can ([`Wait::take_next`]); no model runs
 //! for it, and nobody is reminded of it. At its time it goes back to its
 //! holder with the note it was set aside with ([`Look`]). When what it waits
 //! for is the user's to do elsewhere, a line says so to them ([`Told`]): it
@@ -18,6 +19,10 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 /// turn of its role's session.
 pub const LATER_MIN_MS: i64 = 5 * MINUTE_MS;
 pub const LATER_MAX_MS: i64 = 7 * DAY_MS;
+
+/// The tasks a role keeps set aside at a time while it takes others: what it
+/// has begun ends some day, before it begins all there is.
+pub const ASIDE_MAX: usize = 5;
 
 /// When a task looks again (`task_update` `later`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,12 +129,36 @@ impl Wait {
     }
 }
 
+/// What `session` holds of `tasks` and is at: the task it works on, else one
+/// that waits for an answer, else one it set aside without taking others.
+/// (While it only keeps such as let it take others, it is free for the next.)
+pub fn held_of<'a>(tasks: &'a [Task], session: &str) -> Option<&'a Task> {
+    let binds = |t: &&Task| t.held_by(session) && t.aside().is_none_or(|w| !w.take_next);
+    let its = tasks.iter().filter(binds);
+    its.min_by_key(|t| (t.aside().is_some(), t.waits(), t.priority, t.id))
+}
+
+/// What `session` can work on now of what it holds of `tasks`, the most urgent
+/// first: more than one once it took others while one was set aside
+/// ([`Wait::take_next`]). Not what is set aside, nor what waits for an answer.
+pub fn works_on<'a>(tasks: &'a [Task], session: &str) -> Vec<&'a Task> {
+    let works = |t: &&Task| t.held_by(session) && !t.waits();
+    let mut its: Vec<&Task> = tasks.iter().filter(works).collect();
+    its.sort_by_key(|t| (t.priority, t.id));
+    its
+}
+
 /// How long a look at a task keeps what its user does elsewhere on their list:
 /// its role says well within it how that stands. One that goes on working
 /// waits for them no more.
 const LOOK_SHOWS_MS: i64 = 10 * MINUTE_MS;
 
 impl Task {
+    /// Whether `session` holds it.
+    pub fn held_by(&self, session: &str) -> bool {
+        self.status.held() && self.claimed_by.as_deref() == Some(session)
+    }
+
     /// Its wait while it is set aside.
     pub fn aside(&self) -> Option<&Wait> {
         let w = self.wait.as_ref()?;
@@ -203,12 +232,41 @@ impl Task {
 }
 
 impl Board {
-    /// The task role `role` keeps set aside: it takes no other meanwhile.
+    /// The tasks role `role` keeps set aside, each with its wait.
+    fn asides(&self, role: &str) -> Vec<(&Task, &Wait)> {
+        let its = |t: &&Task| t.status.held() && t.role.as_deref() == Some(role);
+        let all = self.tasks.iter().filter(its);
+        all.filter_map(|t| Some((t, t.aside()?))).collect()
+    }
+
+    /// The task role `role` keeps set aside without taking others meanwhile.
     pub fn aside_of(&self, role: &str) -> Option<&Task> {
-        self.tasks
-            .iter()
-            .filter(|t| t.status.held() && t.role.as_deref() == Some(role))
-            .find(|t| t.aside().is_some())
+        let mut all = self.asides(role).into_iter();
+        all.find(|(_, w)| !w.take_next).map(|(t, _)| t)
+    }
+
+    /// Whether the role of task `id` may take others while that is set aside
+    /// ([`Task::takes_next`]): not one with a checkout of its own, which holds
+    /// what it has of the task, nor one that keeps [`ASIDE_MAX`] of them already.
+    pub(super) fn may_take_next(&self, id: u64, roles: &[RoleRef]) -> Result<(), BoardError> {
+        let Some(role) = self.get(id).and_then(|t| t.role.as_deref()) else {
+            return Ok(());
+        };
+        if roles.iter().any(|r| r.id == role && r.own_checkout) {
+            return Err(BoardError::Conflict(format!(
+                "The {role} role works in a checkout of its own, where the next task would get \
+                 mixed up with what it has of task {id}. Set it aside without takeNext, or finish \
+                 what can be finished now and propose the rest as a task."
+            )));
+        }
+        let all = self.asides(role).into_iter();
+        if all.filter(|(t, w)| t.id != id && w.take_next).count() >= ASIDE_MAX {
+            return Err(BoardError::Conflict(format!(
+                "The {role} role keeps {ASIDE_MAX} tasks set aside already, the most at a time: \
+                 set this one aside without takeNext, or finish one of those first."
+            )));
+        }
+        Ok(())
     }
 
     /// The tasks set aside whose time has come by `now`.

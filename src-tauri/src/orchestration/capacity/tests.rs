@@ -1115,6 +1115,7 @@ fn phase_3_exit_criterion_a_synthetic_load_of_12_tasks_across_4_roles() {
                 started_at: now - t.minutes * MIN,
                 ended_at: now,
                 handed_in_at: None,
+                without: Vec::new(),
                 result: if failed_gate {
                     TaskResult::Failed
                 } else {
@@ -1411,6 +1412,7 @@ fn recorded_outcomes_escalate_through_the_contract() {
         started_at: 1_000,
         ended_at: 2_000,
         handed_in_at: None,
+        without: Vec::new(),
         result,
         gate_passed: gate,
         escalations: 0,

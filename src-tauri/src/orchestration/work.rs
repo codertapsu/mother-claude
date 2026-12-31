@@ -17,14 +17,15 @@
 //! in the same way, by that computer (`machines::work::roles::host`), and
 //! the lead's board keeps both commits as for every other role.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use super::board::{
-    names_it, Begin, BoardError, Changed, Delivered, Task, TaskStatus, Work, CHANGED_NAMES,
-    CHANGED_OUTSIDE,
+    is_one_of, names_it, Begin, BoardError, Changed, Delivered, Round, Task, TaskStatus, Work,
+    CHANGED_NAMES, CHANGED_OUTSIDE,
 };
 use super::guard::Parts;
 use super::lines::{self, CameIn, Place};
@@ -977,6 +978,10 @@ fn flags(
             ),
         });
     }
+    let read = task.result.as_ref().and_then(|r| r.changed.as_ref());
+    if let Some(words) = read.and_then(Changed::meanwhile_words) {
+        notes.push(format!("Some of it may be {words} in the same folder."));
+    }
     if work.shared {
         out["shared"] = json!(true);
         notes.push(match (part, on.is_empty()) {
@@ -1206,7 +1211,15 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
             .as_deref()
             .is_some_and(crate::claude::paths::is_windows_absolute);
         let roots: Vec<String> = folder.into_iter().collect();
-        return Some(changed_from(&diff, &task.files, &roots, None, fold));
+        let left = |n: &Named| loose(&diff, n, None, fold).len();
+        let boards = &state.teams.boards;
+        let (named, meanwhile) = boards.read(&team.project, |b| {
+            with_others(&b.tasks, task, &roots, &left)
+        });
+        return Some(Changed {
+            meanwhile,
+            ..changed_from(&diff, &named, None, fold)
+        });
     }
     let repo = PathBuf::from(team.project_of(&role.id));
     let its = its_part(state, team, role, work).await;
@@ -1226,10 +1239,17 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
         true => beside(team, role),
         false => Vec::new(),
     };
-    let mut files = task.files.clone();
+    let (below, fold) = (prefix.as_deref(), cfg!(windows));
+    let left = |n: &Named| loose(&diff, n, below, fold).len();
+    let boards = &state.teams.boards;
+    let (mut named, meanwhile) = boards.read(&team.project, |b| {
+        with_others(&b.tasks, task, &roots, &left)
+    });
     match others.iter().any(|r| r.paths.is_empty()) {
-        true => files.clear(),
-        false if !files.is_empty() => files.extend(others.iter().flat_map(|r| r.paths.clone())),
+        true => named.globs.clear(),
+        false if !named.globs.is_empty() => named
+            .globs
+            .extend(others.iter().flat_map(|r| r.paths.clone())),
         false => {}
     }
     let theirs: Vec<Its> = others
@@ -1242,8 +1262,73 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
     let theirs = |f: &code::DiffFile| theirs.iter().any(|its| its.has_from_top(&f.path));
     Some(Changed {
         beside: diff.files.iter().any(theirs),
-        ..changed_from(&diff, &files, &roots, prefix.as_deref(), cfg!(windows))
+        meanwhile,
+        ..changed_from(&diff, &named, below, fold)
     })
+}
+
+/// The files of `diff` that `named` says nothing of (`prefix` and `fold_case`
+/// as in [`Named::it`]).
+fn loose<'a>(
+    diff: &'a code::RangeDiff,
+    named: &Named,
+    prefix: Option<&str>,
+    fold_case: bool,
+) -> Vec<&'a str> {
+    let names = |f: &code::DiffFile| {
+        let it = |path: &str| named.it(path, prefix, fold_case);
+        it(&f.path) || f.from.as_deref().is_some_and(it)
+    };
+    let files = diff.files.iter().filter(|f| !names(f));
+    files.map(|f| f.path.as_str()).collect()
+}
+
+/// The tasks among `tasks` that `task`'s role had at some time while it had this
+/// one: one of them was set aside meanwhile (`Wait::take_next`), or ended and
+/// was opened again. What they changed in a folder it shares may be in the range
+/// of this one too. (In a checkout of its own each task is a line of its own.)
+fn meanwhile<'a>(tasks: &'a [Task], task: &Task) -> Vec<&'a Task> {
+    let shared = task.work.as_ref().is_some_and(|w| w.shared);
+    let its = shared && task.role.is_some();
+    let Some(began) = task.started_at.filter(|_| its) else {
+        return Vec::new();
+    };
+    let since = |r: &Round| r.to.is_none_or(|to| to > began);
+    let overlaps = |o: &&Task| {
+        let its = o.id != task.id && o.role == task.role && !o.is_review();
+        its && o.own_rounds().iter().any(since)
+    };
+    tasks.iter().filter(overlaps).collect()
+}
+
+/// What `task` names, and what the tasks its role did meanwhile do: none of
+/// theirs counts as outside of it. And which of them some of its change may be
+/// of (`left`: how many of the files it changed nothing is said of).
+fn with_others(
+    tasks: &[Task],
+    task: &Task,
+    roots: &[String],
+    left: &dyn Fn(&Named) -> usize,
+) -> (Named, Vec<u64>) {
+    let own = Named::by(task, roots);
+    let (mut all, mut maybe, others) = (own.clone(), Vec::new(), left(&own));
+    for t in meanwhile(tasks, task) {
+        let theirs = Named::done_by(t, roots);
+        let mut both = own.clone();
+        both.paths.extend(theirs.paths.iter().cloned());
+        both.globs.extend(theirs.globs.iter().cloned());
+        // (One that names nothing may have changed any of them.)
+        let says_nothing = theirs.globs.is_empty() && theirs.paths.is_empty();
+        if left(&both) < others || others > 0 && says_nothing {
+            maybe.push(t.id);
+        }
+        all.paths.extend(theirs.paths);
+        // (A task that names no file it is about has none outside.)
+        if !own.globs.is_empty() {
+            all.globs.extend(theirs.globs);
+        }
+    }
+    (all, maybe)
 }
 
 /// What a goal's whole change touched — the home folder's repository from
@@ -1266,23 +1351,95 @@ pub async fn goal_changed(
         }
     };
     let prefix = prefix_in(state, &repo).await;
+    let nothing = Named::default();
     Some(changed_from(
         &diff,
-        &[],
-        &[],
+        &nothing,
         prefix.as_deref(),
         cfg!(windows),
     ))
 }
 
-/// Since when a file in a folder counts as written for `task`: once it was
-/// handed out. A lead's own, once it was planned: it writes the next of its
-/// papers while it waits for what that one builds on.
-fn written_since(task: &Task, leads: bool) -> Option<i64> {
-    match leads {
-        true => Some(task.created_at),
-        false => task.started_at,
+/// Whether nobody else on the team writes the file `path` of `role`'s checkout:
+/// it is among the role's own files, or one of the lead's papers.
+fn writes_alone(role: &RoleDef, path: &str, fold_case: bool) -> bool {
+    role.lead || names_it(&role.paths, path, None, fold_case)
+}
+
+/// Whether roles `a` and `b` work in one folder: no file one of them writes is
+/// the other's by its path alone.
+fn in_one_folder(team: &Team, a: &RoleDef, b: &RoleDef) -> bool {
+    let at = |r: &RoleDef| team.folder_of(r).map(|f| (f.machine, f.path));
+    let own = team.own_checkout(a) || team.own_checkout(b);
+    a.id == b.id || !own && at(a).is_some_and(|x| at(b) == Some(x))
+}
+
+/// The others of `tasks` that were to write the file `path` of the folder
+/// `task`'s role works in: done there, and named by its path in their packets —
+/// or, of another role's that ended, changed by it where its packet or its role
+/// has its files. (What one of the same role only changed on the way may be the
+/// next task's, begun early; and what one of another role changed outside of its
+/// own, somebody else's who writes there too.)
+fn writers<'a>(
+    team: &Team,
+    tasks: &'a [Task],
+    task: &Task,
+    path: &str,
+    fold_case: bool,
+) -> Vec<&'a Task> {
+    let role_of = |t: &Task| t.role.as_deref().and_then(|r| team.role(r));
+    let Some(role) = role_of(task) else {
+        return Vec::new();
+    };
+    let writes = |o: &&Task| {
+        let there = role_of(o).filter(|r| in_one_folder(team, role, r));
+        let Some(there) = there.filter(|_| o.id != task.id) else {
+            return false;
+        };
+        let folder = team.folder_of(there).map(|f| f.path);
+        let roots: Vec<String> = folder.into_iter().chain([team.base_of(there)]).collect();
+        let named = Named::by(o, &roots);
+        let read = o.result.as_ref().and_then(|r| r.changed.as_ref());
+        let prefix = read.and_then(|c| c.prefix.as_deref());
+        let from_top = prefix.map_or_else(|| path.to_string(), |p| format!("{p}/{path}"));
+        let mut names = named.paths.iter().chain(&named.globs);
+        if names.any(|n| is_one_of(std::slice::from_ref(n), &from_top, prefix, fold_case)) {
+            return true;
+        }
+        // (Without a read, or with more files than it names, it may have.)
+        let changed = read.is_none_or(|c| {
+            c.files as usize > c.names.len() || is_one_of(&c.names, &from_top, None, fold_case)
+        });
+        let own = || {
+            names_it(&named.globs, &from_top, prefix, fold_case)
+                || names_it(&there.paths, path, None, fold_case)
+        };
+        there.id != role.id && o.result.is_some() && changed && own()
+    };
+    tasks.iter().filter(writes).collect()
+}
+
+/// Since when a file that `task` delivers counts as written for it though that
+/// was not handed out yet: since it was planned, and since the last of its other
+/// `writers` was done with it. `None`: one of those was at work on it as `task`
+/// began, or is still.
+fn ahead_since(writers: &[&Task], task: &Task) -> Option<i64> {
+    let began = task.started_at.unwrap_or(i64::MAX);
+    let mut since = task.created_at;
+    for o in writers {
+        let before = o.rounds().into_iter().rfind(|r| r.from < began);
+        since = since.max(before.map_or(Some(since), |r| r.to)?);
     }
+    Some(since)
+}
+
+/// Whether one of `writers` delivered the file `found` just so: touched since,
+/// it is their work all the same. (One too large to compare is told by its time
+/// alone.)
+fn as_delivered(writers: &[&Task], found: &code::FileCheck) -> bool {
+    let results = writers.iter().filter_map(|t| t.result.as_ref());
+    let mut same = results.flat_map(|r| &r.delivered);
+    same.any(|d| d.path == found.path && d.sha256.is_some() && d.sha256 == found.sha256)
 }
 
 /// The files `task` names to deliver, as Mother Claude finds them at its
@@ -1297,7 +1454,10 @@ fn written_since(task: &Task, leads: bool) -> Option<i64> {
 /// * Else each file as it is in its folder (`code::in_folder`, its SHA-256
 ///   kept): a folder it shares with other roles, one that is no
 ///   repository, and — checked there — the folder of a role that works in
-///   place on another computer.
+///   place on another computer. It counts as written for the task once that was
+///   handed out; ahead of that, only where nobody else writes
+///   ([`writes_alone`]), and as no other task left it ([`ahead_since`]). So
+///   does what a task delivers that its lead finishes without handing it out.
 ///
 /// One entry for each, in order; not checked when nothing could be read
 /// (logged), which never refuses a `done`.
@@ -1320,13 +1480,12 @@ pub async fn delivered_of(
         return unchecked();
     };
     let paths = task.deliverables.clone();
-    let since = written_since(task, role.lead);
     let in_place = match &task.remote {
         Some(w) => w.in_place,
         None => team.in_place_on(role).is_some(),
     };
     let found: Result<Vec<code::FileCheck>, String> = if in_place {
-        crate::machines::work::roles::lead::deliverables(state, team, &role.id, &paths, since).await
+        in_its_folder(state, team, task, role, None).await
     } else if let Some(w) = &task.remote {
         // At the lead's code: the commit its work became here, in this
         // call (none while it is still on its way).
@@ -1352,10 +1511,7 @@ pub async fn delivered_of(
                 in_commit_off(state, c.path, base, head, paths).await
             }
             (Some(End::Read { own: false, .. } | End::NoGit), Some(c)) => {
-                tokio::task::spawn_blocking(move || code::in_folder(&c.path, &paths, since))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()))
+                in_its_folder(state, team, task, role, Some(c.path)).await
             }
             _ => return unchecked(),
         }
@@ -1381,6 +1537,75 @@ pub async fn delivered_of(
     }
 }
 
+/// The files `task` delivers as they stand in the folder `role` works in: `here`
+/// on this computer, or the one it works in place in on another.
+async fn in_its_folder(
+    state: &AppState,
+    team: &Team,
+    task: &Task,
+    role: &RoleDef,
+    here: Option<PathBuf>,
+) -> Result<Vec<code::FileCheck>, String> {
+    let look = |paths: Vec<String>, since: i64| {
+        let here = here.clone();
+        async move {
+            let Some(folder) = here else {
+                use crate::machines::work::roles::lead;
+                return lead::deliverables(state, team, &role.id, &paths, Some(since)).await;
+            };
+            tokio::task::spawn_blocking(move || code::in_folder(&folder, &paths, Some(since)))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+        }
+    };
+    // (Never handed out, nothing was written since.)
+    let began = task.started_at.unwrap_or(i64::MAX);
+    let mut found = look(task.deliverables.clone(), began).await?;
+    let fold = match &here {
+        Some(_) => cfg!(windows),
+        None => team
+            .folder_of(role)
+            .is_some_and(|f| crate::claude::paths::is_windows_absolute(&f.path)),
+    };
+    // Written before the task was handed out?
+    let ahead = |f: &&code::FileCheck| {
+        let may = task.started_at.is_none() || writes_alone(role, &f.path, fold);
+        f.state == code::FileState::Unchanged && may
+    };
+    let ahead: Vec<String> = found.iter().filter(ahead).map(|f| f.path.clone()).collect();
+    if ahead.is_empty() {
+        return Ok(found);
+    }
+    let tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    let writers = |path: &str| writers(team, &tasks, task, path, fold);
+    // (One look for all that count since the same time: it may be a question to
+    // another computer.)
+    let mut looks: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for path in ahead {
+        if let Some(mut since) = ahead_since(&writers(&path), task) {
+            // (The other task's last write is none of this one's.)
+            if since > task.created_at {
+                since = since.saturating_add(code::SINCE_GRACE_MS);
+            }
+            looks.entry(since).or_default().push(path);
+        }
+    }
+    for (since, paths) in looks {
+        // (What the first look found stands, should this one fail.)
+        let Ok(files) = look(paths, since).await else {
+            continue;
+        };
+        for f in files {
+            let its = f.state == code::FileState::Ok && !as_delivered(&writers(&f.path), &f);
+            if let Some(at) = found.iter_mut().find(|a| its && a.path == f.path) {
+                *at = f;
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// [`code::in_commit`], off the runtime.
 async fn in_commit_off(
     state: &AppState,
@@ -1398,33 +1623,65 @@ async fn in_commit_off(
     .and_then(|r| r.map_err(|e| e.to_string()))
 }
 
-/// [`Changed`] from a diff read without patches. `files`: the files the
-/// task's packet names — relative to its role's checkout or to the
-/// repository's top, or absolute below one of `roots` (its checkout, its
-/// folder); `prefix`: where its role's folder is below the repository's
-/// top; `fold_case`: names compare without case (Windows).
+/// The files a task names, relative to its role's checkout or to the
+/// repository's top.
+#[derive(Debug, Clone, Default)]
+pub struct Named {
+    /// The ones it is about: paths and globs.
+    globs: Vec<String>,
+    /// Paths and nothing else: the ones it delivers, which nobody has to name
+    /// twice.
+    paths: Vec<String>,
+}
+
+impl Named {
+    /// What a packet names. An absolute path counts below one of `roots` (its
+    /// role's checkout, its folder).
+    pub fn new(files: &[String], delivers: &[String], roots: &[String]) -> Self {
+        Self {
+            globs: files.iter().filter_map(|f| packet_glob(f, roots)).collect(),
+            paths: delivers.to_vec(),
+        }
+    }
+
+    fn by(task: &Task, roots: &[String]) -> Self {
+        Self::new(&task.files, &task.deliverables, roots)
+    }
+
+    /// … and what it changed, as far as it was finished.
+    fn done_by(task: &Task, roots: &[String]) -> Self {
+        let mut named = Self::by(task, roots);
+        let read = task.result.as_ref().and_then(|r| r.changed.as_ref());
+        let names = read.into_iter().flat_map(|c| c.names.iter().cloned());
+        named.paths.extend(names);
+        named
+    }
+
+    /// Whether it names `path`, from the repository's top; `prefix`: where its
+    /// role's folder is below that; `fold_case`: names compare without case
+    /// (Windows).
+    fn it(&self, path: &str, prefix: Option<&str>, fold_case: bool) -> bool {
+        names_it(&self.globs, path, prefix, fold_case)
+            || is_one_of(&self.paths, path, prefix, fold_case)
+    }
+}
+
+/// [`Changed`] from a diff read without patches: what of it is outside of what
+/// `named` says, unless that names no file its task is about (`prefix` and
+/// `fold_case` as in [`Named::it`]).
 pub fn changed_from(
     diff: &code::RangeDiff,
-    files: &[String],
-    roots: &[String],
+    named: &Named,
     prefix: Option<&str>,
     fold_case: bool,
 ) -> Changed {
-    let globs: Vec<String> = files.iter().filter_map(|f| packet_glob(f, roots)).collect();
-    let mut outside = Vec::new();
-    let mut outside_total = 0u32;
-    if !globs.is_empty() {
-        let named = |path: &str| names_it(&globs, path, prefix, fold_case);
-        for f in &diff.files {
-            if named(&f.path) || f.from.as_deref().is_some_and(named) {
-                continue;
-            }
-            outside_total = outside_total.saturating_add(1);
-            if outside.len() < CHANGED_OUTSIDE {
-                outside.push(Changed::name(&f.path));
-            }
-        }
-    }
+    let outside: Vec<&str> = match named.globs.is_empty() {
+        true => Vec::new(),
+        false => loose(diff, named, prefix, fold_case),
+    };
+    let outside_total = u32::try_from(outside.len()).unwrap_or(u32::MAX);
+    let first = outside.into_iter().take(CHANGED_OUTSIDE);
+    let outside: Vec<String> = first.map(Changed::name).collect();
     Changed {
         files: u32::try_from(diff.files_total).unwrap_or(u32::MAX),
         added: diff.added,
@@ -1447,6 +1704,7 @@ pub fn changed_from(
         outside,
         outside_total,
         beside: false,
+        meanwhile: Vec::new(),
         extra: Default::default(),
     }
 }
@@ -1639,6 +1897,7 @@ fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orchestration::board::TaskReport;
 
     #[test]
     fn asked_files_are_relative_paths_each_once() {
@@ -1672,41 +1931,326 @@ mod tests {
             .contains("at most 20"));
     }
 
-    /// A lead writes the next of its papers while it waits for what that one
-    /// builds on: written since the task was planned, it is delivered. A
-    /// worker's counts from when it was handed out.
     #[test]
-    fn a_lead_may_write_its_own_paper_ahead() {
-        let minute = 60_000;
-        let now = crate::claude::registry::now_ms();
-        let task = Task {
-            created_at: now - 60 * minute,
-            started_at: Some(now),
+    fn a_role_writes_alone_what_is_among_its_own_files() {
+        let role = |lead: bool, paths: &[&str]| RoleDef {
+            lead,
+            paths: strings(paths),
             ..Default::default()
         };
-        let dir = tempfile::tempdir().unwrap();
-        let state = |minutes_ago: u64, leads: bool| {
-            let file = std::fs::File::create(dir.path().join("strategy.md")).unwrap();
-            std::io::Write::write_all(&mut &file, b"What to tell.").unwrap();
-            let at =
-                std::time::SystemTime::now() - std::time::Duration::from_secs(minutes_ago * 60);
-            file.set_modified(at).unwrap();
-            let since = written_since(&task, leads);
-            let found = code::in_folder(dir.path(), &["strategy.md".into()], since).unwrap();
-            found[0].state
+        let films = role(false, &["films/**", "notes.md"]);
+        assert!(writes_alone(&films, "films/a/cut.mp4", false));
+        assert!(writes_alone(&films, "notes.md", false));
+        assert!(!writes_alone(&films, "copy/post.md", false));
+        assert!(!writes_alone(&films, "Films/a.mp4", false));
+        assert!(writes_alone(&films, "Films/a.mp4", true));
+        // One without files of its own shares them all; the lead's papers are
+        // its own.
+        assert!(!writes_alone(&role(false, &[]), "films/a.mp4", false));
+        assert!(writes_alone(&role(true, &[]), "docs/plan.md", false));
+    }
+
+    /// A team in `/w/app` with a lead, two makers there, one in a worktree of
+    /// its own and one in another folder.
+    fn studio() -> Team {
+        let role = |id: &str| json!({ "id": id, "title": id });
+        let with = |id: &str, key: &str, value: Value| {
+            let mut r = role(id);
+            r[key] = value;
+            r
         };
+        serde_json::from_value(json!({
+            "id": "tm_0123456789ab",
+            "project": "/w/app",
+            "label": "app",
+            "templateId": "t",
+            "template": { "id": "t", "name": "Studio", "roles": [
+                with("lead", "lead", json!(true)),
+                role("films"),
+                role("copy"),
+                with("apart", "worktree", json!(true)),
+                with("site", "folder", json!("site")),
+            ]},
+            "folders": { "site": { "path": "/w/site" } },
+            "account": "default",
+            "createdAt": 1,
+        }))
+        .unwrap()
+    }
+
+    /// Task `id` of `role`, held for `rounds` (each from, until).
+    fn done_in(id: u64, role: &str, rounds: &[(i64, Option<i64>)]) -> Task {
+        use crate::orchestration::board::HistoryEntry;
+        let line = |at: i64, action: &str, detail: Option<&str>| HistoryEntry {
+            at,
+            action: action.into(),
+            detail: detail.map(str::to_string),
+            ..Default::default()
+        };
+        let mut t = Task {
+            id,
+            role: Some(role.into()),
+            started_at: rounds.first().map(|r| r.0),
+            ..Default::default()
+        };
+        for (from, to) in rounds {
+            t.history.push(line(*from, "claimed", None));
+            t.status = TaskStatus::Claimed;
+            if let Some(to) = to {
+                t.history
+                    .push(line(*to, "status", Some("claimed → review")));
+                t.status = TaskStatus::Review;
+            }
+        }
+        t
+    }
+
+    #[test]
+    fn who_else_was_to_write_a_file_named_it_by_its_path() {
+        let team = studio();
+        let task = |id: u64, role: &str, files: &[&str], delivers: &[&str]| Task {
+            id,
+            role: Some(role.into()),
+            files: strings(files),
+            deliverables: strings(delivers),
+            ..Default::default()
+        };
+        let read = |t: Task, names: &[&str]| Task {
+            result: Some(TaskReport {
+                changed: Some(Changed {
+                    files: names.len() as u32,
+                    names: strings(names),
+                    prefix: Some("app".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..t
+        };
+        let film = "films/a.mp4";
+        let mut nobodys = task(8, "films", &[], &[film]);
+        nobodys.role = None;
+        let tasks = [
+            task(1, "films", &[], &[film]),
+            task(2, "copy", &["/w/app/films/a.mp4"], &[]),
+            // (Its folder is below the repository's top.)
+            read(task(3, "lead", &["app/films/a.mp4"], &[]), &[]),
+            // It changed it on the way, and names it nowhere: that may be the
+            // next task's, begun early.
+            read(task(4, "films", &["films/**"], &[]), &["app/films/a.mp4"]),
+            read(task(5, "films", &[], &[]), &["app/films/a.mp4"]),
+            // The same path in another folder, or in a checkout of its own.
+            task(6, "apart", &[], &[film]),
+            task(7, "site", &[], &[film]),
+            nobodys,
+            task(9, "films", &[], &["films/A.mp4"]),
+        ];
+        let ids = |of: &Task, path: &str, fold: bool| -> Vec<u64> {
+            let these = writers(&team, &tasks, of, path, fold);
+            these.iter().map(|t| t.id).collect()
+        };
+        assert_eq!(ids(&tasks[0], film, false), [2, 3], "not itself");
+        // (To another role task 4 wrote it: among the files it was about.)
+        assert_eq!(ids(&task(20, "lead", &[], &[]), film, false), [1, 2, 3, 4]);
+        let copy = task(20, "copy", &[], &[]);
+        assert_eq!(ids(&copy, film, true), [1, 2, 3, 4, 9]);
+        assert_eq!(ids(&task(20, "apart", &[], &[]), film, false), [6]);
+        assert_eq!(ids(&task(20, "site", &[], &[]), film, false), [7]);
+        assert!(ids(&task(20, "gone", &[], &[]), film, false).is_empty());
+    }
+
+    /// What another role's task changed among its own files is its work, whether
+    /// its packet names that file or only the folder it is in.
+    #[test]
+    fn what_another_role_wrote_among_its_own_files_is_its_work() {
+        let mut team = studio();
+        let the_leads = Task {
+            id: 9,
+            role: Some("lead".into()),
+            ..Default::default()
+        };
+        let plan = "campaign/plan.md";
+        // A task of the copy role about `files`, ended with `changed` read of it.
+        let wrote = |team: &Team, files: &[&str], changed: Option<(u32, &[&str])>| {
+            let o = Task {
+                id: 1,
+                role: Some("copy".into()),
+                files: strings(files),
+                result: Some(TaskReport {
+                    changed: changed.map(|(files, names)| Changed {
+                        files,
+                        names: strings(names),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            !writers(team, &[o], &the_leads, plan, false).is_empty()
+        };
+        let all = &["campaign/**"][..];
+        assert!(wrote(&team, all, Some((1, &[plan]))));
+        assert!(!wrote(&team, all, Some((1, &["campaign/a.md"]))));
+        // Nobody could read what it changed, or not all of it is named.
+        assert!(wrote(&team, all, None));
+        assert!(wrote(&team, all, Some((60, &["campaign/a.md"]))));
+        // Outside of what it was about, it may be the lead's own, written
+        // meanwhile in the folder both work in — unless it is its role's.
+        assert!(!wrote(&team, &["copy/**"], Some((1, &[plan]))));
+        assert!(!wrote(&team, &[], Some((1, &[plan]))));
+        let copy = team.template.roles.iter_mut().find(|r| r.id == "copy");
+        copy.unwrap().paths = strings(all);
+        assert!(wrote(&team, &[], Some((1, &[plan]))));
+        // At work on it still, it has said nothing of that file yet.
+        let holds = Task {
+            files: strings(all),
+            ..done_in(1, "copy", &[(5, None)])
+        };
+        assert!(writers(&team, &[holds], &the_leads, plan, false).is_empty());
+    }
+
+    #[test]
+    fn a_file_written_ahead_counts_since_the_last_other_task_was_done_with_it() {
+        let since = |began: Option<i64>, others: &[Task]| {
+            let task = Task {
+                id: 9,
+                created_at: 20,
+                started_at: began,
+                ..Default::default()
+            };
+            ahead_since(&others.iter().collect::<Vec<_>>(), &task)
+        };
+        let one = |rounds: &[(i64, Option<i64>)]| [done_in(1, "films", rounds)];
+        assert_eq!(since(Some(50), &[]), Some(20), "as it was planned");
+        assert_eq!(since(Some(50), &one(&[])), Some(20), "nobody began it");
+        assert_eq!(since(Some(50), &one(&[(5, Some(10))])), Some(20));
+        assert_eq!(since(Some(50), &one(&[(5, Some(40))])), Some(40));
+        // At work on it as this one began, or since then.
+        assert_eq!(since(Some(50), &one(&[(5, None)])), None);
+        assert_eq!(since(Some(50), &one(&[(5, Some(60))])), Some(60));
+        assert_eq!(since(Some(50), &one(&[(55, None)])), Some(20));
+        let twice = [(5, Some(40)), (55, None)];
+        assert_eq!(since(Some(50), &one(&twice)), Some(40));
+        // Never handed out: whoever has it now is at work on it.
+        assert_eq!(since(None, &one(&[(5, Some(40))])), Some(40));
+        assert_eq!(since(None, &one(&twice)), None);
+        let two = [
+            done_in(1, "films", &[(5, Some(30))]),
+            done_in(2, "films", &[(31, Some(45))]),
+        ];
+        assert_eq!(since(Some(50), &two), Some(45));
+    }
+
+    #[test]
+    fn what_another_task_delivered_just_so_is_its_work() {
+        let found = |path: &str, sha: Option<&str>| code::FileCheck {
+            path: path.into(),
+            state: code::FileState::Ok,
+            sha256: sha.map(str::to_string),
+            ..Default::default()
+        };
+        let delivered = |path: &str, sha: Option<&str>| Delivered {
+            path: path.into(),
+            sha256: sha.map(str::to_string),
+            ..Default::default()
+        };
+        let done = Task {
+            result: Some(TaskReport {
+                delivered: vec![
+                    delivered("post.md", Some("aa")),
+                    delivered("film.mp4", None),
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let as_was = |path, sha| as_delivered(&[&Task::default(), &done], &found(path, sha));
+        assert!(as_was("post.md", Some("aa")));
+        assert!(!as_was("post.md", Some("bb")), "written again since");
+        assert!(!as_was("copy.md", Some("aa")), "another file");
+        // Too large to compare, then or now: its time alone says it.
+        assert!(!as_was("film.mp4", Some("cc")) && !as_was("post.md", None));
+        assert!(!as_was("film.mp4", None));
+    }
+
+    /// What a role did in the same folder while it had this task: none of it is
+    /// outside of this one, and which task it may be of is said.
+    #[test]
+    fn what_a_role_did_meanwhile_is_told_apart() {
+        let task = |id: u64, role: &str, rounds: &[(i64, Option<i64>)], files: &[&str]| Task {
+            files: strings(files),
+            work: Some(Work {
+                shared: true,
+                ..Default::default()
+            }),
+            ..done_in(id, role, rounds)
+        };
+        let film = task(1, "maker", &[(100, None)], &["films/a"]);
+        let mut post = task(2, "maker", &[(200, Some(220))], &["copy"]);
+        post.result = Some(TaskReport {
+            changed: Some(Changed {
+                names: strings(&["extra.md"]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let tasks = [
+            film.clone(),
+            post,
+            // Before it, another role's, one nobody began: not meanwhile.
+            task(3, "maker", &[(50, Some(90))], &["films/old"]),
+            // Begun before it: held still, or done since.
+            task(4, "maker", &[(20, None)], &["films/c"]),
+            task(5, "reader", &[(210, Some(230))], &["films/b"]),
+            task(6, "maker", &[], &["films/d"]),
+            task(7, "maker", &[(10, Some(30)), (40, Some(110))], &["films/e"]),
+        ];
+        let ids = |of: &Task| -> Vec<u64> {
+            let these = meanwhile(&tasks, of);
+            these.iter().map(|t| t.id).collect()
+        };
+        assert_eq!(ids(&film), [2, 4, 7]);
+        assert_eq!(ids(&tasks[5]), Vec::<u64>::new(), "it has not begun");
+        let alone = Task {
+            work: Some(Work::default()),
+            ..film.clone()
+        };
+        assert_eq!(ids(&alone), Vec::<u64>::new(), "a line of its own");
+        let d = diff_of(&[
+            ("films/a/cut.mp4", None),
+            ("copy/post.md", None),
+            ("extra.md", None),
+            ("films/b/cut.mp4", None),
+        ]);
+        let left = |n: &Named| loose(&d, n, None, false).len();
+        let (named, maybe) = with_others(&tasks, &film, &[], &left);
+        assert_eq!(maybe, [2], "nothing here is of tasks 4 and 7");
+        let c = changed_from(&d, &named, None, false);
+        assert_eq!(c.outside, ["films/b/cut.mp4"]);
+        // A packet that names no file says of none that it is outside.
+        let bare = task(1, "maker", &[(100, None)], &[]);
+        let (named, maybe) = with_others(&tasks, &bare, &[], &left);
+        assert_eq!(maybe, [2]);
+        assert_eq!(changed_from(&d, &named, None, false).outside_total, 0);
+        // Of one that names nothing nobody can tell what it changed.
+        let silent = [film.clone(), task(8, "maker", &[(150, None)], &[])];
+        assert_eq!(with_others(&silent, &film, &[], &left).1, [8]);
+        let words = |ids: &[u64]| {
+            let c = Changed {
+                meanwhile: ids.to_vec(),
+                ..Default::default()
+            };
+            c.meanwhile_words()
+        };
+        assert_eq!(words(&[]), None);
         assert_eq!(
-            state(30, true),
-            code::FileState::Ok,
-            "written while it waited"
+            words(&[6]).as_deref(),
+            Some("task 6's, which its role did meanwhile")
         );
-        assert_eq!(state(30, false), code::FileState::Unchanged);
         assert_eq!(
-            state(90, true),
-            code::FileState::Unchanged,
-            "before it was planned"
+            words(&[6, 8]).as_deref(),
+            Some("of tasks 6, 8, which its role did meanwhile")
         );
-        assert_eq!(state(0, false), code::FileState::Ok);
     }
 
     #[test]
@@ -1763,6 +2307,17 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    /// What a change of `d` is to a packet that names `files`.
+    fn changed(
+        d: &code::RangeDiff,
+        files: &[String],
+        roots: &[String],
+        prefix: Option<&str>,
+        fold_case: bool,
+    ) -> Changed {
+        changed_from(d, &Named::new(files, &[], roots), prefix, fold_case)
+    }
+
     #[test]
     fn outside_is_what_matches_none_of_the_files_its_packet_names() {
         let d = diff_of(&[
@@ -1772,7 +2327,7 @@ mod tests {
             ("src/app/sub/deep.ts", None),
         ]);
         // A packet that names no file: nothing is outside it.
-        let c = changed_from(&d, &[], &[], None, false);
+        let c = changed(&d, &[], &[], None, false);
         assert_eq!((c.files, c.added, c.removed), (4, 4, 0));
         assert_eq!(c.names.len(), 4);
         assert!(c.outside.is_empty() && c.outside_total == 0, "{c:?}");
@@ -1783,25 +2338,25 @@ mod tests {
             &[" ./src/app/ "],
             &["*.ts"],
         ] {
-            let c = changed_from(&d, &strings(files), &[], None, false);
+            let c = changed(&d, &strings(files), &[], None, false);
             assert_eq!(c.outside, ["Cargo.lock", "docs/new.md"], "{files:?}");
             assert_eq!(c.outside_total, 2);
         }
-        let c = changed_from(&d, &strings(&["src/app", "docs/old.md"]), &[], None, false);
+        let c = changed(&d, &strings(&["src/app", "docs/old.md"]), &[], None, false);
         assert_eq!(c.outside, ["Cargo.lock"], "a rename by its old path");
         // It keeps the old paths too, for a check or a stage by files.
         assert_eq!(c.from, ["docs/old.md"]);
         assert_eq!(c.prefix, None);
         assert_eq!(
-            changed_from(&d, &[], &[], Some("/app/"), false)
+            changed(&d, &[], &[], Some("/app/"), false)
                 .prefix
                 .as_deref(),
             Some("app")
         );
         // Names fold only where the computer's do.
         let files = strings(&["SRC/App", "cargo.LOCK", "docs"]);
-        assert_eq!(changed_from(&d, &files, &[], None, true).outside_total, 0);
-        assert_eq!(changed_from(&d, &files, &[], None, false).outside_total, 3);
+        assert_eq!(changed(&d, &files, &[], None, true).outside_total, 0);
+        assert_eq!(changed(&d, &files, &[], None, false).outside_total, 3);
         // An absolute path counts below its role's checkout or its folder.
         let roots = strings(&["/work/shop/.claude/worktrees/fe", "/work/shop"]);
         let files = strings(&[
@@ -1809,27 +2364,27 @@ mod tests {
             "/work/shop/.claude/worktrees/fe/src/app",
             "/elsewhere/docs",
         ]);
-        let c = changed_from(&d, &files, &roots, None, false);
+        let c = changed(&d, &files, &roots, None, false);
         assert_eq!(c.outside, ["docs/new.md"]);
-        let all = changed_from(&d, &strings(&["/work/shop/"]), &roots, None, false);
+        let all = changed(&d, &strings(&["/work/shop/"]), &roots, None, false);
         assert_eq!(all.outside_total, 0, "its whole folder");
         // On Windows, as Git Bash writes its paths.
         let win = [r"D:\work\shop".to_string()];
         let docs = |at: &str| {
             let named = strings(&[&format!("{at}/docs/")]);
-            changed_from(&d, &named, &win, None, true).outside
+            changed(&d, &named, &win, None, true).outside
         };
         assert!(!docs(r"D:\work\shop").is_empty());
         assert_eq!(docs("/d/work/shop"), docs(r"D:\work\shop"));
         // One elsewhere only names nothing here: nothing is said outside.
-        let none = changed_from(&d, &strings(&["/elsewhere/x"]), &roots, None, false);
+        let none = changed(&d, &strings(&["/elsewhere/x"]), &roots, None, false);
         assert_eq!(none.outside_total, 0);
         // Its role's folder below the repository's top: a file by its path
         // from there, or from the top.
         let sub = diff_of(&[("app/src/a.rs", None), ("lib/b.rs", None)]);
-        let c = changed_from(&sub, &strings(&["src/a.rs"]), &[], Some("app"), false);
+        let c = changed(&sub, &strings(&["src/a.rs"]), &[], Some("app"), false);
         assert_eq!(c.outside, ["lib/b.rs"]);
-        let c = changed_from(
+        let c = changed(
             &sub,
             &strings(&["app/src/a.rs", "lib"]),
             &[],
@@ -1837,11 +2392,43 @@ mod tests {
             false,
         );
         assert_eq!(c.outside_total, 0);
-        let c = changed_from(&sub, &strings(&["src/a.rs"]), &[], None, false);
+        let c = changed(&sub, &strings(&["src/a.rs"]), &[], None, false);
         assert_eq!(
             c.outside_total, 2,
             "no folder below the top: from the top only"
         );
+    }
+
+    /// A file it is to deliver is named by that: by its path, not as a glob.
+    #[test]
+    fn a_file_a_packet_has_delivered_is_not_outside() {
+        let d = diff_of(&[
+            ("app/copy/post.md", None),
+            ("app/draft [1].md", None),
+            ("app/old/draft [1].md", None),
+            ("app/src/a.rs", None),
+        ]);
+        let (files, delivers) = (
+            strings(&["src"]),
+            strings(&["copy/post.md", "draft [1].md"]),
+        );
+        let outside = |files: &[String], delivers: &[String], prefix, fold| {
+            changed_from(&d, &Named::new(files, delivers, &[]), prefix, fold).outside
+        };
+        // From its role's folder, or from the top.
+        let app = Some("app");
+        assert_eq!(
+            outside(&files, &delivers, app, false),
+            ["app/old/draft [1].md"]
+        );
+        let from_top = strings(&["app/copy/post.md"]);
+        assert_eq!(outside(&files, &from_top, None, false).len(), 2);
+        // Names fold only where the computer's do.
+        let loud = strings(&["Copy/Post.md"]);
+        assert_eq!(outside(&files, &loud, app, false).len(), 3);
+        assert_eq!(outside(&files, &loud, app, true).len(), 2);
+        // A packet that names only what it delivers says nothing of the rest.
+        assert!(outside(&[], &delivers, app, false).is_empty());
     }
 
     #[test]
@@ -1850,7 +2437,7 @@ mod tests {
         let pairs: Vec<(&str, Option<&str>)> = names.iter().map(|n| (n.as_str(), None)).collect();
         let mut d = diff_of(&pairs);
         d.files_total = 1500;
-        let c = changed_from(&d, &strings(&["src"]), &[], None, false);
+        let c = changed(&d, &strings(&["src"]), &[], None, false);
         assert_eq!(c.files, 1500, "every file it changed");
         assert_eq!(c.names.len(), CHANGED_NAMES);
         assert_eq!(c.names[0], "f00.rs");
@@ -1858,7 +2445,7 @@ mod tests {
         assert_eq!(c.outside_total, 60, "of the files listed");
         // A name is kept without its control characters.
         let odd = diff_of(&[("a\nb\u{7}.rs", None)]);
-        assert_eq!(changed_from(&odd, &[], &[], None, false).names, ["a?b?.rs"]);
+        assert_eq!(changed(&odd, &[], &[], None, false).names, ["a?b?.rs"]);
     }
 
     fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -1918,7 +2505,7 @@ mod tests {
         assert_eq!(prefix_of(&git, repo), None, "at the top");
         assert_eq!(prefix_of(&git, &repo.join("nowhere")), None);
         let files = strings(&["src/**", "docs/old.md"]);
-        let c = changed_from(&diff, &files, &[], prefix.as_deref(), false);
+        let c = changed(&diff, &files, &[], prefix.as_deref(), false);
         assert_eq!(c.files, 5, "{c:?}");
         assert_eq!((c.added, c.removed), (4, 1), "a binary file counts no line");
         let mut names = c.names.clone();
@@ -1945,7 +2532,7 @@ mod tests {
             max: Some(0),
             only: None,
         };
-        let none = changed_from(
+        let none = changed(
             &code::range_diff(&git, &app, &same).unwrap(),
             &files,
             &[],
