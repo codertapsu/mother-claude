@@ -354,9 +354,9 @@ pub async fn change(
 fn set(state: &AppState, team: &Team, link: Option<LedBy>) {
     state.teams.update(&team.id, |t| {
         t.led_by = link;
-        for slot in t.roles.values_mut().filter(|s| s.session_id.is_some()) {
-            slot.charter_changed = true;
-        }
+        t.roles
+            .values_mut()
+            .for_each(teams::RoleSlot::charter_is_news);
     });
 }
 

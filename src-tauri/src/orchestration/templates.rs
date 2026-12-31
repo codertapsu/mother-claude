@@ -193,6 +193,10 @@ pub struct RoleDef {
         deserialize_with = "assistant_named"
     )]
     pub prefers: Option<Assistant>,
+    /// One of ChatGPT's that waits while ChatGPT's plan is used up. Else Claude
+    /// has it until then, as the desktop set that (`chatgpt::fallback`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_chatgpt: bool,
     /// A Claude Code model alias (`opus`, `sonnet`, `haiku`, `fable`) or id;
     /// for ChatGPT's roles one of its models, or absent for the one it takes
     /// itself.

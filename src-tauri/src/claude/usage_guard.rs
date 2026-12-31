@@ -1279,6 +1279,14 @@ pub async fn note_message(state: &AppState, id: &str) -> Option<String> {
     (!doing.is_empty() || !messages.is_empty()).then(|| went_on_note(&doing, &messages))
 }
 
+/// Nobody goes on with session `id`: another one has its work, and no pause resumes
+/// it. The messages they held for it, for that one.
+pub async fn let_go(state: &AppState, id: &str) -> Vec<String> {
+    let held = messages_of(&state.usage_guard.lock().pauses, id);
+    let _ = note_message(state, id).await;
+    held
+}
+
 /// What a message that goes on with session `id` would start with
 /// ([`note_message`]), releasing nothing: for a caller that must know
 /// before it sends (how long it gets, a continue's prompt).

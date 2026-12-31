@@ -784,6 +784,10 @@ async fn deliver(
                 Some(x) => Some(x.clone()),
                 None => state.find_session(&s.session).await,
             };
+            // (One of ChatGPT's is not Claude Code's to continue.)
+            if found.as_ref().is_some_and(|x| !x.is_claude()) {
+                return Err(e.into());
+            }
             if found.as_ref().is_some_and(|x| x.live) {
                 return Err(NotSent::Failed(
                     "It runs in another app and Mother Claude can't reach it: install Mother \
@@ -914,6 +918,14 @@ async fn run(
     state.schedules.finish(&s.id, last, next)
 }
 
+/// The Claude session that gets what is sent to session `id`, one of ChatGPT's whose
+/// plan is used up: its pauses and its turn are what it waits for.
+async fn who_gets_it(state: &AppState, id: &str) -> Option<SessionSummary> {
+    let claudes = crate::chatgpt::fallback::claudes(state, id)?;
+    let found = state.find_session(&claudes).await?;
+    Some(found).filter(|s| s.lives_on.is_none())
+}
+
 /// One look at the due prompts (the timer's step; tests call it with their
 /// own clock). How many were sent.
 pub async fn tick(state: &AppState, now: i64) -> usize {
@@ -923,19 +935,18 @@ pub async fn tick(state: &AppState, now: i64) -> usize {
     for s in state.schedules.due(now) {
         let due = s.next_at.unwrap_or(now);
         let session = state.find_session(&s.session).await;
-        let held = session
-            .as_ref()
-            .and_then(|x| state.usage_guard.holding(x))
-            .map(|p| {
-                if p.manual() {
-                    WaitReason::Held
-                } else {
-                    WaitReason::Paused
-                }
-            });
+        let gets_it = who_gets_it(state, &s.session).await;
+        let gets_it = gets_it.as_ref().or(session.as_ref());
+        let held = gets_it.and_then(|x| state.usage_guard.holding(x)).map(|p| {
+            if p.manual() {
+                WaitReason::Held
+            } else {
+                WaitReason::Paused
+            }
+        });
         // A repeating one goes on from now; a one-time one is done.
         let next = s.repeat.next_after(now.max(due));
-        match decide(&s, session.as_ref(), held, now) {
+        match decide(&s, gets_it, held, now) {
             Step::Wait(why) => {
                 if state.schedules.set_waiting(&s.id, why, now) {
                     changed.insert(s.session.clone());

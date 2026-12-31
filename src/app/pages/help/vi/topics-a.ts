@@ -1300,6 +1300,21 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
+        heading: 'Khi gói đã dùng hết',
+        intro:
+          'ChatGPT dừng lại cho đến khi khung 5 giờ hoặc khung tuần bắt đầu lại. Claude làm tiếp thay nó, để không việc gì bị bỏ dở.',
+        points: [
+          'Cuộc trò chuyện được làm tiếp trong một phiên Claude ở cùng thư mục, và phiên đó biết những gì đã nói. Cuộc trò chuyện cho biết nó đi tiếp ở đâu, kèm nút **Mở nó**; những gì bạn viết trong lúc này được chuyển đến đó. Cuộc trò chuyện bạn bắt đầu trong lúc này cũng vậy.',
+          'Vai trò trong một nhóm được giao cho Claude cho đến khi dùng lại được. Khi đó, giữa hai tác vụ, vai trò trở về với ChatGPT, trong cuộc trò chuyện cũ. Ô của vai trò ghi rõ đến khi nào, và **Giữ Claude** để Claude giữ luôn.',
+          'Claude làm tiếp bằng Opus mới nhất, nỗ lực **Tối đa** và **Bỏ qua quyền**. Bạn đổi điều này trong ứng dụng máy tính: **Tài khoản**, dưới **ChatGPT**. Ở đó bạn cũng tắt được, để mọi thứ chờ.',
+          'Những gì do một phiên khác yêu cầu, hoặc do một thiết bị không được phép thực hiện thao tác nguy hiểm, Claude làm với **Chấp nhận chỉnh sửa**: Claude hỏi trước khi chạy lệnh. Khi Claude đã làm tiếp với **Bỏ qua quyền**, các phiên và thiết bị đó không viết cho nó được.',
+          'Khi đó, những gì đã nói với ChatGPT được gửi cho Anthropic.',
+          'Hình ảnh phải chờ: Claude không tạo được.',
+          'Trong một dự án, Claude chỉ làm tiếp khi bạn đã từng dùng Claude Code ở thư mục đó. Nếu không, cuộc trò chuyện báo rõ như vậy: hãy hỏi lại khi dùng lại được.',
+        ],
+        links: [{ label: 'Mở Tài khoản', path: '/accounts' }],
+      },
+      {
         heading: 'Làm việc cùng các phiên Claude',
         intro:
           'Claude hiểu mã nguồn của bạn; ChatGPT viết và vẽ. Hai bên có thể hỏi nhau, và bạn quyết định những gì được chuyển từ bên này sang bên kia.',

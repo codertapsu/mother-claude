@@ -4,7 +4,7 @@
 //! | Route | Who | Does |
 //! |---|---|---|
 //! | `GET /api/chatgpt` | Authed | [`View`]; read again in the background when what is known is old (never while it is off) |
-//! | `PUT /api/chatgpt` `{enabled?, folder?}` | DesktopOnly | *Use ChatGPT in Mother Claude*; where conversations without a project work ([`home`]; empty: `~/Mother Claude`) |
+//! | `PUT /api/chatgpt` `{enabled?, folder?, fallback?}` | DesktopOnly | *Use ChatGPT in Mother Claude*; where conversations without a project work ([`home`]; empty: `~/Mother Claude`); how Claude goes on once the plan is used up ([`super::fallback`]) |
 //! | `POST /api/chatgpt/refresh` | Authed | look for Codex and read the account now |
 //! | `POST /api/chatgpt/sign-in` | DesktopOnly | start signing in, and open the page |
 //! | `POST /api/chatgpt/sign-in/open` `{browser}` | DesktopOnly | open it again, in that browser |
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::account::{self, Account, SignInError, SignInView};
+use super::fallback::Fallback;
 use super::install::{Found, Place, MIN_VERSION};
 use super::rpc::RpcError;
 use super::{bring, home, models, threads};
@@ -113,6 +114,8 @@ pub struct View {
     /// Where a conversation without a project works.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// How Claude goes on once the plan is used up.
+    pub fallback: Fallback,
     /// Being read now.
     pub refreshing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +168,7 @@ fn view_of(state: &AppState, found: Found, desktop: bool) -> View {
             .chatgpt
             .folder()
             .map(|f| f.to_string_lossy().into_owned()),
+        fallback: state.chatgpt.fallback(),
         refreshing: known.is_reading(),
         error: found.problem().or_else(|| known.error()),
     }
@@ -181,6 +185,7 @@ pub async fn get_status(Authed(ctx): Authed, State(state): State<AppState>) -> J
 pub struct SettingsBody {
     pub enabled: Option<bool>,
     pub folder: Option<String>,
+    pub fallback: Option<Fallback>,
 }
 
 fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail: serde_json::Value) {
@@ -200,6 +205,12 @@ pub async fn put_settings(
         home::choose(&state, folder)?;
         super::publish(&state, "status");
         audit(&state, &ctx, "chatgpt.folder", json!({ "folder": folder }));
+    }
+    if let Some(to) = body.fallback {
+        // (The desktop may choose a mode that asks nobody.)
+        super::set_fallback(&state, to)?;
+        let detail = json!({ "to": state.chatgpt.fallback() });
+        audit(&state, &ctx, "chatgpt.fallback.set", detail);
     }
     if let Some(enabled) = body.enabled {
         if enabled {

@@ -410,7 +410,8 @@ Connecting a session from the side panel (both sides):
     "queued"}`. The message (at most 4,000 characters) reaches the session
     with the tab's origin only. Errors: `invalid`, `not_found`,
     `not_connected` (no lease in this browser), `needs_desktop` (it runs
-    without permission prompts), `no_channel` (nothing reaches it).
+    without permission prompts), `used_up` (a ChatGPT conversation that Claude
+    goes on with meanwhile), `no_channel` (nothing reaches it).
 
 Network, cookies, storage and drag (both sides):
 

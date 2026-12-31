@@ -151,7 +151,11 @@ session keeps its conversation; nothing new starts.
   the session may do there; never the page's title, path or query, which
   the page sets and which would reach the model as your own words.
 - A session running in `bypassPermissions` gets the tab, but is told what to
-  do from the desktop only (`needs_desktop`).
+  do from the desktop only (`needs_desktop`). Nor does a ChatGPT conversation
+  hear anything from here while Claude goes on with it, its plan being used up
+  (`used_up`). What OpenAI refuses of a message from here goes on with a Claude
+  that asks before it runs anything (*Accept edits*), or waits where Claude has
+  the conversation without permission prompts already.
 - The list says which sessions have the browser tools (listed or called them
   since they started, kept in `mcp-sessions.json`) and which Mother Claude
   can send messages.

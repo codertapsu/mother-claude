@@ -192,7 +192,9 @@ the release, both on the person's word.
 - The inventory holds names, versions and numbers. It goes to paired computers with *view* only, and
   is never written to disk.
 - Choosing a computer never picks one that is off or does not allow it, never moves a lead, and
-  never falls back to another assistant: a role waits and says why.
+  never falls back to another assistant: a role waits and says why. (Since 2026-12-31 Claude has a
+  ChatGPT role while ChatGPT's plan is used up, unless the desktop turns that off:
+  [TEAMS.md](TEAMS.md#when-chatgpts-plan-is-used-up).)
 - A project brought to another computer lives in Mother Claude's data folder there, never in a
   folder of the person's.
 

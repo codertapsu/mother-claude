@@ -25,6 +25,15 @@ pub async fn start_role(
     if let Some(why) = team.role(&role).and_then(|r| team.no_folder(r)) {
         return Err(ApiError::conflict("role_no_folder", why));
     }
+    // One of ChatGPT's whose plan is used up is Claude's for now.
+    let goes_on = match team.role(&role) {
+        Some(def) => crate::orchestration::stand_in::begin(&state, &team, def).await,
+        None => false,
+    };
+    let team = match goes_on {
+        true => team_of(&state, &id)?,
+        false => team,
+    };
     state.teams.update(&id, |t| {
         t.roles.entry(role.clone()).or_default().wanted = true;
     });
@@ -222,6 +231,7 @@ pub async fn take_role(
             &format!("gave the {role} role of {} to a session", team.label),
         );
         super::super::take::release_earlier(&st, &team, &role, &sid).await;
+        super::super::stand_in::given(&st, &team.id, &role).await;
         // It is told today's charter below, and the lead of every open
         // goal: its conversation heard of none.
         st.teams.update(&team.id, |t| {

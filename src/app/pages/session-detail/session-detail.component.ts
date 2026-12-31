@@ -31,6 +31,7 @@ import { SessionContext, SessionTab } from './session-context';
 import { SessionHeaderComponent } from './session-header.component';
 import { TerminalSheetComponent } from './terminal-sheet.component';
 import { TranscriptComponent } from './transcript.component';
+import { WentOnBannerComponent } from './went-on-banner.component';
 
 interface TabDef {
   id: SessionTab;
@@ -73,6 +74,7 @@ const TABS: TabDef[] = [
     InfoPanelComponent,
     LimitOfferComponent,
     LivesOnBannerComponent,
+    WentOnBannerComponent,
     MachineBannerComponent,
     MoveLineComponent,
     PendingDockComponent,

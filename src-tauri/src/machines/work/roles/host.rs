@@ -46,6 +46,8 @@ use super::{
     audit, is_binding_id, liveness, publish, HostState, Hosted, HostedRecord, InPlace, RoleSpec,
     WorkThere, AGENTS_FILE, IN_DIR, MAX_AGENTS_BYTES, RESULTS_DIR,
 };
+use crate::chatgpt::elsewhere;
+use crate::chatgpt::fallback::{Leaves, Part};
 use crate::claude::model::Assistant;
 use crate::claude::owned::{self, Caller};
 use crate::machines::chunks::{self, AppendError, Refusal};
@@ -200,12 +202,17 @@ fn check_ids(binding: &str, team: &str, role: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Whether `id` was one of the role's sessions here and its conversation
-/// can be resumed (its transcript is here, nothing else holds it).
-async fn resumable(state: &AppState, r: &HostedRecord, id: &str) -> bool {
+/// Whether `id` was one of the role's sessions here and `assistant`, which runs
+/// it now, can go on with its conversation (it is here, nothing else holds it).
+async fn resumable(
+    state: &AppState,
+    r: &HostedRecord,
+    id: &str,
+    assistant: Option<Assistant>,
+) -> bool {
     let ours = r.session.as_deref() == Some(id) || r.previous.iter().any(|p| p == id);
-    if ours && r.assistant.is_some() {
-        return state.chatgpt.threads.has(id);
+    if assistant.is_some() {
+        return ours && state.chatgpt.threads.has(id);
     }
     ours && owned::is_uuid(id)
         && state.transcript_path(id).await.is_some_and(|p| p.is_file())
@@ -224,7 +231,7 @@ async fn room(
     if session.is_some_and(|s| runner::left_over(state, &s)) {
         return Some(vec![runner::LEFT_OVER.to_string()]);
     }
-    if let Some(why) = chatgpt::waits(state, req.assistant).await {
+    if let Some(why) = chatgpt::waits(state, req.assistant, &req.model).await {
         return Some(vec![why]);
     }
     match capacity::admit(state, req, running) {
@@ -338,7 +345,7 @@ pub async fn prepare(
             .join(tree_name(&b.project_name, &b.project)),
     };
     let can_resume = match (&b.resume, &record) {
-        (Some(id), Some(r)) => resumable(state, r, id).await,
+        (Some(id), Some(r)) => resumable(state, r, id, b.assistant).await,
         _ => false,
     };
     // What it did for a task it lost goes back first, to a lead that keeps
@@ -418,6 +425,10 @@ pub struct StartBody {
     /// team's other folders here its session may use now.
     #[serde(default)]
     pub in_place: Option<InPlace>,
+    /// The lead tells its role what a pause here held for the session it had before
+    /// (`held` of the answer). An older one does not: the pause keeps it.
+    #[serde(default)]
+    pub takes_held: bool,
 }
 
 fn check_relative(list: &[String], globs: bool) -> bool {
@@ -672,6 +683,20 @@ pub async fn start(
         None => claude_session(state, ctx, &h, &b, place.as_ref(), &account).await?,
     };
     let session = started.session;
+    // What ChatGPT never answered went to the lead's computer for this one
+    // ([`left`]).
+    if let Some(before) = r.session.as_deref().filter(|_| b.spec.stands_in) {
+        state.chatgpt.threads.answered_elsewhere(before);
+    }
+    // Another session has the role: what was to go on in the last one by itself goes
+    // to it, and nobody goes on with that beside it.
+    let mut held = Vec::new();
+    if let Some(before) = r.session.as_deref().filter(|s| *s != session) {
+        crate::claude::schedule::follow(state, before, &session);
+        if b.takes_held {
+            held = crate::claude::usage_guard::let_go(state, before).await;
+        }
+    }
     let now = m::now();
     let spec = b.spec.clone();
     h.update(|r| {
@@ -720,6 +745,10 @@ pub async fn start(
     if let Some(head) = head {
         answer["head"] = json!(head);
     }
+    // (The lead's computer tells them its role.)
+    if !held.is_empty() {
+        answer["held"] = json!(held);
+    }
     Ok(answer)
 }
 
@@ -749,7 +778,7 @@ async fn claude_session(
 ) -> ApiResult<Started> {
     let r = h.record();
     if let Some(id) = &b.resume {
-        if !resumable(state, &r, id).await {
+        if !resumable(state, &r, id, None).await {
             return Err(ApiError::conflict(
                 "role_not_resumable",
                 "That conversation can't be resumed here now.",
@@ -988,9 +1017,13 @@ pub async fn status(
         let (wanted, due) = crate::orchestration::capacity::place_wanted(state, &team, &running);
         v["placeWanted"] = json!(wanted);
         v["placeDue"] = json!(due);
+        v["limited"] = json!(runner::is_limited(state, s));
         // What a role ChatGPT runs waits for between turns: its plan.
-        if state.chatgpt.account.used_up().is_some() {
-            v["waits"] = json!(chatgpt::waits(state, r.assistant).await);
+        if r.assistant.is_some() {
+            let model = state.chatgpt.threads.model_of(s);
+            v["waits"] = json!(elsewhere::used_up_here(state, model.as_deref()));
+            let told = crate::chatgpt::fallback::unanswered(state, s).0;
+            v["unanswered"] = json!(!told.is_empty());
         }
     }
     if q.head {
@@ -1027,6 +1060,36 @@ pub struct MessageBody {
     /// (`launcher::tune`).
     #[serde(default)]
     pub tune: Option<crate::orchestration::launcher::tune::Ask>,
+    /// Of Mother Claude's own words: what of them was written to the role, for
+    /// whoever has it next should ChatGPT never answer (none: all of it).
+    #[serde(default)]
+    pub written: Option<Vec<Part>>,
+}
+
+/// `POST /peer/teams/roles/{binding}/left {ms?, taken?}`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct LeftBody {
+    /// How long ago its session was handed the task it is at (the two clocks may
+    /// differ). Absent: it is at none.
+    pub ms: Option<i64>,
+    /// The lead has what was left: this one forgets it.
+    pub taken: bool,
+}
+
+/// What the conversation of a role ChatGPT runs here leaves to whoever has that
+/// next ([`Leaves`]), its plan being used up.
+pub async fn left(state: &AppState, from: &str, binding: &str, b: LeftBody) -> ApiResult<Leaves> {
+    let r = hosted_of(state, binding, from)?.record();
+    let Some(session) = r.session.filter(|_| r.assistant.is_some()) else {
+        return Ok(Leaves::default());
+    };
+    if b.taken {
+        state.chatgpt.threads.answered_elsewhere(&session);
+        return Ok(Leaves::default());
+    }
+    let since = b.ms.map(|ms| m::now() - ms.max(0));
+    Ok(crate::chatgpt::fallback::leaves(state, &session, since).await)
 }
 
 /// `POST /peer/teams/roles/{binding}/message {text, from?}`: the lead's
@@ -1122,8 +1185,16 @@ pub async fn message(
     let now = m::now();
     h.update(|r| r.heard_at = now);
     if r.assistant.is_some() {
-        let may = sender.is_none() || ctx.may_dangerous();
-        crate::chatgpt::threads::send(state, may, &session, &b.text, &[]).await?;
+        use crate::chatgpt::threads;
+        match (sender.is_none(), b.written) {
+            (true, Some(written)) => {
+                threads::send_for_role(state, &session, &b.text, written).await?;
+            }
+            (own, _) => {
+                let may = own || ctx.may_dangerous();
+                threads::send(state, may, &session, &b.text, &[]).await?;
+            }
+        }
     } else if state.machines.work.tasks.sessions_live() {
         match &sender {
             None => owned::send(state, &session, &b.text, &[]).await?,
@@ -1667,6 +1738,7 @@ mod tests {
             uses: vec!["mcp__studio__film_status".into()],
             tools: Vec::new(),
             unasked: false,
+            stands_in: false,
         }
     }
 

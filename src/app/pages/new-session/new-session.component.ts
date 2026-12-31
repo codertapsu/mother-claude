@@ -15,6 +15,7 @@ import { accountCanRun } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiError, ApiService, errorMessage } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { goesToClaude } from '../../core/chatgpt';
 import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { ChatGptService } from '../../core/chatgpt.service';
 import { DefaultsService } from '../../core/defaults.service';
@@ -26,6 +27,7 @@ import { MachinesService } from '../../core/machines.service';
 import { AccountView, ImageAttachment, ProjectInfo, SessionSummary } from '../../core/models';
 import { HostOs, folderExample } from '../../core/paths';
 import { RealtimeService } from '../../core/realtime.service';
+import { usedUpNotice } from '../../core/resources';
 import { sessionLink } from '../../core/session-links';
 import { accountErrorText, cannotRunReason } from '../../shared/accounts';
 import { ChatGptOptionsComponent } from '../../shared/chatgpt-options.component';
@@ -144,6 +146,9 @@ function wordsBrought(): string {
         </section>
       }
 
+      @if (chatGptUsedUp(); as words) {
+        <p class="notice warn small" data-role="used-up">{{ words }}</p>
+      }
       @if (chatGpt() && !chatGptReady()) {
         <!-- Turned off, signed out: what it needs, where it is changed. -->
         @if (target(); as t) {
@@ -667,6 +672,11 @@ export class NewSessionComponent {
     () => this.chatGptThere() || this.ownChatGpt.here() || !!this.chatGptPlaces.elsewhere().length,
   );
   protected readonly chatGptReady = computed(() => this.chatGptService().ready());
+  /** Its plan is used up: until when, and who answers meanwhile. */
+  protected readonly chatGptUsedUp = computed(() => {
+    const v = this.chatGpt() && this.chatGptReady() ? this.chatGptService().view() : null;
+    return v ? usedUpNotice(v, goesToClaude(v), !this.free()) : '';
+  });
   /** Who was chosen (`?assistant=chatgpt` chooses ChatGPT). */
   private readonly picked = signal(this.params.get('assistant') ?? 'claude');
   /** It is a ChatGPT conversation that starts: also while it cannot, which

@@ -737,13 +737,13 @@ async fn its_settings_hold_from_the_next_turn() {
 #[tokio::test]
 async fn a_turn_that_fails_says_why() {
     let t = Test::on(json!({})).await;
-    let id = t.talk("[fail You have reached your limit.]").await;
+    let id = t.talk("[fail The model is busy.]").await;
     let s = t.done(&id).await;
-    assert_eq!(s["lastError"]["text"], "You have reached your limit.");
-    assert_eq!(s["lastError"]["kind"], "usageLimitExceeded");
+    assert_eq!(s["lastError"]["text"], "The model is busy.");
+    assert_eq!(s["lastError"]["kind"], "other");
     assert_eq!(
         t.lines(&id, &["error"]).await,
-        ["error: You have reached your limit."]
+        ["error: The model is busy."]
     );
     // The next turn that works clears it.
     t.send(&id, "again").await;

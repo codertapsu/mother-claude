@@ -246,6 +246,10 @@ export interface SessionSummary {
   /** It is a role of a team, whose guard answers what it asks to change:
    * its access is not anybody's to change. */
   accessFixed?: boolean;
+  /** A ChatGPT conversation's: the Claude session it went on in when its plan
+   * was used up, and when that opens again as it was known then. `now`: what is
+   * said to it goes there. */
+  wentOn?: { session: string; at: number; until?: number; over?: boolean; now?: boolean };
   /** The role it plays in a team that runs on its computer: stopped, it
    * goes on as that role. */
   role?: SessionRole;
@@ -1549,6 +1553,9 @@ export interface MessageResult {
    * the running turn) or when the turn ends. */
   delivery: 'sent' | 'queued' | 'relayed';
   messageId: string;
+  /** The session that has it, when that is another one than it was sent to: a
+   * ChatGPT conversation whose plan is used up goes on in Claude's. */
+  session?: string;
 }
 
 /** `POST /sessions/{id}/queue/{messageId}/send-now`: what Claude Code did —

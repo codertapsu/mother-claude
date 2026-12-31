@@ -44,7 +44,7 @@ fn has_conversation(state: &AppState, role: &RoleDef, slot: &RoleSlot) -> bool {
 }
 
 /// Why `role` cannot leave this computer, as a sentence; `None`: it can.
-async fn stays(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+pub(super) async fn stays(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
     let folder = PathBuf::from(team.project_of(&role.id));
     stays_with(state, folder, !team.added_folders(role).is_empty()).await
 }
@@ -162,6 +162,24 @@ pub(super) async fn choose(
 ) -> Result<Option<Choice>, String> {
     if has_conversation(state, role, slot) {
         return Ok(None);
+    }
+    // Claude has it for ChatGPT, before that began: where that will work.
+    if let Some(id) = slot.stand_in.as_ref().and_then(|w| w.machine.as_ref()) {
+        if slot.remote.is_some() {
+            return Ok(None);
+        }
+        let name = crate::machines::peer_name(state, id);
+        // (No other one takes it: it waits with what that one said.)
+        let said = turned_down(state, &team.id, &role.id);
+        if let Some((_, why)) = said.into_iter().find(|(by, _)| by == id) {
+            return Err(format!("{name} cannot take it: {why}"));
+        }
+        let why = format!("{name} has ChatGPT");
+        let place = Place::Peer {
+            id: id.clone(),
+            name,
+        };
+        return Ok(Some(Choice { place, why }));
     }
     if !is_open(team, role) {
         // Given a computer it never worked on, while its team spread: it

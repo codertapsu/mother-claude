@@ -288,6 +288,7 @@ function wantedOf(q: ParamMap): Wanted | null {
           [busy]="busy()"
           (startRole)="startRole($event)"
           (stopRole)="stopRole($event)"
+          (keepClaude)="keepClaude($event)"
           (release)="release($event)"
           (take)="take($event)"
           (changeRole)="change($event)"
@@ -747,6 +748,10 @@ export class TeamComponent {
 
   protected stopRole(r: RoleView): void {
     void this.act(() => this.api.stopTeamRole(this.id(), r.id));
+  }
+
+  protected keepClaude(r: RoleView): void {
+    void this.act(() => this.api.keepClaudeInRole(this.id(), r.id));
   }
 
   protected release(r: RoleView): void {

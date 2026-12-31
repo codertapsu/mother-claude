@@ -24,6 +24,7 @@ pub mod bring;
 pub mod draw;
 pub mod elsewhere;
 pub mod events;
+pub mod fallback;
 pub mod fit;
 pub mod home;
 pub mod images;
@@ -92,6 +93,8 @@ pub struct ChatGpt {
     /// Where a conversation without a project works, when the desktop chose
     /// one ([`home`]).
     folder: Mutex<Option<PathBuf>>,
+    /// How Claude goes on once the plan is used up.
+    fallback: Mutex<fallback::Fallback>,
     /// What was found, and when.
     found: Mutex<Option<(i64, Found)>>,
     /// One look at a time.
@@ -133,6 +136,7 @@ impl ChatGpt {
             .and_then(Value::as_str)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
+        let fallback = kept.as_ref().and_then(|v| v.get("fallback"));
         let refused = kept
             .as_ref()
             .and_then(|v| v.get("refused").cloned())
@@ -141,6 +145,7 @@ impl ChatGpt {
             enabled: AtomicBool::new(enabled),
             path,
             folder: Mutex::new(folder),
+            fallback: Mutex::new(fallback.map(fallback::Fallback::read).unwrap_or_default()),
             account: account::AccountState::with_refusals(refused.unwrap_or_default()),
             threads: threads::Threads::load(kept.as_ref().and_then(|v| v.get("conversations"))),
             ..Self::default()
@@ -161,6 +166,11 @@ impl ChatGpt {
     /// It is turned on, and this computer may use it.
     pub fn is_on(&self) -> bool {
         self.enabled.load(Ordering::SeqCst) && *lock(&self.source) != Source::None
+    }
+
+    /// How Claude goes on once the plan is used up.
+    pub fn fallback(&self) -> fallback::Fallback {
+        lock(&self.fallback).clone()
     }
 
     /// Codex must keep running.
@@ -231,6 +241,7 @@ impl ChatGpt {
                 &json!({
                     "enabled": self.enabled.load(Ordering::SeqCst),
                     "folder": *lock(&self.folder),
+                    "fallback": *lock(&self.fallback),
                     "refused": self.account.refusals(),
                     "conversations": self.threads.kept(),
                 }),
@@ -278,6 +289,22 @@ pub async fn set_enabled(state: &AppState, enabled: bool) -> std::io::Result<()>
         chatgpt.tools.clear();
     }
     publish(state, "status");
+    Ok(())
+}
+
+/// Set how Claude goes on once the plan is used up (the desktop).
+pub fn set_fallback(state: &AppState, to: fallback::Fallback) -> ApiResult<()> {
+    let to = to.checked()?;
+    let before = std::mem::replace(&mut *lock(&state.chatgpt.fallback), to);
+    if let Err(e) = state.chatgpt.save() {
+        *lock(&state.chatgpt.fallback) = before;
+        return Err(ApiError::internal(format!(
+            "Could not save the setting: {e}"
+        )));
+    }
+    publish(state, "status");
+    // Roles that wait for ChatGPT look at it again.
+    state.teams.nudge();
     Ok(())
 }
 

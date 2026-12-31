@@ -308,8 +308,9 @@ pub(crate) fn strip_nulls(v: Value) -> Value {
 
 /// The calling session is a role whose team was started with this session
 /// among the ones it may ask (`orchestration::sources`): naming it was the
-/// consent to read what it said and to ask it. What its tools did and
-/// returned is more than that: a person allows it. In words, who agreed.
+/// consent to read what it said and to ask it, whoever has it for now. What its
+/// tools did and returned is more than that: a person allows it. In words, who
+/// agreed.
 pub(super) fn team_may_ask(state: &AppState, c: &Card<'_>) -> Option<String> {
     let t = c.target?;
     if !matches!(c.action, Action::Read | Action::Ask) || c.tools || state.rules.paused() {
@@ -317,7 +318,7 @@ pub(super) fn team_may_ask(state: &AppState, c: &Card<'_>) -> Option<String> {
     }
     let (team, sources) = crate::orchestration::sources::of_role(state, &c.me.session)?;
     let is_it = |s: &&crate::orchestration::sources::Source| {
-        s.session == t.id && s.machine.as_deref() == t.place.machine()
+        t.ids().any(|id| s.session == id) && s.machine.as_deref() == t.place.machine()
     };
     let named = sources.iter().find(is_it)?;
     let may = c.dangerous.is_none() || named.ungated;
@@ -338,18 +339,24 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
     // A dangerous card (its target runs without permission prompts) is
     // covered only by a permission that says so, saved with the dangerous
     // right: the delivery then acts with that right.
-    let covered = state.rules.covering(&rules::Ask {
-        kind: RuleKind::Sessions,
-        tool: None,
-        session: &c.me.session,
-        folder: c.me.project.as_deref(),
-        project: c.me.project.as_deref(),
-        machine: None,
-        subject: c.target.map(|t| t.id.as_str()),
-        unprompted: dangerous,
-        crossing: c.crosses(),
-        ..Default::default()
-    });
+    let covering = |subject: Option<&str>| {
+        state.rules.covering(&rules::Ask {
+            kind: RuleKind::Sessions,
+            tool: None,
+            session: &c.me.session,
+            folder: c.me.project.as_deref(),
+            project: c.me.project.as_deref(),
+            machine: None,
+            subject,
+            unprompted: dangerous,
+            crossing: c.crosses(),
+            ..Default::default()
+        })
+    };
+    let covered = match c.target {
+        Some(t) => t.ids().find_map(|id| covering(Some(id))),
+        None => covering(None),
+    };
     if let Some(rule) = covered {
         return Ok(Allowed {
             by: Some(format!("your permission ({})", rules::describe(&rule))),

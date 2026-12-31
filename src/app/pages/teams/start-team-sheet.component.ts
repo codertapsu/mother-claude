@@ -1393,17 +1393,20 @@ export class StartTeamSheetComponent {
    * for each computer they go to. */
   protected readonly planWords = computed(() => {
     const roles = this.effective().filter(byChatGpt);
-    const at = new Map<string, { place: ChatGptPlace | null; roles: string[] }>();
+    const at = new Map<string, { place: ChatGptPlace | null; roles: RoleDef[] }>();
     for (const r of roles) {
       const place = this.places.forRole(this.computerOf(r));
       const key = place ? place.machine : 'none';
       const one = at.get(key) ?? { place, roles: [] };
-      one.roles.push(r.title);
+      one.roles.push(r);
       at.set(key, one);
     }
     const all = [...at.values()];
-    if (all.length === 1) return this.planOf(all[0].place);
-    return all.map((x) => `${x.roles.join(', ')}: ${this.planOf(x.place)}`).join(' ');
+    const claude = !!this.places.at(null).view()?.fallback?.on;
+    const words = (x: (typeof all)[number]) =>
+      this.planOf(x.place, claude && !x.roles.every((r) => r.awaitsChatgpt));
+    if (all.length === 1) return words(all[0]);
+    return all.map((x) => `${x.roles.map((r) => r.title).join(', ')}: ${words(x)}`).join(' ');
   });
   /** A role has an account of its own. */
   protected readonly ownAccounts = computed(() =>
@@ -1893,7 +1896,8 @@ export class StartTeamSheetComponent {
     return this.peers().find(is)?.id ?? (needsOf(named) ? undefined : named);
   }
 
-  private planOf(p: ChatGptPlace | null): string {
+  /** (`claude`: Claude has its roles while its plan is used up.) */
+  private planOf(p: ChatGptPlace | null, claude: boolean): string {
     if (!p) {
       return tr(
         'No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.',
@@ -1901,6 +1905,11 @@ export class StartTeamSheetComponent {
     }
     if (p.usedUp) {
       const time = resetClock(p.usedUpUntil);
+      if (claude) {
+        return time
+          ? tr('Its plan is used up until {time}: Claude has them until then.', { time })
+          : tr('Its plan is used up for now: Claude has them until there is room again.');
+      }
       return time
         ? tr('Its plan is used up until {time}: they wait until then.', { time })
         : tr('Its plan is used up for now: they wait until there is room again.');

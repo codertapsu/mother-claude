@@ -123,9 +123,10 @@ fn a_task_that_waits_for_an_answer_is_not_the_one_at_hand() {
     b.look_again(1, 40 * MIN).unwrap();
     assert_eq!(at_now(&b.tasks, "w1"), Some(1));
     says(&mut b, 1, "Which of the two logos?", &w, 45 * MIN);
-    assert_eq!(at_now(&b.tasks, "w1"), Some(2));
+    assert_eq!(at_since(&b.tasks, "w1"), Some((2, 12 * MIN)));
     says(&mut b, 1, "", &lead(), 60 * MIN);
     assert_eq!(at_now(&b.tasks, "w1"), Some(1));
+    assert_eq!(at_since(&b.tasks, "w1"), Some((1, 60 * MIN)));
     let worked = [
         (0, Some(10 * MIN)),
         (40 * MIN, Some(45 * MIN)),

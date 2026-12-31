@@ -15,6 +15,7 @@ use crate::chatgpt::threads;
 use crate::claude::model::PausedSummary;
 use crate::claude::{control, live, owned, usage_guard};
 use crate::orchestration::teams::Team;
+use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 /// Session `id` is a ChatGPT conversation.
@@ -63,6 +64,11 @@ pub(crate) fn busy(state: &AppState, id: &str) -> Option<bool> {
 /// How a pause of the user's (or a plan limit's) holds session `id`.
 pub(crate) fn paused(state: &AppState, id: &str) -> Option<PausedSummary> {
     usage_guard::paused_summary(state, id)
+}
+
+/// Whether a limit of its account's plan pauses session `id`.
+pub(crate) fn is_limited(state: &AppState, id: &str) -> bool {
+    paused(state, id).is_some_and(|p| p.kind != "manual")
 }
 
 /// Something in session `id` waits for an answer.
@@ -137,6 +143,37 @@ pub(crate) async fn tell(state: &AppState, id: &str, text: &str, sender: Option<
         None => owned::send(state, id, text, &[]).await.is_ok(),
         Some(may) => owned::send_as(state, may, id, text, &[]).await.is_ok(),
     }
+}
+
+/// Hand session `id`, a role's, its task's packet `text`. (Of a ChatGPT that never
+/// answers it nothing of that is passed on: whoever has the role next is handed the
+/// task anew.) Whether it took it.
+pub(crate) async fn hand(state: &AppState, id: &str, text: &str) -> bool {
+    match chatgpts(state, id) {
+        true => {
+            let sent = threads::send_for_role(state, id, text, Vec::new());
+            sent.await.is_ok()
+        }
+        false => tell(state, id, text, None).await,
+    }
+}
+
+/// Conversation `id` of ChatGPT's is a role's from now on, which changes nothing
+/// by itself. One its user opened meanwhile was offered none of a role's tools,
+/// which Codex asks for once: it is closed, and opens as the role's.
+/// `session_busy` while it is in a turn of theirs.
+pub(crate) async fn hold_to_role(state: &AppState, id: &str) -> ApiResult<()> {
+    if state.chatgpt.tools.is_of_role(id) || !is_up(state, id) {
+        return threads::only_read(state, id).await;
+    }
+    if busy(state, id) == Some(true) {
+        return Err(ApiError::conflict(
+            "session_busy",
+            "Its conversation with ChatGPT is in a turn of its user's now.",
+        ));
+    }
+    threads::only_read(state, id).await?;
+    threads::stop(state, id).await
 }
 
 /// `team` runs again: a conversation of ChatGPT's that is still open here

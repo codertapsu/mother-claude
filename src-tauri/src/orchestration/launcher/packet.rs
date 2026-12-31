@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::chatgpt::fallback::Part;
 use crate::orchestration::board::{clock, works_on, Look};
 
 /// What a packet says of a task that was set aside and is looked at again.
@@ -952,6 +953,10 @@ pub(crate) struct Opening<'a> {
     /// The lead's: every goal its conversation has heard of once it took
     /// the message (`RoleSlot::goals_told`).
     pub goals_told: Option<Vec<u64>>,
+    /// What of `text` was written to the role: the notices and the messages that
+    /// waited for it. Whoever has the role next hears that, should ChatGPT never
+    /// answer it; its task it is handed anew ([`super::super::stand_in`]).
+    pub written: Vec<Part>,
 }
 
 /// A role session's first message: the goals the lead has not heard of
@@ -1000,8 +1005,24 @@ pub(crate) fn opening<'a>(
     // own that started it again.
     .or_else(|| (slot.rests && resumed).then(|| waits_for_lead(state, team, role))?);
     let (messages, carried) = super::super::delegation::waiting_for_opening(state, team, role);
-    let text = update
+    let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
+    let own = notices.into_iter().map(Part::from);
+    let theirs = messages.iter().zip(carried.messages());
+    let theirs = theirs.map(|(text, m)| Part {
+        text: text.clone(),
+        restricted: m.restricted,
+    });
+    // (Never what somebody wrote who may not write to one without prompts.)
+    let free = !role.is_chatgpt() && owned::is_dangerous_mode(Some(role.mode()));
+    let owed = slot.owed.iter().filter(|p| !(free && p.restricted));
+    let owed: Vec<Part> = owed.cloned().collect();
+    let owes = super::super::stand_in::owed_words(&owed);
+    let written = owed.into_iter().chain(own).chain(theirs).collect();
+    let back = super::super::stand_in::heard_back(state, team, &slot);
+    let text = back
         .into_iter()
+        .chain(owes)
+        .chain(update)
         .chain(body)
         .chain(messages)
         .collect::<Vec<_>>()
@@ -1010,6 +1031,7 @@ pub(crate) fn opening<'a>(
         text,
         carried,
         goals_told,
+        written,
     }
 }
 
@@ -1071,7 +1093,10 @@ pub(super) fn opening_body(
             let x = b.get(t.id).filter(its)?;
             Some(match works_on_too(b, session, t.id) {
                 None => packet(x, b),
-                Some(others) => format!("{}\nYou work on {others} too.\n", packet(x, b)),
+                Some(others) => {
+                    let packet = packet(x, b);
+                    format!("{packet}\nYou work on {others} too.\n")
+                }
             })
         })
     });
@@ -1085,8 +1110,13 @@ pub(super) fn opening_body(
         Some(c) => c,
         None => String::new(),
     };
-    notices
+    // Claude has the role for now: a new session hears whose it is.
+    let for_now = team.slot(&role.id).stand_in.filter(|_| !resumed);
+    let next = !team.own_checkout(role);
+    let for_now = for_now.map(|was| crate::orchestration::stand_in::opening(role, &was, next));
+    for_now
         .into_iter()
+        .chain(notices)
         .chain(Some(body).filter(|b| !b.is_empty()))
         .collect::<Vec<_>>()
         .join("\n\n")

@@ -180,9 +180,8 @@ pub async fn spread_team(
             t.spread = body.spread;
             // The lead's instructions say where its workers run.
             let lead = t.lead().map(|l| l.id.clone());
-            let slot = lead.and_then(|id| t.roles.get_mut(&id));
-            if let Some(slot) = slot.filter(|s| s.session_id.is_some()) {
-                slot.charter_changed = true;
+            if let Some(slot) = lead.and_then(|id| t.roles.get_mut(&id)) {
+                slot.charter_is_news();
             }
         });
         audit(
@@ -258,13 +257,14 @@ async fn tell_pace(state: &AppState, team: &Team) {
             && super::super::delegation::tell_live(state, team, &role.id, &text).await;
         let since = (role.lead && charter::says_ahead(team)).then(now_ms);
         state.teams.update(&team.id, |t| {
-            let slot = t.roles.get_mut(&role.id);
-            let Some(slot) = slot.filter(|s| s.session_id.is_some()) else {
+            let Some(slot) = t.roles.get_mut(&role.id) else {
                 return;
             };
-            match told {
-                true => slot.ahead_since = since,
-                false => slot.charter_changed = true,
+            // (ChatGPT's conversation that waits was told by nobody.)
+            let had = slot.charter_changed;
+            slot.charter_is_news();
+            if told {
+                (slot.charter_changed, slot.ahead_since) = (had, since);
             }
         });
     }
@@ -296,7 +296,9 @@ pub async fn resume_team(
     Body(body): Body<ResumeBody>,
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
-    if team.template.needs_dangerous() {
+    // (As it was set up: how Claude goes on in ChatGPT's place is the desktop's
+    // choice, and its starter's right.)
+    if team.as_set_up().template.needs_dangerous() {
         require_dangerous(
             &ctx,
             "Resuming a team with a role that runs without permission prompts",

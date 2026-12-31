@@ -1197,6 +1197,28 @@ describe('StartTeamSheetComponent', () => {
       expect(says()).toMatch(/Its plan is used up until .*59.*: they wait until then\./);
     });
 
+    it('says that Claude has them meanwhile, where it is to go on', async () => {
+      asDesktop();
+      const usedUpUntil = new Date().setHours(23, 59, 0, 0);
+      const fallback = { on: true, model: 'opus', permissionMode: 'bypassPermissions' };
+      backend.routes.set('/chatgpt', () => ({
+        status: 200,
+        body: {
+          enabled: true,
+          state: 'ready',
+          minVersion: '0.180.0',
+          refreshing: false,
+          usedUp: true,
+          usedUpUntil,
+          fallback,
+        },
+      }));
+      await render([posts]);
+      await choose('project', 'shop');
+      await choose('runner-writer', 'ChatGPT');
+      expect(says()).toMatch(/Its plan is used up until .*59.*: Claude has them until then\./);
+    });
+
     it('can run any role but the lead, wherever it is', async () => {
       asDesktop();
       there('ready');

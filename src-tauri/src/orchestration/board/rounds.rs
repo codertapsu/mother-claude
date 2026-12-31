@@ -131,6 +131,16 @@ pub fn at_now(tasks: &[Task], session: &str) -> Option<u64> {
     last.map(|t| t.id)
 }
 
+/// [`at_now`], and since when: as it was handed that, or as that came back to it,
+/// last.
+pub fn at_since(tasks: &[Task], session: &str) -> Option<(u64, i64)> {
+    let id = at_now(tasks, session)?;
+    let task = tasks.iter().find(|t| t.id == id)?;
+    let last = task.rounds().pop()?;
+    let since = last.worked.last().map_or(last.from, |w| w.0);
+    Some((id, since))
+}
+
 /// The times between `from` and `to` that the session of `task`'s role spent on
 /// others of `tasks` while it had this one too. It is at one at a time: at what
 /// it was handed, or what came back to it, last; and while all it has waits, at

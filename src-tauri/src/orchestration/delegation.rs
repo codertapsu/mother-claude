@@ -243,6 +243,8 @@ enum Carry<'a> {
     /// Mother Claude's own text: whole, in parts where one relay is too small
     /// (what to do with a long notice stands at its end).
     Own,
+    /// … a task's packet ([`runner::hand`]).
+    Task,
     /// A message somebody wrote: whole (in parts where one relay is too
     /// small), and with its sender's right to write to a session that runs
     /// without permission prompts, as the composer's messages go — one
@@ -275,6 +277,7 @@ async fn deliver_live(
             use crate::machines::work::roles::lead;
             return Some(match carry {
                 Carry::Own => lead::message(state, team, role, text).await,
+                Carry::Task => lead::hand(state, team, role, text).await,
                 Carry::Message {
                     from,
                     may_dangerous,
@@ -284,7 +287,7 @@ async fn deliver_live(
     } else if slot.foreign {
         if crate::server::hooks::is_active(state, sid) {
             match carry {
-                Carry::Own => {
+                Carry::Own | Carry::Task => {
                     for part in parts(text, RELAY_FIT_BYTES) {
                         if crate::server::hooks::enqueue_relay(state, sid, &part)
                             .await
@@ -318,6 +321,7 @@ async fn deliver_live(
         }
     } else if runner::is_up(state, sid) {
         let sender = match carry {
+            Carry::Task => return Some(runner::hand(state, sid, text).await),
             Carry::Own => None,
             Carry::Message { may_dangerous, .. } => Some(may_dangerous),
         };
@@ -369,6 +373,13 @@ pub async fn deliver(state: &AppState, team: &Team, role: &str, text: &str) -> b
         return true;
     }
     false
+}
+
+/// Hand the running session of a role its task's packet `text`. Whether it took
+/// it.
+pub(crate) async fn hand_packet(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
+    !state.teams.is_paused(&team.id)
+        && deliver_live(state, team, role, text, Carry::Task).await == Some(true)
 }
 
 /// Keep Mother Claude's notice `text` for a role (the last
@@ -463,6 +474,7 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         _ => t.result.as_ref().and_then(|r| r.gate_passed),
     };
     let started_at = t.round_started_at.or(t.started_at).unwrap_or(t.created_at);
+    let did = change.held_by.clone().or_else(|| t.claimed_by.clone());
     // Its session works on something else once this round is in review.
     let into_review = |h: &&super::board::HistoryEntry| {
         let to = h.detail.as_deref().unwrap_or_default();
@@ -478,7 +490,7 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         role: t.role.clone(),
         class,
         choice,
-        session_id: change.held_by.clone().or_else(|| t.claimed_by.clone()),
+        session_id: did.clone(),
         started_at,
         ended_at: t.ended_at.unwrap_or(now),
         handed_in_at: handed_in.filter(|at| *at >= started_at),
@@ -487,7 +499,8 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         gate_passed,
         escalations: t.escalations,
         review_round: t.review.as_ref().map(|r| r.round).filter(|r| *r > 0),
-        assistant: role.and_then(|r| r.assistant),
+        // (Whoever has the role by now: whose session did it.)
+        assistant: role.and_then(|r| team.assistant_of(r, did.as_deref())),
     })
 }
 

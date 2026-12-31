@@ -17,8 +17,9 @@
 //!   looked for in what the session was told.
 //! * **Who agreed**: what allowed the question allowed its answer, as for a call
 //!   that waits — for the assistant that asked: what Claude was told never goes
-//!   to ChatGPT because a role changed hands meanwhile, nor the other way. The
-//!   audit has a line for it, never what it says.
+//!   to ChatGPT because a role changed hands meanwhile, nor the other way, unless
+//!   Claude goes on for a ChatGPT whose plan is used up (`chatgpt::fallback`), as
+//!   the user has it. The audit has a line for it, never what it says.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -31,6 +32,7 @@ use super::format;
 use super::talk::{self, Delivered, Mark};
 use super::target::{self, Me, Place, Reach, Target};
 use super::wait::{self, Answer, Asked, Pace};
+use crate::chatgpt::fallback;
 use crate::claude::model::{Assistant, Delivery, NoticeLevel, QueueStatus};
 use crate::claude::owned;
 use crate::claude::registry::now_ms;
@@ -39,6 +41,7 @@ use crate::orchestration::delegation::publish_team;
 use crate::orchestration::launcher::wake;
 use crate::orchestration::runner;
 use crate::server::context::{ClientContext, Principal};
+use crate::server::error::NO_SUCH_SESSION;
 use crate::server::hooks::{self, RELAY_TEXT_MAX};
 use crate::server::routes::control::deliver_message;
 use crate::state::AppState;
@@ -64,7 +67,7 @@ const REFUSED_MAX: Duration = Duration::from_secs(60 * 60);
 /// has ended, shows a dialog, or is on its way to another account or computer.
 const PASSING: [&str; 9] = [
     "no_channel",
-    "no_such_session",
+    NO_SUCH_SESSION,
     "session_ended",
     "session_waiting",
     "session_not_foreground",
@@ -105,6 +108,9 @@ pub struct Open {
     /// The session that has the question: that one, or the copy of it that went
     /// on with it.
     pub session: String,
+    /// The Claude session that goes on with it, where ChatGPT's plan was used up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claudes: Option<String>,
     /// Where its transcript ended before the question, when that is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -141,6 +147,16 @@ impl Open {
         }
     }
 
+    /// The session that answers it.
+    fn answers(&self) -> &str {
+        self.claudes.as_deref().unwrap_or(&self.session)
+    }
+
+    /// Whose that session is.
+    fn whose(&self) -> Option<Assistant> {
+        self.assistant.filter(|_| self.claudes.is_none())
+    }
+
     /// Its time to be handed over is up.
     fn over(&self, now: i64) -> bool {
         now - self.answered_at.unwrap_or(self.asked_at) >= KEEP_MS
@@ -158,7 +174,7 @@ impl Open {
             // (What waited here for a session of another app, or for ChatGPT, went
             // with the last run of Mother Claude.)
             message: None,
-            ended: self.ours && self.assistant.is_some(),
+            ended: self.ours && self.whose().is_some(),
         }
     }
 }
@@ -188,9 +204,9 @@ pub struct Awaited {
 impl Awaited {
     fn of(o: &Open) -> Self {
         Self {
-            session: o.session.clone(),
+            session: o.answers().to_string(),
             name: o.name.clone(),
-            assistant: o.assistant,
+            assistant: o.whose(),
             machine: o.machine.clone(),
             computer: o.machine.is_some().then(|| o.computer.clone()),
             question: o.question.clone(),
@@ -455,6 +471,26 @@ pub(super) fn waiting(
     }
 }
 
+/// Claude goes on with the question `id`, in `session`: ChatGPT's plan was used up
+/// on it. Known after a restart, too.
+pub(super) fn passed_on(state: &AppState, id: &str, session: &str) {
+    let asks = state.mcp.asks();
+    let mut asker = None;
+    let mut note = |open: &mut Vec<Open>| {
+        for o in open.iter_mut().filter(|o| o.id == id) {
+            o.claudes = Some(session.to_string());
+            asker = Some(o.asker.clone());
+        }
+    };
+    note(&mut asks.calls());
+    if asks.lock().iter().any(|o| o.id == id) {
+        asks.change(note);
+    }
+    if let Some(asker) = asker {
+        tell_team(state, &asker);
+    }
+}
+
 /// A question that is open (`from`: where the transcript of `t` ended before it).
 fn open_of(
     state: &AppState,
@@ -467,6 +503,7 @@ fn open_of(
 ) -> Open {
     let plays = state.teams.role_here(&me.session);
     let hosted = state.machines.work.roles.of_session(&me.session);
+    let claudes = wait::went_to_claude(t, d).then(|| d.session.clone());
     Open {
         id: asked.id.clone(),
         asker: me.session.clone(),
@@ -479,7 +516,11 @@ fn open_of(
         computer: t.computer.clone(),
         machine: t.place.machine().map(str::to_string),
         assistant: t.assistant,
-        session: d.session.clone(),
+        session: match claudes.is_some() {
+            true => t.id.clone(),
+            false => d.session.clone(),
+        },
+        claudes,
         from: from.filter(|_| d.session == t.id).map(str::to_string),
         relayed: asked.relayed,
         shows: asked.shows,
@@ -499,6 +540,8 @@ fn deadline(o: &Open) -> Instant {
 
 /// What came of it is there: kept, then handed over.
 async fn go_on(state: &AppState, mut open: Open, answer: Answer) {
+    let kept = state.mcp.asks().all().into_iter().find(|o| o.id == open.id);
+    open.claudes = kept.and_then(|o| o.claudes);
     open.answer = Some(said(&open, answer));
     open.answered_at = Some(now_ms());
     state.mcp.asks().keep(&open);
@@ -533,7 +576,7 @@ pub(super) fn shortened(open: &Open, text: &str) -> String {
     let why = format!(
         "(This is its end: a message to this session cannot be longer. session_read with {} \
          shows all of it.)",
-        open.session
+        open.answers()
     );
     let room = RELAY_TEXT_MAX.saturating_sub(head.len() + why.len() + 8);
     let mut from = body.len().saturating_sub(room);
@@ -544,7 +587,7 @@ pub(super) fn shortened(open: &Open, text: &str) -> String {
 }
 
 /// The session the answer goes to now: the one that asked, or whoever plays its
-/// role since.
+/// role since; for a conversation of ChatGPT's that Claude has meanwhile, Claude's.
 fn heir(state: &AppState, open: &Open) -> String {
     let here = || {
         let team = state.teams.get(open.team.as_deref()?)?;
@@ -554,14 +597,17 @@ fn heir(state: &AppState, open: &Open) -> String {
         let role = state.machines.work.roles.get(open.binding.as_deref()?)?;
         role.record().session
     };
-    here().or_else(hosted).unwrap_or_else(|| open.asker.clone())
+    let its = here().or_else(hosted).unwrap_or_else(|| open.asker.clone());
+    fallback::claudes(state, &its).unwrap_or(its)
 }
 
 /// Whether session `id` may hear what `open` brings: one of the assistant that
-/// asked, which no pause holds (a message would end it).
+/// asked, or that goes on for it, which no pause holds (a message would end it).
 pub(super) async fn may_hear(state: &AppState, open: &Open, id: &str) -> bool {
     let chatgpt = state.chatgpt.threads.has(id);
-    if chatgpt != open.by.is_some() || runner::paused(state, id).is_some() {
+    let goes_on = || fallback::claudes(state, &open.asker).as_deref() == Some(id);
+    let its = chatgpt == open.by.is_some() || goes_on();
+    if !its || runner::paused(state, id).is_some() {
         return false;
     }
     let listed = state.find_session(id).await;
@@ -698,10 +744,10 @@ fn done(state: &AppState, open: &Open, to: &str, text: &str) {
 }
 
 fn audit(state: &AppState, open: &Open, to: &str, text: &str) {
-    // (Who says it is the session that was asked.)
+    // (Who says it is the session that answered.)
     let from = Me {
-        session: open.session.clone(),
-        assistant: open.assistant,
+        session: open.answers().to_string(),
+        assistant: open.whose(),
         ..Default::default()
     };
     let waited = json!({ "waitedMs": now_ms() - open.asked_at });
@@ -737,10 +783,14 @@ pub fn resume(state: &AppState, open: Vec<Open>) {
             if open.answer.is_some() {
                 return hand_over(&st, open).await;
             }
-            let (place, from, asked) = (open.place(), open.from.clone(), open.asked());
-            let (id, until, pace) = (&open.session, deadline(&open), Pace::Background);
-            let answer = wait::wait_transcript(&st, &place, id, from, &asked, until, pace);
-            let answer = answer.await;
+            let t = Target {
+                place: open.place(),
+                id: open.session.clone(),
+                assistant: open.assistant,
+                ..Default::default()
+            };
+            let (on, from, asked) = (open.claudes.as_deref(), open.from.clone(), open.asked());
+            let answer = wait::wait_again(&st, &t, on, from, &asked, deadline(&open)).await;
             go_on(&st, open, answer).await;
         });
     }

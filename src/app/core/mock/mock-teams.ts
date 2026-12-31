@@ -99,6 +99,7 @@ import { resetClock } from '../../shared/util';
 import type { StartLink } from '../team-links';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
 import { MockApplication } from './mock-application';
+import { USED_UP } from './mock-chatgpt';
 import { MockLinks } from './mock-links';
 import { chosenIn, chosenNow, modelsOf } from './mock-role-models';
 
@@ -1541,6 +1542,7 @@ export class MockTeams {
       lead: !!r.lead,
       description: r.description,
       state,
+      ...(USED_UP && r.id === 'scout' ? { standIn: { since: Date.now(), until: USED_UP } } : {}),
       sessionName: `${label}/${r.id}`,
       foreign: false,
       model: r.model,

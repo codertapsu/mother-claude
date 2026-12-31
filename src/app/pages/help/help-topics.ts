@@ -1301,6 +1301,21 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
+        heading: 'When its plan is used up',
+        intro:
+          'ChatGPT stops until its 5 hours or its week start again. Claude goes on in its place, so that nothing stands still.',
+        points: [
+          'A conversation goes on in a Claude session in the same folder, which knows what was said. The conversation shows where, with **Open it**, and what you write in it meanwhile goes there. So does a conversation you start then.',
+          'A role of a team is Claude’s until there is room again. Between two tasks it is ChatGPT’s then, in the conversation it had. Its card says until when, and **Keep Claude** makes it stay.',
+          'Claude goes on with the newest Opus, effort **Max** and **Bypass permissions**. Change that in the desktop app: **Accounts**, under **ChatGPT**. There you also turn it off, so that everything waits.',
+          'What another session asked, or a device not allowed dangerous actions, Claude does with **Accept edits**: it asks before it runs a command. Where it already goes on with **Bypass permissions**, they cannot write to it.',
+          'What was said to ChatGPT goes to Anthropic then.',
+          'Pictures wait: Claude cannot make them.',
+          'In a project, Claude goes on only where you have used Claude Code before. Elsewhere the conversation says so: ask again once there is room.',
+        ],
+        links: [{ label: 'Open Accounts', path: '/accounts' }],
+      },
+      {
         heading: 'With your Claude sessions',
         intro:
           'Claude knows your code; ChatGPT writes and draws. They can ask each other, and you decide what goes from one to the other.',
@@ -4163,7 +4178,8 @@ const TOPICS: HelpTopicSource[] = [
           'It builds nothing and commits nothing: the lead commits what it left. What each task changed is shown on the task all the same.',
           'A template can leave it open: **ChatGPT where a computer has it, else Claude**. **Start a team** shows whom each role goes to, and you can still change it. In **Marketing campaign** the two writers are like that, and the designer is ChatGPT’s.',
           'It runs on the computer that has ChatGPT. When that is another one, it works there on a copy of the project, which must be in git, and its work comes back as a branch. That computer needs to give this one **Run** and **Drive**.',
-          'When its plan is used up, or ChatGPT is off or signed out, the role waits and its card says so. It goes on by itself once there is room again, in the same conversation, and Claude never takes its place. When the plan runs out while it works, the lead is told at once, with the hour there is room again. After ten minutes your phone is told, too.',
+          'When its plan is used up, Claude has the role until there is room again, and goes on with the task it was at. The card says until when. **Keep Claude** makes it stay Claude’s. The lead is told, as pictures have to wait.',
+          'A role that must be ChatGPT’s can wait instead: in its settings, choose **It waits for ChatGPT**. It also waits while ChatGPT is off or signed out. It goes on by itself, in the same conversation, and after ten minutes your phone is told.',
           'Its tasks count as on the ChatGPT plan: they have no price in **Activity** or the reports.',
         ],
         links: [{ label: 'See Talk to ChatGPT', path: '/help/chatgpt' }],
@@ -4240,7 +4256,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'The team posts nothing.',
           'Without ChatGPT on any of your computers, give the designer to Claude as you start: it then describes each picture instead of making it.',
-          'A picture costs about as much of the ChatGPT plan as three to five answers. When the plan is used up, the work waits and goes on by itself.',
+          'A picture costs about as much of the ChatGPT plan as three to five answers. When the plan is used up, Claude goes on with the words, and the pictures wait.',
         ],
       },
       {

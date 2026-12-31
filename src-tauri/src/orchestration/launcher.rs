@@ -848,14 +848,24 @@ async fn try_start(
             return start.start(state).await;
         }
         let (st, team_id, role_id) = (state.clone(), team_id.to_string(), role_id.to_string());
+        let chatgpts = start.role.is_chatgpt();
         tokio::spawn(async move {
             match start.start(&st).await {
                 Ok(_) => {}
                 Err(Tried::TurnedDown(by, why)) => {
                     place::note_turned_down(&st, &team_id, &role_id, &by, &why);
                 }
-                // It waits, or failed, where it has to run: the loop tries
-                // again in its own time.
+                // Where it has to run its ChatGPT has no room: Claude has it.
+                Err(Tried::Not(StartError::Waiting(_))) if chatgpts => {
+                    let team = st.teams.get(&team_id);
+                    let role = team.as_ref().and_then(|t| t.role(&role_id));
+                    if let (Some(team), Some(role)) = (&team, role) {
+                        super::stand_in::begin(&st, team, role).await;
+                    }
+                    return;
+                }
+                // It waits, or failed, there: the loop tries again in its own
+                // time.
                 Err(Tried::Not(_)) => return,
             }
             // (The next pass gives it another one, or says why it waits.)
@@ -873,7 +883,7 @@ async fn try_start(
         Some(vec![TOOLS_OFF.to_string()])
     } else if let Err(why) = placed {
         Some(vec![why])
-    } else if let Some(why) = no_chatgpt(state, &role).await {
+    } else if let Some(why) = no_chatgpt(state, &role, &slot).await {
         Some(vec![why])
     } else {
         let verdict = capacity::consider(state, &req, running);
@@ -933,6 +943,8 @@ async fn try_start(
         });
         if out.is_ok() {
             catch_up(&st, &team, &role_id);
+            let slot = st.teams.get(&team_id).map(|t| t.slot(&role_id));
+            super::stand_in::say_where(&st, &slot.unwrap_or_default()).await;
         }
         if let Err(e) = &out {
             ws::publish_notice(
@@ -1012,31 +1024,49 @@ fn note_place(state: &AppState, team: &str, role: &str, why: Option<String>) {
     });
 }
 
-/// Why a role ChatGPT runs waits: ChatGPT cannot be used here now. It never
-/// falls back to Claude.
-async fn no_chatgpt(state: &AppState, role: &RoleDef) -> Option<String> {
-    match role.is_chatgpt() {
-        true => crate::chatgpt::elsewhere::why_not_here(state).await,
-        false => None,
+/// Why a role ChatGPT runs waits: ChatGPT cannot be used here now, or not with
+/// the model it runs with (`slot`). (Whether Claude has it meanwhile,
+/// [`super::stand_in`] says.)
+async fn no_chatgpt(state: &AppState, role: &RoleDef, slot: &RoleSlot) -> Option<String> {
+    use crate::chatgpt::elsewhere;
+    if !role.is_chatgpt() {
+        return None;
+    }
+    let model = super::stand_in::model_of(state, role, slot);
+    match elsewhere::why_not_here(state).await {
+        None => elsewhere::used_up_here(state, model.as_deref()),
+        why => why,
+    }
+}
+
+/// Whether `role`, which nobody gave a computer, cannot leave this one: its template
+/// says so, or what it works on does not travel.
+pub async fn is_tied(state: &AppState, team: &Team, role: &RoleDef) -> bool {
+    role.stays || place::stays(state, team, role).await.is_some()
+}
+
+/// Why no ChatGPT can run `role` now, when that is what runs it: looked for as
+/// its start looks, here and on every computer it may go to.
+pub async fn chatgpt_waits(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+    if !role.is_chatgpt() {
+        return None;
+    }
+    let slot = team.slot(&role.id);
+    match place::choose(state, team, role, &slot, None).await {
+        Err(why) => Some(why),
+        Ok(Some(chosen)) if !chosen.place.is_here() => None,
+        Ok(None) if team.runs_elsewhere(role) => {
+            let there = slot.remote?;
+            state.teams.remote_status(&there.binding)?.waits
+        }
+        Ok(_) => no_chatgpt(state, role, &slot).await,
     }
 }
 
 /// What `role`, whose session does not run, waits for before it may start, as far
-/// as that is known: room, or a ChatGPT for one that needs it, looked for as its
-/// start looks (its plan is used up here, and on every computer it may go to).
+/// as that is known: a ChatGPT for one that needs it, or room.
 pub async fn held_back(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
-    let slot = team.slot(&role.id);
-    let chatgpt = match role.is_chatgpt() {
-        false => None,
-        true => match place::choose(state, team, role, &slot, None).await {
-            Err(why) => Some(why),
-            Ok(Some(chosen)) if !chosen.place.is_here() => None,
-            Ok(None) if team.runs_elsewhere(role) => slot
-                .remote
-                .and_then(|r| state.teams.remote_status(&r.binding)?.waits),
-            Ok(_) => no_chatgpt(state, role).await,
-        },
-    };
+    let chatgpt = chatgpt_waits(state, team, role).await;
     let waits = state.teams.runtime(&team.id, &role.id).waiting;
     chatgpt.or_else(|| {
         waits
@@ -1342,6 +1372,7 @@ pub(super) async fn launch(
         text: prompt,
         carried,
         goals_told,
+        ..
     } = opening(state, team, role, &id, task, resume.is_some(), None);
     let written = said.is_some_and(|s| !s.is_empty());
     // A pause that ended could not hand its session what it held
@@ -1379,7 +1410,7 @@ pub(super) async fn launch(
     let unmark = || usage_guard::unmark_message(state, &id, mark.flatten());
     // Its last start ended before it began: this one is waited for.
     let ended = state.teams.runtime(&team.id, &role.id).last_error;
-    let must = taken || written || kept.is_some() || ended.is_some();
+    let must = taken || written || kept.is_some() || ended.is_some() || slot.tells();
     let must = must && (!opts.prompt.trim().is_empty() || !opts.images.is_empty());
     match state.control.spawn(state, opts).await {
         Ok(new_id) => {
@@ -1497,6 +1528,7 @@ async fn begin_work(
             // told what changed, or the whole of it.
             slot.charter_rev = Some(super::charter::CHARTER_REV);
             slot.charter_changed = false;
+            slot.has_told();
             slot.ahead_since = ahead_since.filter(|_| role.lead);
             // And the lead heard of the goals.
             if let Some(ids) = &goals_told {

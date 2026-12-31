@@ -483,6 +483,12 @@ How a call goes:
   question, and of a start whose answer is waited for, ends with an id of its
   own (`… · ask_1f2e3d4c5b6a]`), by which Mother Claude finds it again. Names lose
   control characters; the line never starts with `!` or `/`.
+* **A ChatGPT conversation Claude has** while ChatGPT's plan is used up
+  ([CHATGPT.md](CHATGPT.md#when-its-plan-is-used-up)): a message or a question to it
+  is one to the Claude session that has it, by that one's name, mode and pauses, and
+  the answer names that session; what a team may ask by name it may ask then, too. When
+  OpenAI refuses the turn that a question or a start began, here or on another computer,
+  Claude goes on with it: the answer is Claude's, and `note` says so.
 * **Waiting** (`session_ask`, `session_start {wait}`): a session Mother
   Claude runs here, or a ChatGPT conversation, is done when the turn that
   took the message is over (`mcp::sessions::Turns`, counted by
@@ -526,7 +532,8 @@ How a call goes:
   another day, then a notice says where to look. An answer that only waits
   behind a turn is not handed over yet: should that turn's process end first, it
   is given again, unless the session was told it already. A role that changed hands between Claude and ChatGPT meanwhile
-  is told nothing: the answer was for the other one. Eight questions of one
+  is told nothing: the answer was for the other one — but where Claude goes on for a
+  ChatGPT whose plan is used up, it gets what that one asked. Eight questions of one
   session may be open at a time (`too_many`); a session that takes no message by
   itself is refused before the question goes out (`not_supported`: a client's of
   the HTTP API, a headless run, a task from another computer, one in another app

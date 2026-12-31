@@ -191,7 +191,7 @@ pub async fn apply(
     Path((id, goal, s)): Path<(String, u64, u64)>,
     Body(body): Body<ApplyBody>,
 ) -> ApiResult<Json<Value>> {
-    let team = team_of(&state, &id)?;
+    let team = team_of(&state, &id)?.as_set_up();
     let sugg = suggestion_of(&state, &team, goal, s)?;
     decided(&sugg)?;
     let not_applicable = |e: String| ApiError::unprocessable("suggestion_not_applicable", e);

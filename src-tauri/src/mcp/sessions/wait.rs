@@ -14,11 +14,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::approve;
 use super::format::{self, Ending, Reply};
 use super::talk::{after, page, runs_here, status_of, Delivered, Mark, Status};
 use super::target::{Place, Reach, Target};
-use super::Gone;
+use super::{approve, later, Gone, PassedOn};
 use crate::chatgpt::elsewhere;
 use crate::claude::model::{QueueStatus, UiEvent, UiKind};
 use crate::claude::registry::now_ms;
@@ -197,6 +196,8 @@ pub(super) struct Answer {
     pub pictures: Vec<String>,
     status: Option<Status>,
     pub note: Option<String>,
+    /// Claude goes on with the question for ChatGPT: the answer comes there.
+    went_on: Option<PassedOn>,
 }
 
 impl Answer {
@@ -256,7 +257,7 @@ fn unread(why: Gone) -> &'static str {
 
 /// A session Mother Claude runs here: until the turn that took `message`
 /// (after number `base`) ends, none will, it stops, or `deadline`.
-pub(super) async fn wait_owned(
+async fn wait_owned(
     state: &AppState,
     id: &str,
     base: u64,
@@ -270,6 +271,13 @@ pub(super) async fn wait_owned(
             return Answer::none(End::Without, status().await, unread(why));
         }
         if let Some(end) = state.mcp.turns().after(id, base, message) {
+            if end.went_on.is_some() {
+                return Answer {
+                    end: End::Without,
+                    went_on: end.went_on,
+                    ..Default::default()
+                };
+            }
             let silent = end.pictures.is_empty();
             let (text, note) = match (end.is_error, end.text) {
                 (true, t) => (
@@ -290,6 +298,7 @@ pub(super) async fn wait_owned(
                 pictures: end.pictures,
                 status: status().await,
                 note,
+                went_on: None,
             };
         }
         if !runs_here(state, id) {
@@ -581,7 +590,9 @@ impl Watch {
         if there && stands == Stands::Busy {
             self.worked = Some(reply.messages);
         }
-        let told = reply.ending != Ending::Nothing || self.worked == Some(reply.messages);
+        // (With its process went the turn that had not begun to answer.)
+        let silent = reply.ending == Ending::Nothing;
+        let told = !silent || gone || self.worked == Some(reply.messages);
         let down_for = self.down.of(now, (down && !there).then_some(()));
         let broke = known && reply.ending == Ending::Broken;
         let broken_for = self.broken.of(now, broke.then_some(reply.messages));
@@ -601,8 +612,9 @@ impl Watch {
             _ => told && rests && !may_resume && long(quiet_for, RESTS_FOR),
         };
         if there && over && (read || down || reply.over || reply.ended) {
+            let broke_off = (down && !whole) || (gone && silent);
             return Seen::Over {
-                cut: reply.ending == Ending::Broken || (down && !whole),
+                cut: reply.ending == Ending::Broken || broke_off,
             };
         }
         if lost_for >= DOWN_FOR {
@@ -620,7 +632,7 @@ impl Watch {
 /// Any other session: how it stands and what it said (from where it stood as it
 /// was asked, when that is known), until its turn on the question ended
 /// ([`Watch`]), or `deadline`.
-pub(super) async fn wait_transcript(
+async fn wait_transcript(
     state: &AppState,
     place: &Place,
     id: &str,
@@ -720,6 +732,7 @@ async fn said_by(
         pictures,
         status,
         note: Some(note).filter(|n| !n.is_empty()),
+        went_on: None,
     }
 }
 
@@ -763,9 +776,89 @@ async fn said_since(
     }
 }
 
+/// `answer`, with whose it is: Claude's, in `session`, for a conversation of
+/// ChatGPT's.
+fn as_claudes(mut answer: Answer, session: &str) -> Answer {
+    let who = format!("ChatGPT's plan is used up: Claude went on with it, in session {session}.");
+    answer.note = Some(match answer.note.take() {
+        Some(note) => format!("{who} {note}"),
+        None => who,
+    });
+    answer
+}
+
+/// The answer to what was asked in `t`, a conversation of ChatGPT's whose plan was
+/// used up on it: Claude goes on with it in `on`.
+async fn claudes(
+    state: &AppState,
+    t: &Target,
+    on: PassedOn,
+    asked: &Asked,
+    deadline: Instant,
+    pace: Pace,
+) -> Answer {
+    later::passed_on(state, &asked.id, &on.session);
+    if on.message.is_empty() {
+        // (Which of its turns took it is not known: the question says so.)
+        return answer_there(state, t, &on.session, asked, deadline, pace).await;
+    }
+    let its = Target {
+        id: on.session.clone(),
+        assistant: None,
+        named: Some(t.id.clone()),
+        ..t.clone()
+    };
+    let d = Delivered {
+        delivery: "started",
+        session: on.session,
+        forked: false,
+        went_in: Some((on.after, on.message)),
+        message: None,
+    };
+    let mark = Mark {
+        turns: on.after,
+        tail: None,
+    };
+    Box::pin(wait(state, &its, &d, mark, asked, deadline, pace)).await
+}
+
+/// … as it is written in `session`, the one that has it.
+async fn answer_there(
+    state: &AppState,
+    t: &Target,
+    session: &str,
+    asked: &Asked,
+    deadline: Instant,
+    pace: Pace,
+) -> Answer {
+    let answer = wait_transcript(state, &t.place, session, None, asked, deadline, pace).await;
+    as_claudes(answer, session)
+}
+
 /// Waits for the turn `d` started in `t` (or the conversation it continued
 /// into) to end.
 pub(super) async fn wait(
+    state: &AppState,
+    t: &Target,
+    d: &Delivered,
+    mark: Mark,
+    asked: &Asked,
+    deadline: Instant,
+    pace: Pace,
+) -> Answer {
+    let answer = wait_for(state, t, d, mark, asked, deadline, pace).await;
+    match t.named.is_some() || went_to_claude(t, d) {
+        true => as_claudes(answer, &d.session),
+        false => answer,
+    }
+}
+
+/// What was said to `t`, a conversation of ChatGPT's, went to a session of Claude's.
+pub(super) fn went_to_claude(t: &Target, d: &Delivered) -> bool {
+    t.assistant.is_some() && d.session != t.id
+}
+
+async fn wait_for(
     state: &AppState,
     t: &Target,
     d: &Delivered,
@@ -784,6 +877,9 @@ pub(super) async fn wait(
             None => (0, None),
         };
         let mut answer = wait_owned(state, id, base, message, deadline, pace).await;
+        if let Some(on) = answer.went_on.take() {
+            return claudes(state, t, on, asked, deadline, pace).await;
+        }
         if answer.end == End::Turn {
             // (One that waited for the end of a turn began the next.)
             let began = |m| state.mcp.turns().waited(id, base, m);
@@ -813,7 +909,7 @@ pub(super) async fn wait(
             ended: answer.end == End::Stopped,
             ..asked.clone()
         };
-        return wait_transcript(state, &t.place, id, from, &asked, deadline, pace).await;
+        return read_answer(state, t, id, from, &asked, deadline, pace).await;
     }
     if asked.relayed && d.delivery == "queued" && !t.busy() && pace == Pace::Call {
         // It reaches one that runs nothing only when it next does.
@@ -821,7 +917,81 @@ pub(super) async fn wait(
                    session_read shows its answer later.";
         return Answer::none(End::Without, None, why);
     }
-    wait_transcript(state, &t.place, id, from, asked, deadline, pace).await
+    read_answer(state, t, id, from, asked, deadline, pace).await
+}
+
+/// The answer to what was asked in session `id` (`t`, or the copy of it that went on
+/// with the question), as it is written there: Claude's, where that was one of
+/// ChatGPT's whose plan was used up on it.
+async fn read_answer(
+    state: &AppState,
+    t: &Target,
+    id: &str,
+    from: Option<String>,
+    asked: &Asked,
+    deadline: Instant,
+    pace: Pace,
+) -> Answer {
+    let answer = wait_transcript(state, &t.place, id, from, asked, deadline, pace).await;
+    if t.assistant.is_none() || answer.end != End::Stopped {
+        return answer;
+    }
+    match passed_on(state, &t.place, id, asked, deadline).await {
+        Some(on) => claudes(state, t, on, asked, deadline, pace).await,
+        None => answer,
+    }
+}
+
+/// The answer to a question asked in `t` before Mother Claude started (`on`: the
+/// Claude session that went on with it): what was written since.
+pub(super) async fn wait_again(
+    state: &AppState,
+    t: &Target,
+    on: Option<&str>,
+    from: Option<String>,
+    asked: &Asked,
+    deadline: Instant,
+) -> Answer {
+    let pace = Pace::Background;
+    match on {
+        Some(on) => answer_there(state, t, on, asked, deadline, pace).await,
+        None => read_answer(state, t, &t.id, from, asked, deadline, pace).await,
+    }
+}
+
+/// How long Claude takes to go on where ChatGPT was refused, at most.
+const PASSES_ON_IN: Duration = Duration::from_secs(20);
+
+/// The Claude session that goes on with the question `asked` in conversation `id` of
+/// ChatGPT's, whose turn was broken off: once the question stands there. (It may have
+/// had that conversation before, and not get this.)
+async fn passed_on(
+    state: &AppState,
+    place: &Place,
+    id: &str,
+    asked: &Asked,
+    deadline: Instant,
+) -> Option<PassedOn> {
+    let until = deadline.min(Instant::now() + PASSES_ON_IN);
+    loop {
+        let status = status_of(state, place, id).await;
+        let may_come = status.as_ref().is_none_or(|s| s.refused);
+        let claudes = status.and_then(|s| s.claudes);
+        if let Some(session) = &claudes {
+            let its = |e: &UiEvent| asked.is(e);
+            let looked = back_to(state, place, session, LOOK_BACK.0, its).await;
+            if looked.is_ok_and(|(events, _, _)| events.iter().any(its)) {
+                return Some(PassedOn {
+                    session: session.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        if !(may_come || claudes.is_some()) || Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(AGAIN).await;
+    }
 }
 
 #[cfg(test)]
@@ -1314,5 +1484,24 @@ mod tests {
         assert_eq!(look("down", false, Pace::Call), None);
         // A pause brings it later.
         assert_eq!(look("paused", true, Pace::Background), None);
+    }
+
+    /// ChatGPT had not begun to answer as the process that ran it ended: its
+    /// conversation is there, and nothing comes any more.
+    #[test]
+    fn a_turn_that_had_not_begun_to_answer_goes_with_its_process() {
+        let (begin, events, idle) = (Instant::now(), [user(ASKED)], status("idle"));
+        let reply = format::reply_to(&events, |e| e.text.as_deref() == Some(ASKED));
+        let looks = |gone: bool| {
+            let mut watch = Watch::new(Pace::Background);
+            let mut look = |at: u64| {
+                let now = begin + Duration::from_secs(at);
+                watch.look(now, idle.as_ref(), reply.as_ref(), true, gone)
+            };
+            [look(0), look(19), look(20)]
+        };
+        let waits = Seen::Wait { nearly: false };
+        assert_eq!(looks(true), [waits, waits, Seen::Over { cut: true }]);
+        assert_eq!(looks(false), [waits; 3], "it may still begin");
     }
 }

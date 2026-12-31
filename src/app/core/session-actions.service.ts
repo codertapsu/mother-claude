@@ -2,6 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 
 import { ApiError, ApiService } from './api.service';
+import { isChatGpt } from './chatgpt';
 import { FolderChoiceService, folderQuestionOf } from './folder-choice.service';
 import { tr } from './i18n/i18n';
 import { ContinueBody, SessionSummary } from './models';
@@ -44,11 +45,15 @@ export class SessionActionsService {
    * session.
    */
   async continueHere(
-    s: Pick<SessionSummary, 'id' | 'live'>,
+    s: Pick<SessionSummary, 'id' | 'live' | 'assistant'>,
     body: ContinueBody = {},
   ): Promise<string | null> {
     if (this.busy().has(s.id)) return null;
     const res = await this.attempt(s, body);
+    if (res.ok && !body.fork && isChatGpt(s) && res.id !== s.id) {
+      await this.wentOn(s.id, res.id);
+      return res.id;
+    }
     if (res.ok) {
       this.notices.success(
         res.id !== s.id
@@ -66,6 +71,15 @@ export class SessionActionsService {
     if (!body.fork && this.offerCopy(s, res.error, body)) return null;
     this.notices.error(res.error, () => void this.continueHere(s, body), tr('Could not continue'));
     return null;
+  }
+
+  /** What was said to a ChatGPT conversation went to the Claude session `to`,
+   * which goes on with it: that one opens. */
+  async wentOn(from: string, to: string): Promise<void> {
+    this.notices.success(
+      tr('ChatGPT’s plan is used up: Claude goes on with this conversation here.'),
+    );
+    await this.openSession(from, to);
   }
 
   /**

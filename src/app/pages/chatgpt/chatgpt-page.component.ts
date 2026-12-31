@@ -1,9 +1,17 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
 import { ApiService, errorMessage } from '../../core/api.service';
-import { isChatGpt } from '../../core/chatgpt';
+import { goesToClaude, isChatGpt } from '../../core/chatgpt';
 import { ChatGptPlacesService } from '../../core/chatgpt-places.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -11,13 +19,12 @@ import { MachineScopes } from '../../core/machine-scope';
 import { SessionSummary } from '../../core/models';
 import { RealtimeService } from '../../core/realtime.service';
 import { RemoteSessionsService } from '../../core/remote-sessions.service';
-import { planFill } from '../../core/resources';
+import { planFill, usedUpNotice } from '../../core/resources';
 import { sessionLink } from '../../core/session-links';
 import { EmptyStateComponent } from '../../shared/empty-state.component';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
 import { SessionCardComponent } from '../../shared/session-card.component';
-import { resetClock } from '../../shared/util';
 import { ChatGptCardComponent } from '../accounts/chatgpt-card.component';
 
 /** How many conversations show at first. */
@@ -68,14 +75,8 @@ const SHOWN = 20;
             ></textarea>
           </label>
           <p class="muted small on">{{ on() }}</p>
-          @if (p.usedUp) {
-            <p class="notice warn small">
-              @if (until(); as time) {
-                {{ 'This ChatGPT plan is used up until {time}.' | t: { time } }}
-              } @else {
-                {{ 'This ChatGPT plan is used up for now.' | t }}
-              }
-            </p>
+          @if (usedUp(); as words) {
+            <p class="notice warn small">{{ words }}</p>
           }
           @if (error()) {
             <p class="notice error" role="alert">{{ error() }}</p>
@@ -84,7 +85,7 @@ const SHOWN = 20;
             <button
               class="btn primary"
               type="submit"
-              [disabled]="starting() || !words().trim() || p.usedUp"
+              [disabled]="starting() || !words().trim() || (p.usedUp && !claude())"
             >
               <mc-icon name="send" [size]="16" />
               {{ starting() ? ('Starting…' | t) : ('Start' | t) }}
@@ -165,8 +166,12 @@ export class ChatGptPageComponent {
       .filter(Boolean)
       .join(' · ');
   });
-  /** Until when its plan is used up, when that is known. */
-  protected readonly until = computed(() => resetClock(this.place()?.usedUpUntil));
+  /** Claude goes on with what starts there now. */
+  protected readonly claude = computed(() => goesToClaude(this.places.at(this.place()).view()));
+  protected readonly usedUp = computed(() => {
+    const p = this.place();
+    return p ? usedUpNotice(p, this.claude()) : '';
+  });
   protected readonly words = signal('');
   protected readonly starting = signal(false);
   protected readonly error = signal('');
@@ -184,6 +189,11 @@ export class ChatGptPageComponent {
 
   constructor() {
     this.places.follow();
+    // (Whether Claude goes on in its place, its own computer says.)
+    effect(() => {
+      const p = this.place();
+      if (p?.machine && p.usedUp) untracked(() => this.places.at(p).ensureLoaded());
+    });
   }
 
   /** ⌘↩ or Ctrl+↩ starts it; ↩ alone is a new line. */

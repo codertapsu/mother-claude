@@ -775,6 +775,21 @@ brings, as a child process and speaks to it over its own pipe.
   the team's board, only while it is a role. The start says that what it reads
   goes to OpenAI and whose plan it uses, and no role becomes ChatGPT's without
   the start saying so.
+- **When its plan is used up, Claude goes on** unless the desktop turns that
+  off (_Accounts › ChatGPT_): with a conversation in a Claude session of its
+  own, and with a role of a team until there is room again. What was said goes
+  to Anthropic then. As it comes, Claude runs without permission prompts, which
+  ChatGPT's sandbox did not allow: only where everybody whose messages go along
+  may choose that, or whoever started the team, else it asks. What is said to the
+  conversation meanwhile is judged as a message to that Claude session is; a
+  browser's side panel sends none, and what somebody without that right had
+  asked ChatGPT is never handed to one that asks nobody. (A new session is told
+  what was said until then, as ChatGPT had it.) It starts only in a folder
+  Claude Code trusts, or in the one for conversations about no project as long as
+  nothing in there is Claude Code's to run (`.claude`, `.mcp.json`); a role keeps
+  its own files and the team's guard, changing it meanwhile takes the right its
+  Claude has, and one that somebody without that right changed last has a Claude
+  that asks. Each time is in the audit log.
 - **What goes between Claude and ChatGPT is asked**: the card says whose
   words go to which company, and a saved permission covers it only when it
   says so. ChatGPT asks before it sees which sessions there are, and gets

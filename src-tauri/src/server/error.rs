@@ -22,6 +22,9 @@ pub struct ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// The code of [`ApiError::no_such_session`].
+pub const NO_SUCH_SESSION: &str = "session_not_found";
+
 impl ApiError {
     pub fn new(status: StatusCode, code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -63,7 +66,7 @@ impl ApiError {
     }
 
     pub fn no_such_session(id: &str) -> Self {
-        Self::not_found("session_not_found", format!("No session {id}."))
+        Self::not_found(NO_SUCH_SESSION, format!("No session {id}."))
     }
 
     pub fn conflict(code: impl Into<String>, message: impl Into<String>) -> Self {

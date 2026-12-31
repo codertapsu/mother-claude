@@ -197,6 +197,7 @@ async fn spawn_chatgpt(
                 .transpose()?,
             access,
             name: None,
+            restricted: !ctx.may_dangerous(),
         },
     )
     .await?;
@@ -223,44 +224,8 @@ pub async fn message(
     if body.text.trim().is_empty() && body.images.is_empty() {
         return Err(ApiError::unprocessable("empty_message", "Send some text."));
     }
-    // A task another computer handed over, its session stopped while idle:
-    // the message resumes it there (docs/PLAN-MACHINES.md Phase 4).
-    if let Some(receipt) = crate::machines::work::tasks::target::resume_with(
-        &state,
-        ctx.may_dangerous(),
-        &id,
-        &body.text,
-        &body.images,
-    )
-    .await?
-    {
-        return Ok(Json(receipt));
-    }
-    // A team role this computer runs for another computer's lead, its
-    // session stopped here: the lead's launcher resumes it, then the
-    // message goes to it (Phase 4 decision 9).
-    if body.images.is_empty() {
-        if let Some(receipt) = host::wake_with(&state, ctx.may_dangerous(), &id, &body.text).await?
-        {
-            return Ok(Json(receipt));
-        }
-    }
-    // A role of a team here, its session stopped: the role goes on with it.
-    let woken = wake_role(&state, &ctx, &id, &body.text, &body.images);
-    if let Some(receipt) = woken.await? {
-        return Ok(Json(receipt));
-    }
-    let route = route_for(&state, &id).await?;
-    if !body.images.is_empty() && !matches!(route, Route::Owned | Route::ChatGpt) {
-        return Err(ApiError::unprocessable(
-            "images_not_supported",
-            "Images can only be sent to sessions Mother Claude owns.",
-        ));
-    }
-    gate_unapproved(&state, &ctx, &id).await?;
-    Ok(Json(
-        deliver_on(&state, &ctx, &id, route, &body.text, &body.images).await?,
-    ))
+    let sent = deliver_with(&state, &ctx, &id, &body.text, &body.images);
+    sent.await.map(Json)
 }
 
 /// A message to the stopped session of a role of a team here: the role goes
@@ -298,21 +263,53 @@ pub async fn deliver_message(
     id: &str,
     text: &str,
 ) -> ApiResult<MessageReceipt> {
-    if let Some(receipt) =
-        crate::machines::work::tasks::target::resume_with(state, ctx.may_dangerous(), id, text, &[])
-            .await?
-    {
+    deliver_with(state, ctx, id, text, &[]).await
+}
+
+/// [`deliver_message`], with pictures.
+pub async fn deliver_with(
+    state: &AppState,
+    ctx: &ClientContext,
+    id: &str,
+    text: &str,
+    images: &[ImageInput],
+) -> ApiResult<MessageReceipt> {
+    use crate::machines::work::tasks::target::resume_with;
+    let may = ctx.may_dangerous();
+    // A task another computer handed over, its session stopped while idle:
+    // the message resumes it there (docs/PLAN-MACHINES.md Phase 4).
+    if let Some(receipt) = resume_with(state, may, id, text, images).await? {
         return Ok(receipt);
     }
-    if let Some(receipt) = host::wake_with(state, ctx.may_dangerous(), id, text).await? {
-        return Ok(receipt);
+    // A team role this computer runs for another computer's lead, its
+    // session stopped here: the lead's launcher resumes it, then the
+    // message goes to it (Phase 4 decision 9).
+    if images.is_empty() {
+        if let Some(receipt) = host::wake_with(state, may, id, text).await? {
+            return Ok(receipt);
+        }
     }
-    if let Some(receipt) = wake_role(state, ctx, id, text, &[]).await? {
+    // A role of a team here, its session stopped: the role goes on with it.
+    if let Some(receipt) = wake_role(state, ctx, id, text, images).await? {
         return Ok(receipt);
     }
     let route = route_for(state, id).await?;
+    takes_images(&route, images)?;
     gate_unapproved(state, ctx, id).await?;
-    deliver_on(state, ctx, id, route, text, &[]).await
+    deliver_on(state, ctx, id, route, text, images).await
+}
+
+/// Refused: pictures for a session that `route` brings none to. (That nothing
+/// reaches one at all is said by [`deliver_on`]: it may be continued with them.)
+fn takes_images(route: &Route, images: &[ImageInput]) -> ApiResult<()> {
+    let takes = matches!(route, Route::Owned | Route::ChatGpt | Route::None(_));
+    match images.is_empty() || takes {
+        true => Ok(()),
+        false => Err(ApiError::unprocessable(
+            "images_not_supported",
+            "Images can only be sent to sessions Mother Claude owns.",
+        )),
+    }
 }
 
 /// Send on the channel `route` names.
@@ -328,10 +325,7 @@ async fn deliver_on(
         // Nothing reaches it: refused before a pause lets go of what it holds.
         Route::None(s) => return Err(no_channel(s)),
         Route::Owned => return deliver_owned(state, ctx, id, text, images).await,
-        Route::ChatGpt => {
-            let may = ctx.may_dangerous();
-            return crate::chatgpt::threads::send(state, may, id, text, images).await;
-        }
+        Route::ChatGpt => return to_chatgpt(state, ctx, id, text, images).await,
         _ => {}
     }
     // Someone chose to go on with it: a usage pause leaves it alone now (one
@@ -349,10 +343,7 @@ async fn deliver_on(
         }
         // Answered above, as is `Route::None`.
         Route::Owned => return owned::send_as(state, ctx.may_dangerous(), id, text, images).await,
-        Route::ChatGpt => {
-            let may = ctx.may_dangerous();
-            return crate::chatgpt::threads::send(state, may, id, text, images).await;
-        }
+        Route::ChatGpt => return to_chatgpt(state, ctx, id, text, images).await,
         Route::Tmux(s) => match tmux::send_text_as(state, ctx, &s, text).await {
             Ok(()) => Delivery::Relayed,
             // The pane cannot be reached from here (custom socket, tmux gone)
@@ -376,6 +367,22 @@ async fn deliver_on(
         after: None,
         session: None,
     })
+}
+
+/// [`deliver_on`] to a conversation of ChatGPT's — or, while its plan is used
+/// up, to the Claude session it goes on in (`chatgpt::fallback`).
+async fn to_chatgpt(
+    state: &AppState,
+    ctx: &ClientContext,
+    id: &str,
+    text: &str,
+    images: &[ImageInput],
+) -> ApiResult<MessageReceipt> {
+    use crate::chatgpt::{fallback, threads};
+    match fallback::instead(state, ctx, id, text, images).await? {
+        Some(receipt) => Ok(receipt),
+        None => threads::send(state, ctx.may_dangerous(), id, text, images).await,
+    }
 }
 
 /// [`deliver_on`] to one of Mother Claude's own sessions. What the pauses
@@ -864,7 +871,7 @@ pub async fn continue_session(
     }
     gate_unapproved(&state, &ctx, &id).await?;
     if !s.is_claude() {
-        let new_id = continue_chatgpt(&state, ctx.may_dangerous(), &id, req).await?;
+        let new_id = continue_chatgpt(&state, &ctx, &id, req).await?;
         let forked = new_id != id;
         return Ok((
             StatusCode::CREATED,
@@ -919,14 +926,23 @@ async fn role_goes_on(
 }
 
 /// Go on with a ChatGPT conversation — in a copy with `fork` — with the
-/// settings and the message it brings.
+/// settings and the message it brings. While its plan is used up that message
+/// goes to Claude, whose session is answered then.
 async fn continue_chatgpt(
     state: &AppState,
-    may_dangerous: bool,
+    ctx: &ClientContext,
     id: &str,
     req: ContinueRequest,
 ) -> ApiResult<String> {
-    use crate::chatgpt::threads;
+    use crate::chatgpt::{fallback, threads};
+    let prompt = req.prompt.unwrap_or_default();
+    let says = !prompt.trim().is_empty() || !req.images.is_empty();
+    if says && req.fork != Some(true) {
+        let went = fallback::instead(state, ctx, id, &prompt, &req.images).await?;
+        if let Some(session) = went.and_then(|r| r.session) {
+            return Ok(session);
+        }
+    }
     let id = if req.fork == Some(true) {
         threads::copy(state, id).await?
     } else {
@@ -939,9 +955,8 @@ async fn continue_chatgpt(
     if let Some(effort) = req.effort.filter(|e| !e.trim().is_empty()) {
         threads::set_effort(state, &id, &effort).await?;
     }
-    let prompt = req.prompt.unwrap_or_default();
-    if !prompt.trim().is_empty() || !req.images.is_empty() {
-        threads::send(state, may_dangerous, &id, &prompt, &req.images).await?;
+    if says {
+        threads::send(state, ctx.may_dangerous(), &id, &prompt, &req.images).await?;
     }
     Ok(id)
 }

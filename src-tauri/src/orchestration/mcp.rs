@@ -377,6 +377,14 @@ async fn role_waits(state: &AppState, m: &Member, task: &Task) -> Option<String>
     if !m.binding.lead || !role.is_chatgpt() || task.status.ended() {
         return None;
     }
+    if let Some(until) = super::stand_in::due(state, &m.team, role).await {
+        return Some(format!(
+            "ChatGPT's plan is used up {}: Claude has the {} role until then, and takes this. It \
+             makes no pictures as ChatGPT does.",
+            crate::chatgpt::fallback::until_words(until),
+            role.title
+        ));
+    }
     let why = super::launcher::held_back(state, &m.team, role).await?;
     let why = why.trim_end_matches('.');
     Some(format!(

@@ -529,8 +529,11 @@ pub(super) async fn hand(
                 drop(claim);
                 // (What keeps it from starting, and until when: whoever wrote
                 // plans by that.)
+                let goes_on = || super::super::stand_in::due(state, team, role);
                 let held = match not_now {
-                    NotNow::NotRunning => {
+                    // (Claude takes over from a ChatGPT without room: it starts
+                    // as any role does.)
+                    NotNow::NotRunning if goes_on().await.is_none() => {
                         super::super::launcher::held_back(state, team, role).await
                     }
                     _ => None,

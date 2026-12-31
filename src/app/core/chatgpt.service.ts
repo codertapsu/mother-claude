@@ -1,7 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 
 import { ApiService } from './api.service';
-import { ChatGptBrowser, ChatGptModel, ChatGptView } from './chatgpt';
+import { ChatGptBrowser, ChatGptFallback, ChatGptModel, ChatGptView } from './chatgpt';
 import { RealtimeService } from './realtime.service';
 
 /** While the account is being read, it is asked again this soon, this often. */
@@ -94,6 +94,11 @@ export class ChatGptService {
   /** Desktop: where conversations without a project work. */
   async setFolder(folder: string): Promise<void> {
     this.view.set(await this.api.setChatGptFolder(folder));
+  }
+
+  /** Desktop: how Claude goes on once the plan is used up. */
+  async setFallback(fallback: ChatGptFallback): Promise<void> {
+    this.view.set(await this.api.setChatGptFallback(fallback));
   }
 
   /** Look for it and read its account now. */

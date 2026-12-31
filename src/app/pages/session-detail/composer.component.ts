@@ -378,7 +378,9 @@ export class ComposerComponent {
       ? this.session()?.role
         ? tr('Message to start the {role} role with…', { role: this.session()!.role!.title })
         : tr('Message to resume it here…')
-      : tr('Message {assistant}…', { assistant: this.assistant() }),
+      : tr('Message {assistant}…', {
+          assistant: this.ctx.goesToClaude() ? 'Claude' : this.assistant(),
+        }),
   );
   protected readonly waitHint = computed(() => {
     const c = this.caps();
@@ -850,6 +852,9 @@ export class ComposerComponent {
         return;
       }
       this.cleared(sent);
+      // Another session has it (Claude goes on where ChatGPT has no room), which
+      // opens and says so.
+      if (res.session && res.session !== this.session()?.id) return;
       if (res.delivery === 'queued' && how === 'now') {
         await this.ctx.sendNow(res.messageId);
       } else if (res.delivery === 'queued') {

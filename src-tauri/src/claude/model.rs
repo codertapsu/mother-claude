@@ -475,6 +475,10 @@ pub struct SessionSummary {
     /// its team's guard answers what it asks to change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub access_fixed: bool,
+    /// A ChatGPT conversation's: the Claude session it went on in when its plan
+    /// was used up (docs/CHATGPT.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went_on: Option<WentOn>,
     /// The role it plays in a team that runs on this computer
     /// (docs/TEAMS.md): stopped, it goes on as that role. Absent for any
     /// other, and for a role that runs here for another computer's team.
@@ -1957,6 +1961,28 @@ pub struct SessionRole {
     /// The role's id and title.
     pub role: String,
     pub title: String,
+}
+
+/// Where a ChatGPT conversation went on while its plan was used up.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WentOn {
+    /// The Claude session.
+    pub session: String,
+    pub at: i64,
+    /// When ChatGPT's plan opens again, as it was known then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// Until when that session knows what was said (epoch ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub told_at: Option<i64>,
+    /// ChatGPT went on with it itself since: the next time it goes on in another
+    /// one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub over: bool,
+    /// What is said to the conversation goes there now (as it is looked at).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub now: bool,
 }
 
 /// Response of `POST /sessions/{id}/message`.

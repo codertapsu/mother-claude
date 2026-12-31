@@ -186,6 +186,10 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/{id}/roles/{role}/start", post(start_role))
         .route("/teams/{id}/roles/{role}/stop", post(stop_role))
         .route(
+            "/teams/{id}/roles/{role}/keep",
+            post(super::roster::keep_claude),
+        )
+        .route(
             "/teams/{id}/roles/{role}/take",
             post(take_role).delete(release_role),
         )

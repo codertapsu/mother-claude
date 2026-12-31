@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::codex::Fake;
-use crate::two::{machine, outside_temp, pair, Called, Machine};
+use crate::two::{machine, outside_temp, pair, sessions_run, Called, Machine};
 
 /// `without` has no ChatGPT; `with` has one that is ready.
 struct Two {
@@ -439,4 +439,78 @@ async fn one_that_does_not_answer_here_leaves_it_to_the_other_computer() {
         .await;
     let why = draw().await.unwrap().unwrap_err();
     assert!(why.contains("(chatgpt_unavailable)"), "{why}");
+}
+
+/// Claude goes on there where ChatGPT's plan is used up: who asked from here hears
+/// what it answers, and that it is Claude's; not what ChatGPT had said by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_claude_answers_for_chatgpt_there_comes_here() {
+    sessions_run();
+    let t = two(json!({}), &["view", "control"]).await;
+    let (project, there) = (t.without.folder("app"), t.with.folder("app"));
+    t.with.trusts(&there);
+    let session = t.without.session(&project).await;
+    let start = json!({ "assistant": "chatgpt", "prompt": "[ask] [limit] Which colour?",
+                        "computer": t.with.name(), "folder": there, "wait": true });
+    let mut call = t.calls(&session, "session_start", start);
+    let card = t.without.card_for(&mut call).await;
+    t.without
+        .answer(
+            &card,
+            json!({ "decision": "allow", "remember": { "scope": "session" } }),
+        )
+        .await;
+    // (ChatGPT asks its user something, and says what that was.)
+    let card = t.with.card().await;
+    let id = card["sessionId"].as_str().unwrap().to_string();
+    let answers = json!({ "decision": "allow", "answers": { "Which tone?": "Warm" } });
+    t.with.answer(&card, answers).await;
+    let went = |v: &Value| v["wentOn"]["session"].is_string();
+    let path = format!("/sessions/{id}");
+    let s = t.with.wait(&path, "Claude has it", went).await;
+    let claudes = s["wentOn"]["session"].as_str().unwrap().to_string();
+    // What it was told, and says: Claude Code's stand-in writes nothing down.
+    let log = std::fs::read_to_string(there.join("fake-claude.log")).unwrap();
+    let lines = log.lines().map(|l| serde_json::from_str(l).unwrap());
+    let its = |l: &Value| l["session"] == json!(claudes) && l["in"]["type"] == "user";
+    let told = lines.into_iter().find(its).unwrap()["in"]["message"]["content"].clone();
+    let cwd = there.to_string_lossy().into_owned();
+    let line = |role: &str, uuid: &str, content: Value| {
+        let message = json!({ "role": role, "content": content, "stop_reason": "end_turn" });
+        json!({ "type": role, "sessionId": claudes, "cwd": cwd, "uuid": uuid,
+                "timestamp": "2026-12-31T09:00:00.000Z", "message": message })
+    };
+    let says = json!([{ "type": "text", "text": "Blue." }]);
+    let all = [line("user", "u-1", told), line("assistant", "a-1", says)];
+    let file = t.with.st.home.transcript_path(&cwd, &claudes);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, format!("{}\n{}\n", all[0], all[1])).unwrap();
+
+    let v = call.await.unwrap().unwrap();
+    assert_eq!(v["answer"], "Blue.", "{v}");
+    let note = v["note"].as_str().unwrap_or_default();
+    let who = format!("Claude went on with it, in session {claudes}");
+    assert!(note.contains(&who), "{v}");
+
+    // Refused once more while that one is paused, the question waits there: whoever
+    // asked does not wait for an answer that nobody gives.
+    let another = json!({ "assistant": "chatgpt", "cwd": there, "prompt": "[say Yes.] Hello?" });
+    let (s, v) = t.with.call("POST", "/sessions", Some(another)).await;
+    assert!(s.is_success(), "{v}");
+    let other = format!("/sessions/{}", v["id"].as_str().unwrap());
+    let done = |v: &Value| v["lastMessage"] == "Yes.";
+    t.with.wait(&other, "ChatGPT has room", done).await;
+    let pause = format!("/sessions/{claudes}/pause");
+    let (s, v) = t.with.call("POST", &pause, Some(json!({}))).await;
+    assert!(s.is_success(), "{v}");
+    let asks = json!({ "session": id, "computer": t.with.name(), "timeout_s": 90,
+                       "question": "[limit] And the size?" });
+    let v = t
+        .calls(&session, "session_ask", asks)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(v["waitedSeconds"].as_u64().is_some_and(|s| s < 60), "{v}");
+    let note = v["note"].as_str().unwrap_or_default();
+    assert!(!note.contains("Claude went on with it"), "{v}");
 }

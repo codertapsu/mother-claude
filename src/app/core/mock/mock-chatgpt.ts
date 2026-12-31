@@ -5,7 +5,7 @@
 // The demo has one conversation, with a picture and a question of its own.
 // Never bundled in production builds.
 
-import type { ChatGptState } from '../chatgpt';
+import type { ChatGptFallback, ChatGptState } from '../chatgpt';
 import type { ControlCaps, PendingItem, SessionSummary, UiEvent } from '../models';
 import { urlParam } from '../platform';
 import { ev, ownedCaps, toPreview } from './fixtures';
@@ -24,6 +24,8 @@ function err(status: number, code: string, message: string): Response {
 }
 
 const START = urlParam('mockchatgpt') ?? 'ready';
+/** `?mockusedup=1`: ChatGPT's plan is used up until then, and Claude goes on. */
+export const USED_UP = urlParam('mockusedup') ? Date.now() + 3.6 * H : null;
 
 const MODELS = [
   {
@@ -226,6 +228,11 @@ function demo(now: number): { session: SessionSummary; events: UiEvent[]; card: 
   };
 }
 
+const idle = (): Pick<SessionSummary, 'status' | 'activity'> => ({
+  status: 'idle',
+  activity: { kind: 'idle', label: 'Idle' },
+});
+
 /** What the mock's backend does for these conversations. */
 export interface ChatGptHost {
   changed(): void;
@@ -239,6 +246,12 @@ export class MockChatGpt {
   private state: ChatGptState = START as ChatGptState;
   private fetchedAt = Date.now() - 90_000;
   private signIn: { state: string; startedAt: number; link?: string } | null = null;
+  private fallback: ChatGptFallback = {
+    on: true,
+    model: 'opus',
+    effort: 'max',
+    permissionMode: 'bypassPermissions',
+  };
 
   constructor(
     private readonly desktop: boolean,
@@ -249,7 +262,9 @@ export class MockChatGpt {
   showDemo(): void {
     if (!this.ready) return;
     const d = demo(Date.now());
-    this.host.add(d.session, d.events, d.card);
+    if (!USED_UP) return this.host.add(d.session, d.events, d.card);
+    const wentOn = { session: 's-claude', at: Date.now(), until: USED_UP, now: true };
+    this.host.add({ ...d.session, ...idle(), pending: [], wentOn }, d.events);
   }
 
   /** A conversation can start. */
@@ -269,10 +284,13 @@ export class MockChatGpt {
         ? {
             account: { email: 'marcus@example.com', plan: 'plus' },
             images: true,
+            ...(USED_UP ? { usedUp: true, usedUpUntil: USED_UP } : {}),
             usage: {
               available: true,
               windows: [
-                { key: 'five_hour', label: '5 hours', pct: 22, resetsAt: now + 2.5 * H },
+                USED_UP
+                  ? { key: 'five_hour', label: '5 hours', pct: 100, resetsAt: USED_UP }
+                  : { key: 'five_hour', label: '5 hours', pct: 22, resetsAt: now + 2.5 * H },
                 { key: 'seven_day', label: 'Weekly', pct: 41, resetsAt: now + 90 * H },
               ],
               fetchedAt: this.fetchedAt,
@@ -282,6 +300,7 @@ export class MockChatGpt {
             },
           }
         : {}),
+      fallback: this.fallback,
       ...(this.signIn && this.desktop ? { signIn: this.signIn } : {}),
       refreshing: false,
       ...(this.state === 'missing'
@@ -309,7 +328,9 @@ export class MockChatGpt {
       case 'PUT /chatgpt': {
         const no = desktopOnly();
         if (no) return no;
-        this.set((body as { enabled?: unknown }).enabled === true ? 'ready' : 'off');
+        const { enabled, fallback } = body as { enabled?: boolean; fallback?: ChatGptFallback };
+        if (fallback) this.fallback = fallback;
+        if (enabled !== undefined) this.set(enabled ? 'ready' : 'off');
         return json(this.view());
       }
       case 'POST /chatgpt/sign-in': {

@@ -77,7 +77,11 @@ windows (5 hours, weekly, and a model's own when it has one), read through
 Codex when somebody looks and what is known is older than a minute, and kept
 current by running conversations. The ChatGPT app uses the same plan. **Used up**
 (`usedUp`) is one of the plan's own two windows at its end, until it resets: a
-window of one model's keeps nothing else waiting.
+window of one model's keeps nothing else waiting. A turn OpenAI refuses for the
+plan's sake says it too, at once: the windows are a little behind and may still read
+99 %. It holds until the fullest window opens again, or for a quarter of an hour when
+none is nearly full, and ends with the next turn that runs. What happens then:
+[When its plan is used up](#when-its-plan-is-used-up).
 
 **Signing in** is Codex's own: it opens OpenAI's page in the default browser
 and waits for it on this computer. Mother Claude opens only an `https` link to
@@ -88,7 +92,7 @@ app out too.
 | Route | Who | Does |
 |---|---|---|
 | `GET /api/chatgpt` | anyone signed in | whether it is there and turned on, the account, the plan's windows, `usedUp` and `usedUpUntil`, `error` |
-| `PUT /api/chatgpt {enabled}` | the desktop | turn it on or off (`409 chatgpt_unavailable` with why) |
+| `PUT /api/chatgpt {enabled?, folder?, fallback?}` | the desktop | turn it on or off (`409 chatgpt_unavailable` with why); where conversations about no project work; `{on, model, effort?, permissionMode}`: how Claude goes on once the plan is used up |
 | `POST /api/chatgpt/refresh` | anyone signed in | look for Codex and read the account now |
 | `POST /api/chatgpt/sign-in` · `DELETE` | the desktop | start or stop signing in |
 | `POST /api/chatgpt/sign-in/open {browser}` | the desktop | open the page again |
@@ -311,6 +315,69 @@ approvals and Stop, a tab group of the conversation's own (*ChatGPT · its name*
 and the side panel connects it like any session. A site that may be read may be
 read by ChatGPT too, and what it reads there goes to OpenAI; the Browser page
 says so while ChatGPT is turned on.
+
+## When its plan is used up
+
+Claude goes on (`chatgpt/fallback.rs`), unless you turn that off: *Accounts* ›
+*ChatGPT* › *When its plan is used up, Claude goes on*, with the model, the effort and
+the permission mode it goes on with. As it comes: the newest Opus, effort *Max*,
+*Bypass permissions*. The setting is this computer's and the desktop's to change
+(`chatgpt.json`, `fallback`; `effort: null` is the model's own).
+
+**When that is** (`chatgpt/account.rs`): one of the plan's windows is full, or OpenAI
+refused a turn for it, which it does while its windows still say 99 %. A refusal holds
+until the window opens again that was as good as full then. Was none, it holds for 15
+minutes, and twice as long each time it is refused again after that (several turns that
+are refused at the same time are one refusal). It ends sooner once a turn that began after
+it ran to its end, or OpenAI says itself that the plan may be used again, which is asked
+every ten minutes while somebody goes by it (after a second refusal in a row that is
+believed only once the refusal has held). A restart changes nothing of it. A single
+model's own limit is that model's alone.
+
+**A conversation** goes on in a Claude session of its own, in the same folder, with
+*(Claude)* behind its name. That one is told what was said, as Codex has it (its beginning
+and its end, 60,000 characters at most, with a line for each thing ChatGPT did), and then,
+whole and with its pictures, what ChatGPT was asked and has not answered: the message
+OpenAI refused, and what waited behind it. The conversation stays ChatGPT's and says where
+it went on (`wentOn`), with a link.
+
+* **While the plan is used up**, whatever is said to it goes to that session — from the
+  page, a phone, another session or a scheduled prompt, also when it was closed here —,
+  and the answer names the session (`session`). (A turn of ChatGPT's that still runs takes
+  what is said until it ends.) That session's rules hold then: nobody without the
+  dangerous right writes to one without permission prompts, and what they had asked
+  ChatGPT waits without holding anybody else up; another session asks as it asks before it
+  writes to that one; a pause of it holds a scheduled prompt, and ends by what a person
+  writes, not by what OpenAI refused; and a browser's side panel does not write to it.
+* **Once there is room again** it is ChatGPT's as before, which has not heard what Claude
+  did meanwhile: go on in the one that has what you need. Refused before it has said or
+  done anything again, it goes on in the same Claude session; after that, or when it went
+  on in the ChatGPT app, in a new one, which hears what was said since. So it does when
+  that session was deleted, is on another computer by now or is open in another app that
+  takes no message. One that still works in a process from before Mother Claude restarted
+  is waited for.
+* **A conversation somebody starts then** goes the same way with its first message, and
+  the page says so before.
+
+**A role of a team** is Claude's until there is room again, and ChatGPT's then:
+[TEAMS.md](TEAMS.md#when-chatgpts-plan-is-used-up).
+
+* **Pictures wait.** What only ChatGPT can do is not made up for: Claude is told so, and
+  `image_create` says until when there is none.
+* **What it may do.** A mode without permission prompts holds where everybody whose
+  messages go along may choose one; else — a device without that right, a script, another
+  session, the browser's side panel — Claude goes on with *Accept edits*. One in which
+  ChatGPT only reads goes on with *Ask*: Claude asks before each change, too.
+* **Where.** Claude Code runs what a folder's own settings say, which ChatGPT never did.
+  So it goes on only in a folder Claude Code trusts, or in the one for conversations about
+  no project as long as there is no `.claude` folder and no `.mcp.json` in it. Elsewhere the
+  conversation says why it does not: what was asked goes along as soon as it can, with the
+  next thing you write (after a restart of Mother Claude, as a part of what was said).
+* **What was said goes to Anthropic** then, as what a Claude session says to ChatGPT
+  goes to OpenAI.
+
+Each time the plan runs out on a conversation is an audit line (`chatgpt.fallback`: both
+sessions and the mode, no text) and a notice on this computer.
 
 ## From your other computers
 

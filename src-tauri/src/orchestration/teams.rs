@@ -22,7 +22,8 @@ use super::router::{ModelChoice, RoleChoice};
 use super::runner;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
-use crate::claude::model::{Assistant, SessionRole};
+use crate::chatgpt::fallback::Part;
+use crate::claude::model::{Assistant, SessionRole, WentOn};
 use crate::machines::choice::{self, Needs};
 use crate::mcp::sessions::later::Awaited;
 use crate::state::AppState;
@@ -297,6 +298,29 @@ pub struct RoleSlot {
     /// is told (`sources::put`, `roles::lead::refresh`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sources_due: bool,
+    /// Claude has it for now, as ChatGPT's plan is used up: what it goes back
+    /// to ([`super::stand_in`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stand_in: Option<Box<super::stand_in::StandIn>>,
+    /// Of a role of ChatGPT's the sessions Claude had it with for a while, of one
+    /// of Claude's those ChatGPT had it with before: what they did is that one's
+    /// work.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stood_in: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chatgpts: Vec<String>,
+    /// Since when ChatGPT's conversation of the role has heard nothing of what Claude
+    /// did in its place: it is told as it goes on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_since: Option<i64>,
+    /// What somebody wrote to the role, which nobody answered yet: told its session
+    /// before anything else as it starts next.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Part>,
+    /// Whoever changed it last has no right to what asks nobody: nor has the Claude
+    /// that has it for ChatGPT.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -322,6 +346,18 @@ impl RoleSlot {
         self.ahead_since = None;
         self.account = None;
         self.goals_told.clear();
+        self.away_since = None;
+    }
+
+    /// How the role or its team works is not what its conversation knows any
+    /// more: it hears of it at its next start, and so does the one ChatGPT has
+    /// while Claude has the role ([`super::stand_in`]).
+    pub fn charter_is_news(&mut self) {
+        self.charter_changed |= self.session_id.is_some();
+        let waits = self.stand_in.as_mut().and_then(|w| w.theirs.as_mut());
+        if let Some(theirs) = waits {
+            theirs.charter_changed = true;
+        }
     }
 
     /// Its conversation heard of goals `ids`; `fresh`: it is a new one,
@@ -407,6 +443,10 @@ pub struct RemoteStatus {
     pub place_due: bool,
     /// What it waits for between its turns there: ChatGPT's plan is used up.
     pub waits: Option<String>,
+    /// … and somebody told it something that it has not answered.
+    pub unanswered: bool,
+    /// A limit of its account's plan pauses it there.
+    pub limited: bool,
     /// The other sessions whose answers it waits for there.
     pub awaits: Vec<Awaited>,
     pub session: Option<String>,
@@ -810,9 +850,12 @@ impl Team {
     /// the role says (`any`, `has:docker`), or nothing in particular for a
     /// worker of a team that spreads. Never for the lead, a role that names
     /// a computer, stays on this one or has its folder on one, nor one of
-    /// ChatGPT's, which goes where ChatGPT is.
+    /// ChatGPT's, which goes where ChatGPT is — nor one that Claude has for
+    /// ChatGPT for a while ([`super::stand_in`]), whose place stays.
     pub fn open_to(&self, role: &RoleDef) -> Option<Needs> {
-        if role.lead || role.is_chatgpt() || self.in_place_on(role).is_some() {
+        let for_now = |s: &RoleSlot| s.stand_in.is_some();
+        let for_now = self.roles.get(&role.id).is_some_and(for_now);
+        if role.lead || role.is_chatgpt() || for_now || self.in_place_on(role).is_some() {
             return None;
         }
         let free = self.spread && role.machine_spec().is_none() && !role.stays;
@@ -1470,6 +1513,23 @@ impl Teams {
         self.lock().closing.remove(team);
     }
 
+    /// Where the role of ChatGPT's conversation `session` is while Claude has it
+    /// for now, in a team that runs: its session, once it has one, and until when.
+    pub fn went_on(&self, session: &str) -> Option<WentOn> {
+        let inner = self.lock();
+        let running = inner.teams.values().filter(|t| !t.stopped);
+        let mut slots = running.flat_map(|t| t.roles.values());
+        slots.find_map(|s| {
+            let was = s.stand_in.as_ref()?;
+            (was.conversation() == Some(session)).then(|| WentOn {
+                session: s.claudes().unwrap_or_default().to_string(),
+                at: was.since,
+                until: was.until,
+                ..Default::default()
+            })
+        })
+    }
+
     /// The running team and the role of a session Mother Claude started here
     /// for one: never a session started elsewhere that took a role, nor one
     /// of a role that runs on another computer.
@@ -1625,6 +1685,7 @@ impl Teams {
                 }
             }
             slot.session_id = Some(session.to_string());
+            slot.note_stands_in();
             slot.foreign = foreign;
             slot.started_at = Some(now);
             slot.stopped_at = None;
@@ -1704,6 +1765,10 @@ pub struct RoleView {
     /// Who runs it; absent: Claude.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant: Option<Assistant>,
+    /// Claude has it for now, as ChatGPT's plan is used up: since when, and
+    /// until when as far as that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stand_in: Option<StandInView>,
     pub state: RoleState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -1791,6 +1856,15 @@ pub struct RoleView {
     /// or on the computer it runs on.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub awaits: Vec<Awaited>,
+}
+
+/// Since when Claude has a role of ChatGPT's, and until when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandInView {
+    pub since: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 /// A paused team, for the Teams page.
@@ -2042,6 +2116,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         (b.counts(), b.tasks.clone(), b.goals.clone())
     });
     let moves = super::moves::all(state, team);
+    let set_up = team.as_set_up();
     let mut roles = Vec::new();
     for role in &team.template.roles {
         let slot = team.slot(&role.id);
@@ -2146,6 +2221,10 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             kind: role.kind_name().map(str::to_string),
             description: role.description.clone(),
             assistant: role.assistant,
+            stand_in: slot.stand_in.as_ref().map(|s| StandInView {
+                since: s.since,
+                until: s.until,
+            }),
             state: role_state,
             session_id: slot.session_id.clone(),
             session_name: team.session_name(&role.id),
@@ -2162,7 +2241,12 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                     .or_else(|| role.effort.clone().filter(|_| role.is_chatgpt())),
             },
             model_reason: slot.model_reason.clone(),
-            chosen,
+            // (Of one Claude has for a while: what is chosen for the role, not how
+            // Claude goes on with it.)
+            chosen: match &slot.stand_in {
+                Some(_) => set_up.role(&role.id).and_then(|r| set_up.chosen_for(r)),
+                None => chosen,
+            },
             permission_mode: role.mode().to_string(),
             // On the lead's code elsewhere it always has a worktree of its
             // own; in place only when the role asks for one (Claude Code

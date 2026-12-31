@@ -8,6 +8,9 @@ mod chatgpt;
 #[cfg(unix)]
 #[path = "support/codex.rs"]
 mod codex;
+#[cfg(unix)]
+#[path = "together/fallback.rs"]
+mod fallback;
 #[path = "support/kept.rs"]
 mod kept;
 #[path = "together/resources.rs"]

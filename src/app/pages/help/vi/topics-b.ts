@@ -1205,7 +1205,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nó không build và không commit gì: trưởng nhóm commit những gì nó để lại. Dù vậy, mỗi tác vụ vẫn cho thấy những gì nó đã thay đổi.',
           'Một mẫu có thể để ngỏ lựa chọn này: **ChatGPT nếu có máy cài sẵn, nếu không thì Claude**. **Bắt đầu một nhóm** cho thấy mỗi vai trò được giao cho ai, và bạn vẫn đổi được. Trong **Marketing campaign**, hai vai trò viết để ngỏ như vậy, còn vai trò thiết kế là của ChatGPT.',
           'Nó chạy trên máy có ChatGPT. Nếu đó là máy khác, nó làm việc ở đó trên một bản sao của dự án (dự án phải nằm trong git), và kết quả trở về dưới dạng một nhánh. Máy đó cần cấp cho máy này quyền **Chạy** và **Điều khiển**.',
-          'Khi gói đã dùng hết, hoặc ChatGPT bị tắt hay chưa đăng nhập, vai trò sẽ chờ và ô của nó cho biết lý do. Nó tự làm tiếp khi có thể, trong cùng cuộc trò chuyện, và Claude không bao giờ làm thay. Khi gói hết giữa lúc nó làm việc, trưởng nhóm được báo ngay, kèm giờ có thể dùng lại. Sau mười phút, điện thoại của bạn cũng được báo.',
+          'Khi gói đã dùng hết, Claude giữ vai trò đó cho đến khi dùng lại được, và làm tiếp tác vụ đang dở. Ô của vai trò ghi rõ đến khi nào. **Giữ Claude** để Claude giữ luôn. Trưởng nhóm được báo, vì hình ảnh phải chờ.',
+          'Vai trò nào nhất định phải là ChatGPT thì có thể chờ: trong phần cài đặt của nó, chọn **Vai trò chờ ChatGPT**. Nó cũng chờ khi ChatGPT bị tắt hoặc chưa đăng nhập. Nó tự làm tiếp trong cùng cuộc trò chuyện, và sau mười phút điện thoại của bạn được báo.',
           'Các tác vụ của nó được tính vào gói ChatGPT: không có giá trong **Hoạt động** hay trong các báo cáo.',
         ],
         links: [{ label: 'Xem Trò chuyện với ChatGPT', path: '/help/chatgpt' }],
@@ -1282,7 +1283,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Nhóm không đăng gì cả.',
           'Nếu không máy nào của bạn có ChatGPT, hãy giao vai trò thiết kế cho Claude khi bắt đầu: khi đó nó mô tả từng ảnh thay vì vẽ.',
-          'Một ảnh dùng gói ChatGPT bằng khoảng ba đến năm câu trả lời. Khi gói đã dùng hết, công việc sẽ chờ rồi tự tiếp tục.',
+          'Một ảnh dùng gói ChatGPT bằng khoảng ba đến năm câu trả lời. Khi gói đã dùng hết, Claude làm tiếp phần chữ, còn hình ảnh phải chờ.',
         ],
       },
       {

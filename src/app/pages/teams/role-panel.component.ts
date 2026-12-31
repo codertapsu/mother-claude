@@ -256,6 +256,23 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             </select>
             <span class="field-hint">{{ runnerHint() }}</span>
           </label>
+          @if (runner() !== 'claude') {
+            <label class="field">
+              <span class="lbl">{{ 'When ChatGPT’s plan is used up' | t }}</span>
+              <select
+                name="role-awaits"
+                [disabled]="!ed.editable()"
+                (change)="update({ awaitsChatgpt: value($event) === 'wait' || undefined })"
+              >
+                <option value="claude" [selected]="!r.awaitsChatgpt">
+                  {{ 'Claude has it until there is room again' | t }}
+                </option>
+                <option value="wait" [selected]="!!r.awaitsChatgpt">
+                  {{ 'It waits for ChatGPT' | t }}
+                </option>
+              </select>
+            </label>
+          }
         }
         <label class="field">
           <span class="lbl">{{ 'Model' | t }}</span>

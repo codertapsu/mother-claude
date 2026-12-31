@@ -222,7 +222,7 @@ pub(super) async fn prepare_in_place(
     }
     let record = known.as_ref().map(|h| h.record());
     let can_resume = match (&b.resume, &record) {
-        (Some(id), Some(r)) => resumable(state, r, id).await,
+        (Some(id), Some(r)) => resumable(state, r, id, b.assistant).await,
         _ => false,
     };
     Ok(json!({

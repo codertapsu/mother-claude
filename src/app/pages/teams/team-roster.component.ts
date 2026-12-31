@@ -27,6 +27,7 @@ import {
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { resetClock } from '../../shared/util';
 
 /** A role given to a running session (`TeamRosterComponent.take`). */
 export interface RoleTaken {
@@ -205,6 +206,21 @@ export interface RoleTaken {
               <mc-time mode="elapsed" [ms]="r.quietSince" />
             </div>
           }
+          @if (r.standIn) {
+            <div class="small stand-in wrap">
+              <span>{{ standsIn(r) }}</span>
+              <button
+                class="btn small"
+                type="button"
+                name="keep-claude"
+                [disabled]="busy()"
+                [title]="'It stays Claude’s, also once ChatGPT has room again' | t"
+                (click)="keepClaude.emit(r)"
+              >
+                {{ 'Keep Claude' | t }}
+              </button>
+            </div>
+          }
           @if (r.lastError && (r.state === 'stopped' || r.state === 'notStarted')) {
             <div class="small error-line wrap">{{ r.lastError }}</div>
           }
@@ -373,6 +389,13 @@ export interface RoleTaken {
       .warn-line {
         color: var(--amber);
       }
+      .stand-in {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.2rem 0.5rem;
+        color: var(--amber);
+      }
       .awaits a {
         color: inherit;
       }
@@ -421,6 +444,7 @@ export class TeamRosterComponent {
   readonly busy = input(false);
   readonly startRole = output<RoleView>();
   readonly stopRole = output<RoleView>();
+  readonly keepClaude = output<RoleView>();
   readonly release = output<RoleView>();
   readonly take = output<RoleTaken>();
   /** Change a role (the team's template, that role shown first). */
@@ -459,6 +483,14 @@ export class TeamRosterComponent {
     return a.computer
       ? tr('Waits for the answer of “{name}” on {computer}', who)
       : tr('Waits for the answer of “{name}”', who);
+  }
+
+  /** That Claude has it for now, and until when. */
+  protected standsIn(r: RoleView): string {
+    const time = resetClock(r.standIn?.until);
+    return time
+      ? tr('ChatGPT’s plan is used up: Claude has it until {time}.', { time })
+      : tr('ChatGPT’s plan is used up: Claude has it for now.');
   }
 
   /** Its session has given no sign of life in its turn for a while. */

@@ -15,6 +15,7 @@ import { CopyButtonComponent } from '../../shared/copy-button.component';
 import { IconComponent } from '../../shared/icon.component';
 import { PlanMeterComponent } from '../../shared/plan-meter.component';
 import { relativeTime, shortPath } from '../../shared/util';
+import { ChatGptFallbackComponent } from './chatgpt-fallback.component';
 
 /**
  * ChatGPT on Accounts (docs/CHATGPT.md): whether it is on this computer,
@@ -26,7 +27,14 @@ import { relativeTime, shortPath } from '../../shared/util';
 @Component({
   selector: 'mc-chatgpt-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CopyButtonComponent, IconComponent, PlanMeterComponent, RouterLink, TPipe],
+  imports: [
+    ChatGptFallbackComponent,
+    CopyButtonComponent,
+    IconComponent,
+    PlanMeterComponent,
+    RouterLink,
+    TPipe,
+  ],
   template: `
     @if (shown(); as v) {
       <h2>ChatGPT</h2>
@@ -219,6 +227,7 @@ import { relativeTime, shortPath } from '../../shared/util';
                 }
               </div>
             }
+            <mc-chatgpt-fallback />
             <div class="status">
               <span class="muted small">{{ read() }}</span>
               <button
@@ -255,6 +264,11 @@ import { relativeTime, shortPath } from '../../shared/util';
           <p class="notice warn small" role="status">
             {{ 'Last check failed: {error}' | t: { error: v.error } }}
           </p>
+        }
+        @if (v.state !== 'ready' && elsewhere()) {
+          <!-- Teams of this computer use a paired one's: how Claude goes on for
+               them is set here. -->
+          <mc-chatgpt-fallback />
         }
         @if (error()) {
           <p class="error-text small" role="alert">{{ error() }}</p>
@@ -322,6 +336,8 @@ export class ChatGptCardComponent {
   private readonly clock = inject(NowService);
   private readonly auth = inject(AuthService);
   private readonly places = inject(ChatGptPlacesService);
+  /** A paired computer's can be used from here. */
+  protected readonly elsewhere = computed(() => this.places.elsewhere().length > 0);
   protected readonly picker = inject(FolderPickerService);
   protected readonly isDesktop = this.auth.isDesktop;
   /** The ChatGPT app keeps its Codex to itself there (docs/CHATGPT.md). */

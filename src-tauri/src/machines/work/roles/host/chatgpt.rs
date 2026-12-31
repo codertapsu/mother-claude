@@ -7,7 +7,6 @@
 //! Claude's.
 
 use super::*;
-use crate::chatgpt::elsewhere;
 use crate::claude::accounts::DEFAULT_ID;
 use crate::claude::model::Assistant;
 use crate::orchestration::launcher::chatgpt::{self as role, Opened};
@@ -25,11 +24,19 @@ pub(super) fn account(
     }
 }
 
-/// What a role ChatGPT runs waits for here: its plan, its sign-in, the
-/// switch that turns it on. `None`: nothing, or Claude runs it.
-pub(super) async fn waits(state: &AppState, assistant: Option<Assistant>) -> Option<String> {
+/// What a role ChatGPT runs with `model` waits for here: its plan, that model's
+/// own limit, its sign-in, the switch that turns it on. `None`: nothing, or Claude
+/// runs it.
+pub(super) async fn waits(
+    state: &AppState,
+    assistant: Option<Assistant>,
+    model: &str,
+) -> Option<String> {
     assistant?;
-    elsewhere::why_not_here(state).await
+    match elsewhere::why_not_here(state).await {
+        None => elsewhere::used_up_here(state, Some(model)),
+        why => why,
+    }
 }
 
 /// The role's conversation, open here and told what the role is, with

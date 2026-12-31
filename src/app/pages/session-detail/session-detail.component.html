@@ -8,6 +8,9 @@
          only the offer to go on here from this computer's copy. -->
     <mc-lives-on-banner class="sd-machine" />
   }
+  @if (ctx.session()?.wentOn) {
+    <mc-went-on-banner class="sd-machine" />
+  }
   <mc-move-line class="sd-move" />
 
   @if (ctx.session(); as s) {

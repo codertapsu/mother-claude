@@ -90,6 +90,7 @@ import { PinsView, normalizePins } from './pins';
 import {
   ChatGptBrowser,
   ChatGptConversations,
+  ChatGptFallback,
   ChatGptModel,
   ChatGptView,
   normalizeChatGpt,
@@ -2282,6 +2283,11 @@ export class ApiService {
     return this.post<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}/stop`, {});
   }
 
+  /** Claude keeps a role it has only while ChatGPT's plan is used up. */
+  keepClaudeInRole(id: string, role: string): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}/keep`, {});
+  }
+
   /** A running session takes the role: one started elsewhere goes on as it
    * runs; one Mother Claude runs is restarted as the role's session. */
   takeTeamRole(id: string, role: string, sessionId: string): Promise<TeamView> {
@@ -3003,6 +3009,13 @@ export class ApiService {
   async setChatGptFolder(folder: string): Promise<ChatGptView> {
     return this.chatGptView(
       await this.req<unknown>('/chatgpt', { method: 'PUT', body: JSON.stringify({ folder }) }),
+    );
+  }
+
+  /** Desktop: how Claude goes on once ChatGPT's plan is used up. */
+  async setChatGptFallback(fallback: ChatGptFallback): Promise<ChatGptView> {
+    return this.chatGptView(
+      await this.req<unknown>('/chatgpt', { method: 'PUT', body: JSON.stringify({ fallback }) }),
     );
   }
 

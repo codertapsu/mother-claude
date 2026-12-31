@@ -120,6 +120,7 @@ async fn take(
         }
     });
     if out.is_ok() {
+        super::stand_in::given(state, team_id, role_id).await;
         launcher::catch_up(state, &team, role_id);
         super::routes::audit(
             state,
@@ -333,6 +334,8 @@ async fn restart(
     let mut slot = team.slot(&role.id);
     slot.session_id = Some(id.to_string());
     slot.foreign = false;
+    // (It is this session's, not one Claude has for a while.)
+    slot.stand_in = None;
     slot.charter_rev = Some(super::charter::NO_CHARTER_REV);
     // It runs under the role's account (asked before anything stopped).
     slot.account = Some(closing.account.clone());

@@ -1,4 +1,11 @@
-import { ChatGptAccess, PlanUsage, PlanWindow, SessionSummary, SignInBrowser } from './models';
+import {
+  ChatGptAccess,
+  PermissionMode,
+  PlanUsage,
+  PlanWindow,
+  SessionSummary,
+  SignInBrowser,
+} from './models';
 
 /**
  * ChatGPT on this computer (docs/CHATGPT.md): found or not, turned on or
@@ -26,6 +33,17 @@ export interface ChatGptSignIn {
   error?: string;
 }
 
+/** How Claude goes on once ChatGPT's plan is used up. */
+export interface ChatGptFallback {
+  /** Off: what ChatGPT does waits until its plan opens again. */
+  on: boolean;
+  model: string;
+  /** `null`, or absent: the model's own. (Left out when it is set, it is the
+   * default one.) */
+  effort?: string | null;
+  permissionMode: PermissionMode;
+}
+
 export interface ChatGptView {
   enabled: boolean;
   state: ChatGptState;
@@ -44,6 +62,8 @@ export interface ChatGptView {
   images?: boolean;
   /** Where a conversation without a project works. */
   folder?: string;
+  /** Absent from an older server, where everything waits. */
+  fallback?: ChatGptFallback;
   signIn?: ChatGptSignIn;
   refreshing: boolean;
   /** Why it cannot be used, or what the last check failed with. */
@@ -89,6 +109,12 @@ export interface ChatGptConversations {
   conversations: ChatGptConversation[];
   /** There are more: `after` for the next page. */
   next?: string;
+}
+
+/** What is said to it now goes to Claude: its plan is used up, and the desktop
+ * wants that. */
+export function goesToClaude(v: Pick<ChatGptView, 'usedUp' | 'fallback'> | null): boolean {
+  return !!v?.usedUp && !!v.fallback?.on;
 }
 
 /** The efforts a model takes, the least first: `id`'s, else (a model this
@@ -266,6 +292,8 @@ export function normalizeChatGpt(raw: unknown): ChatGptView | null {
   const version = str(r['version']);
   const error = str(r['error']);
   const folder = str(r['folder']);
+  const until = r['usedUpUntil'];
+  const fallback = normalizeFallback(r['fallback']);
   return {
     enabled: r['enabled'] === true,
     state,
@@ -282,11 +310,27 @@ export function normalizeChatGpt(raw: unknown): ChatGptView | null {
         }
       : {}),
     ...(usage ? { usage } : {}),
+    ...(r['usedUp'] === true ? { usedUp: true } : {}),
+    ...(typeof until === 'number' ? { usedUpUntil: until } : {}),
     ...(typeof r['images'] === 'boolean' ? { images: r['images'] } : {}),
     ...(folder ? { folder } : {}),
+    ...(fallback ? { fallback } : {}),
     ...(signIn ? { signIn } : {}),
     refreshing: r['refreshing'] === true,
     ...(error ? { error } : {}),
+  };
+}
+
+function normalizeFallback(raw: unknown): ChatGptFallback | null {
+  const r = obj(raw);
+  const model = str(r?.['model']);
+  if (!r || !model) return null;
+  const effort = str(r['effort']);
+  return {
+    on: r['on'] === true,
+    model,
+    ...(effort ? { effort } : {}),
+    permissionMode: (str(r['permissionMode']) ?? 'default') as PermissionMode,
   };
 }
 

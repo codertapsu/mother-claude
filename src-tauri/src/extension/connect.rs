@@ -24,7 +24,7 @@ use super::sites::{origin_of, SiteMode};
 use crate::claude::model::{
     Assistant, MessageCap, NoticeLevel, SessionStatus, SessionSummary, Surface,
 };
-use crate::server::context::ClientContext;
+use crate::server::context::{ClientContext, Principal};
 use crate::state::AppState;
 
 /// The longest message the side panel sends (characters).
@@ -115,12 +115,29 @@ fn tell_how(s: &SessionSummary) -> Option<&'static str> {
     }
 }
 
-fn why_not(s: &SessionSummary) -> Option<&'static str> {
+/// Why the user's words do not go to it from a browser, though a message reaches
+/// it: the code and the sentence.
+fn not_from_here(state: &AppState, s: &SessionSummary) -> Option<(&'static str, &'static str)> {
     if bypasses(s) {
-        return Some(
+        return Some((
+            "needs_desktop",
             "It runs without permission prompts: tell it what to do from Mother Claude on the \
              desktop.",
-        );
+        ));
+    }
+    // (What Claude does for it meanwhile, it does without this browser's tab, and
+    // maybe without asking.)
+    let claudes = s.assistant.is_some() && crate::chatgpt::fallback::is_claudes(state, &s.id);
+    claudes.then_some((
+        "used_up",
+        "ChatGPT's plan is used up, and Claude goes on with this conversation: write to it in \
+         Mother Claude.",
+    ))
+}
+
+fn why_not(state: &AppState, s: &SessionSummary) -> Option<&'static str> {
+    if let Some((_, why)) = not_from_here(state, s) {
+        return Some(why);
     }
     tell_how(s).is_none().then_some(
         "Mother Claude can't send it messages: turn on Sessions started elsewhere in the app \
@@ -139,9 +156,9 @@ fn entry(state: &AppState, conn: &Conn, s: &SessionSummary) -> Value {
         "status": status_text(s.status),
         "lastActivityAt": s.last_activity_at,
         "owned": s.owned,
-        "canTell": tell_how(s).is_some() && !bypasses(s),
+        "canTell": why_not(state, s).is_none(),
         "tellHow": tell_how(s),
-        "whyNot": why_not(s),
+        "whyNot": why_not(state, s),
         "hasTools": has_tools(state, s),
         "lease": lease.map(|l| l.id),
     })
@@ -292,12 +309,8 @@ pub async fn tell(
         ));
     }
     let s = live_session(state, v).await?;
-    if bypasses(&s) {
-        return Err(Refusal::new(
-            "needs_desktop",
-            "This session runs without permission prompts: tell it what to do from Mother \
-             Claude on the desktop.",
-        ));
+    if let Some((code, why)) = not_from_here(state, &s) {
+        return Err(Refusal::new(code, why));
     }
     let connected = state
         .extension
@@ -320,7 +333,12 @@ pub async fn tell(
     });
     let browser = browser_name(state, conn);
     let text = compose(&browser, &message, origin.as_deref(), mode, s.assistant);
-    let receipt = crate::server::routes::control::deliver_message(state, ctx, &s.id, &text)
+    // (Should OpenAI refuse it, Claude goes on with it, and asks.)
+    let mut ctx = ctx.clone();
+    if s.assistant.is_some() {
+        ctx.principal = Principal::Mcp;
+    }
+    let receipt = crate::server::routes::control::deliver_message(state, &ctx, &s.id, &text)
         .await
         .map_err(|e| Refusal::new(&e.code, e.message))?;
     super::activity::audit_change(

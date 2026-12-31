@@ -15,10 +15,12 @@ import { chatGptCaps, chatGptSession } from '../../core/mock/mock-chatgpt';
 import { SessionDetail, SessionSummary } from '../../core/models';
 import { NoticeService } from '../../core/notice.service';
 import { RealtimeService } from '../../core/realtime.service';
+import { resetClock } from '../../shared/util';
 import { ComposerComponent } from './composer.component';
 import { SessionChipsComponent } from './session-chips.component';
 import { SessionContext } from './session-context';
 import { SessionHeaderComponent } from './session-header.component';
+import { WentOnBannerComponent } from './went-on-banner.component';
 
 const ID = '01a2a2ff-6ce1-7232-b145-765a21c1fc48';
 
@@ -157,6 +159,45 @@ describe('A ChatGPT conversation on its page', () => {
     await act('forget');
     expect(backend.calls).toContain(`POST /sessions/${ID}/rm`);
     expect(went).toHaveBeenCalledWith(['/']);
+  });
+
+  it('says where Claude went on with it, and opens that when something is said', async () => {
+    const until = new Date().setHours(23, 58, 0, 0);
+    const now = { session: 'claudes', at: 1, until, now: true };
+    open({ control: chatGptCaps(), wentOn: now });
+    const banner = await show(WentOnBannerComponent);
+    expect(text(banner.el.querySelector('span'))).toBe(
+      `ChatGPT’s plan is used up until ${resetClock(until)}. Claude goes on with this conversation, and what you write here goes there.`.replace(
+        /\s/g,
+        ' ',
+      ),
+    );
+    expect(banner.el.querySelector('a')?.getAttribute('href')).toBe('/session/claudes');
+    // Once what is said is ChatGPT's again, it only says where that was.
+    open({ wentOn: { ...now, now: false } });
+    banner.fixture.detectChanges();
+    expect(text(banner.el)).toContain('Claude went on with this conversation while');
+    open({ control: chatGptCaps() });
+    banner.fixture.detectChanges();
+    expect(text(banner.el)).toBe('');
+
+    const { el, fixture } = await show(ComposerComponent);
+    const went = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    backend.routes.set(`/sessions/${ID}/message`, () => ({
+      status: 200,
+      body: { delivery: 'sent', messageId: 'm', session: 'claudes' },
+    }));
+    const box = el.querySelector('textarea') as HTMLTextAreaElement;
+    expect(box.placeholder).toBe('Message ChatGPT…');
+    open({ control: chatGptCaps(), wentOn: now });
+    fixture.detectChanges();
+    expect(box.placeholder).toBe('Message Claude…');
+    box.value = 'And a title';
+    box.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('.send')?.click();
+    await flush();
+    expect(went).toHaveBeenCalledWith(['/session', 'claudes']);
   });
 
   it('writes to ChatGPT, and offers a copy when its app has it open', async () => {

@@ -1,6 +1,10 @@
 //! The launcher's loop: each running team's roles started, handed their next
 //! task, woken and stopped when idle.
 
+use std::future::Future;
+
+use futures_util::future::BoxFuture;
+
 use super::quiet::own_moves;
 use super::*;
 use crate::orchestration::capacity::Place;
@@ -135,7 +139,7 @@ async fn hand(
         return;
     };
     super::super::delegation::on_change(state, &team.id, change).await;
-    if super::super::delegation::deliver(state, team, &role.id, &text).await {
+    if super::super::delegation::hand_packet(state, team, &role.id, &text).await {
         task_started(state, team, role, session, tid);
     } else {
         // Nobody took it: back on the board.
@@ -290,16 +294,26 @@ pub fn idle_stop_due(since: i64, now: i64, minutes: u32) -> bool {
 /// quiet (the same idle-stop rule).
 ///
 /// A pass awaits much of the app, one thing inside the other: its parts are
-/// kept on the heap, or a debug build runs out of stack.
+/// kept on the heap ([`on_heap`]), or a debug build runs out of stack.
 pub async fn tick(state: &AppState) {
-    Box::pin(pass(state, false)).await;
+    on_heap(|| pass(state, false)).await;
+}
+
+/// What `f` does, made and kept on the heap. (`Box::pin(f())` where it is awaited
+/// makes it on the stack first, and a debug build keeps room for each of them there.)
+#[inline(never)]
+fn on_heap<'a, F>(f: impl FnOnce() -> F) -> BoxFuture<'a, F::Output>
+where
+    F: Future + Send + 'a,
+{
+    Box::pin(f())
 }
 
 /// [`tick`], as the loop makes it: a role that starts on another computer
 /// starts there beside the pass, since a project's first way there may take
 /// minutes, in which no other team would be served.
 pub async fn tick_beside(state: &AppState) {
-    Box::pin(pass(state, true)).await;
+    on_heap(|| pass(state, true)).await;
 }
 
 async fn pass(state: &AppState, beside: bool) {
@@ -308,40 +322,46 @@ async fn pass(state: &AppState, beside: bool) {
     // loop reads what was last heard).
     crate::machines::work::roles::lead::refresh_all(state);
     // The routines due now file their tasks, which this pass hands out.
-    super::super::routines::tick(state, now).await;
+    on_heap(|| super::super::routines::tick(state, now)).await;
     // What the teams that work for another have for each other.
-    Box::pin(super::super::links::tick(state)).await;
+    on_heap(|| super::super::links::tick(state)).await;
     let mut running = running_workers(state).await;
     let mut wants = Vec::new();
     let teams = state.teams.all();
     let ids: Vec<String> = teams.iter().map(|t| t.id.clone()).collect();
     for team in teams {
-        brief_to_goal(state, &team).await;
+        on_heap(|| brief_to_goal(state, &team)).await;
         // Finished work the lead merged since: what builds on it may start.
         if !team.stopped {
-            super::super::merged::follow(state, &team, now).await;
+            on_heap(|| super::super::merged::follow(state, &team, now)).await;
         }
         // Every task's wait as the board says now (a change elsewhere, or a
         // board an older version wrote).
         let settled = state.teams.boards.settle(&team.project);
-        super::super::delegation::on_changes(state, &team.id, settled).await;
+        on_heap(|| super::super::delegation::on_changes(state, &team.id, settled)).await;
         if team.stopped {
             continue;
         }
-        wants.extend(Box::pin(tick_team(state, &team, now, &mut running)).await);
+        // (Before what was set aside until ChatGPT has room goes back to Claude.)
+        let back = on_heap(|| back_to_chatgpt(state, &team, &mut running)).await;
+        let team = match back {
+            true => state.teams.get(&team.id).unwrap_or(team),
+            false => team,
+        };
+        wants.extend(on_heap(|| tick_team(state, &team, now, &mut running)).await);
     }
     // Every team's roles that are to start, in the order this computer's
     // places are shared.
     let asks: Vec<StartRequest> = wants.iter().map(|w| w.ask.clone()).collect();
     capacity::only_wait(state, &ids, &asks);
-    Box::pin(start_wanted(state, wants, now, &mut running, beside)).await;
+    on_heap(|| start_wanted(state, wants, now, &mut running, beside)).await;
     // What still needs the user, once it has waited the time they chose.
     remind_needs(state, now).await;
     crate::machines::work::tasks::stop_idle(state, now).await;
     crate::machines::work::roles::host::stop_unattended(state, now).await;
     // The gate Mother Claude runs: the next one starts, a cut one waits
     // again (docs/TEAMS.md "The gate").
-    super::super::gate::pump(state).await;
+    on_heap(|| super::super::gate::pump(state)).await;
     // The teams whose board changed: their view, once for every change.
     for id in state.teams.views_to_send() {
         super::super::delegation::publish_team(state, &id).await;
@@ -482,6 +502,34 @@ async fn look_again_due(state: &AppState, team: &Team, now: i64) {
     }
 }
 
+/// The roles of `team` that Claude has for ChatGPT, and that are between two
+/// tasks, are ChatGPT's again once that has room. Whether one is: the team is
+/// another one from then on.
+async fn back_to_chatgpt(state: &AppState, team: &Team, running: &mut Vec<RunningWorker>) -> bool {
+    let mut any = false;
+    if team.paused.is_some() {
+        return any;
+    }
+    for role in &team.template.roles {
+        let slot = team.slot(&role.id);
+        let starting = || state.teams.runtime(&team.id, &role.id).starting;
+        if slot.stand_in.is_none() || starting() {
+            continue;
+        }
+        // (Nor while it works on in a process from before a restart.)
+        let sid = slot.session_id.as_deref();
+        let held = |s| state.control.switches.holding(s).is_some() || runner::left_over(state, s);
+        if sid.is_some_and(held) || super::super::teams::liveness(state, &slot).await.1 {
+            continue;
+        }
+        if super::super::stand_in::end(state, team, role).await {
+            running.retain(|w| Some(w.session_id.as_str()) != sid);
+            any = true;
+        }
+    }
+    any
+}
+
 /// One team's part of a pass: its board's reviews opened, its sessions
 /// handed their next task, asked or stopped. What is to start is returned:
 /// the teams share this computer's places ([`start_wanted`]).
@@ -497,14 +545,14 @@ async fn tick_team(
     let paused = team.paused.as_ref();
     // What waits in the thread for a session that takes messages now.
     if paused.is_none() {
-        super::super::delegation::flush_waiting(state, team).await;
+        on_heap(|| super::super::delegation::flush_waiting(state, team)).await;
     }
     // What was set aside until now goes back to its holder.
     if paused.is_none() {
-        look_again_due(state, team, now).await;
+        on_heap(|| look_again_due(state, team, now)).await;
     }
     let mut tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
-    if release_orphans(state, team, &tasks, now).await {
+    if on_heap(|| release_orphans(state, team, &tasks, now)).await {
         tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
     }
     // A task in review at a stage a role or a kind gives gets its review
@@ -528,7 +576,7 @@ async fn tick_team(
             })
             .unwrap_or_default();
         if !opened.is_empty() {
-            super::super::delegation::on_changes(state, &team.id, opened).await;
+            on_heap(|| super::super::delegation::on_changes(state, &team.id, opened)).await;
             tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
         }
     }
@@ -569,7 +617,8 @@ async fn tick_team(
                 ))
             });
             if let Ok(Some(change)) = opened {
-                super::super::delegation::on_goal_change(state, &team.id, change).await;
+                let told = || super::super::delegation::on_goal_change(state, &team.id, change);
+                on_heap(told).await;
             }
         }
         tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
@@ -716,7 +765,8 @@ async fn tick_team(
                             ))
                         })
                         .unwrap_or_default();
-                    super::super::delegation::on_changes(state, &team.id, released).await;
+                    let told = || super::super::delegation::on_changes(state, &team.id, released);
+                    on_heap(told).await;
                     continue;
                 }
             }
@@ -792,18 +842,20 @@ async fn tick_team(
                 .roles
                 .get(&role.id)
                 .is_some_and(|r| sid.as_deref() == Some(r.session.as_str()));
-            if !held && super::super::pause::hold(state, &team.id, &role.id).await {
+            let hold = || super::super::pause::hold(state, &team.id, &role.id);
+            if !held && on_heap(hold).await {
                 changed = true;
             }
             continue;
         }
         if untold {
             // Queued behind a turn that runs, as a notice is.
-            super::super::delegation::tell_goals(state, &team.id, Told::Since).await;
+            let tells = || super::super::delegation::tell_goals(state, &team.id, Told::Since);
+            on_heap(tells).await;
         }
         // ChatGPT's plan is used up: it takes nothing until there is room
         // again, and keeps nobody from starting meanwhile.
-        if !busy && gives_up_place(state, team, role, running).await {
+        if !busy && on_heap(|| gives_up_place(state, team, role, running)).await {
             changed = true;
             continue;
         }
@@ -839,7 +891,7 @@ async fn tick_team(
                          sessions. Task {} waits for the next one",
                         t.id
                     );
-                    give_place(state, team, role, s, &why, running).await;
+                    on_heap(|| give_place(state, team, role, s, &why, running)).await;
                     continue;
                 }
                 handed.insert(t.id);
@@ -848,13 +900,8 @@ async fn tick_team(
                     // it, so this one stops (the next pass starts that one,
                     // once it is down).
                     if slot.stopped_at.is_none() {
-                        stop_role(
-                            state,
-                            &team.id,
-                            &role.id,
-                            "a new session of the role takes its task",
-                        )
-                        .await;
+                        let why = "a new session of the role takes its task";
+                        on_heap(|| stop_role(state, &team.id, &role.id, why)).await;
                         ws::publish_notice(
                             state,
                             NoticeLevel::Info,
@@ -879,7 +926,7 @@ async fn tick_team(
                         hand_over(state, team, role, s, t);
                     }
                 } else {
-                    dispatch(state, team, role, s, t).await;
+                    on_heap(|| dispatch(state, team, role, s, t)).await;
                 }
                 changed = true;
                 continue;
@@ -887,7 +934,7 @@ async fn tick_team(
         }
         // Quiet with something of its own to do: asked for it, and long
         // after, stalled.
-        changed |= nudge_quiet(state, team, role, held.as_ref(), now).await;
+        changed |= on_heap(|| nudge_quiet(state, team, role, held.as_ref(), now)).await;
         changed |= note_stall(state, team, role, now).await;
         // Idle with nothing to do (the lead: nothing waits for it, whoever
         // works): stopped after the template's minutes.
@@ -919,20 +966,15 @@ async fn tick_team(
                 let what = if role.lead { "its memory" } else { "its place" };
                 let why = format!("it had nothing to do, and {who} waits for {what}");
                 let sid = sid.as_deref().unwrap_or_default();
-                give_place(state, team, role, sid, &why, running).await;
+                on_heap(|| give_place(state, team, role, sid, &why, running)).await;
                 rest(state, team, role);
                 continue;
             }
         }
         let minutes = team.template.idle_stop_minutes();
         if idle_stop_due(since, now, minutes) {
-            stop_role(
-                state,
-                &team.id,
-                &role.id,
-                "the role was idle with nothing to do",
-            )
-            .await;
+            let why = "the role was idle with nothing to do";
+            on_heap(|| stop_role(state, &team.id, &role.id, why)).await;
             rest(state, team, role);
             ws::publish_notice(
                 state,
@@ -948,7 +990,7 @@ async fn tick_team(
         }
     }
     if changed {
-        super::super::delegation::publish_team(state, &team.id).await;
+        on_heap(|| super::super::delegation::publish_team(state, &team.id)).await;
     }
     wants
 }
@@ -1105,8 +1147,8 @@ fn stands_still(role: &RoleDef, why: &str, waits: &[Task]) -> String {
 }
 
 /// `role` has waited long: told to the phone, once a wait — and to the lead
-/// when ChatGPT runs it: what it waits for may not come today, and the lead
-/// can finish without.
+/// when ChatGPT runs it, or Claude for that: what it waits for may not come today,
+/// and the lead can finish without.
 async fn push_long_wait(state: &AppState, team: &Team, role: &str, now: i64) {
     let long = state.teams.with_runtime(&team.id, role, |r| {
         let wait = r.waiting.as_mut()?;
@@ -1121,7 +1163,8 @@ async fn push_long_wait(state: &AppState, team: &Team, role: &str, now: i64) {
     if first {
         super::super::delegation::push_waiting(state, team, role, &reasons);
     }
-    if let Some(role) = team.role(role).filter(|r| r.is_chatgpt()) {
+    let of_chatgpts = |r: &&RoleDef| r.is_chatgpt() || team.slot(&r.id).stand_in.is_some();
+    if let Some(role) = team.role(role).filter(of_chatgpts) {
         let text = |waits: &[Task]| cannot_start(role, &reasons, waits);
         tell_lead_once(state, team, role, text).await;
     }
@@ -1169,12 +1212,22 @@ async fn gives_up_place(
             let said = state.teams.remote_status(&there.binding);
             said.and_then(|s| s.waits)
         }
-        None if state.chatgpt.account.used_up().is_some() => no_chatgpt(state, role).await,
-        None => None,
+        None => {
+            let model = super::super::stand_in::model_of(state, role, &slot);
+            crate::chatgpt::elsewhere::used_up_here(state, model.as_deref())
+        }
     };
     let Some(why) = why else {
         return false;
     };
+    // Claude goes on with what it has to do, where the user wants that.
+    use super::super::stand_in;
+    let owes = || stand_in::owes_an_answer(state, team, role);
+    let due = !waits_for_it(state, team, role).is_empty() || owes();
+    if due && stand_in::begin(state, team, role).await {
+        running.retain(|w| Some(&w.session_id) != slot.session_id.as_ref());
+        return true;
+    }
     stop_role(state, &team.id, &role.id, &why).await;
     running.retain(|w| Some(&w.session_id) != slot.session_id.as_ref());
     state.teams.with_runtime(&team.id, &role.id, |r| {
@@ -1212,7 +1265,15 @@ async fn start_wanted_one(
         }
         Err(StartError::Waiting(_)) => {
             if let Some(team) = state.teams.get(&want.team) {
-                push_long_wait(state, &team, role, now).await;
+                // (One of ChatGPT's whose plan is used up is Claude's for now.)
+                let def = team.role(role).filter(|r| r.is_chatgpt());
+                let goes_on = match def {
+                    Some(def) => super::super::stand_in::begin(state, &team, def).await,
+                    None => false,
+                };
+                if !goes_on {
+                    push_long_wait(state, &team, role, now).await;
+                }
             }
             Some(want.team)
         }

@@ -714,6 +714,41 @@ async fn it_works_in_the_persons_browser_by_the_same_rules() {
         ),
         (&json!(id), &json!("ChatGPT"), &json!(true), &json!(true))
     );
+    // OpenAI refuses what was told from here: Claude goes on with it, and asks
+    // before it does more than change files.
+    let s = t.session(&id).await;
+    let cwd = PathBuf::from(s["cwd"].as_str().unwrap());
+    t.trust(&cwd);
+    let tell = json!({ "type": "session.tell", "id": "t0", "session": id,
+                       "message": "[limit] Post it." });
+    send(&mut ws, tell).await;
+    next_of(&mut ws, "ok").await;
+    let mut log = String::new();
+    for _ in 0..400 {
+        log = std::fs::read_to_string(cwd.join("fake-claude.log")).unwrap_or_default();
+        if log.contains("Post it.") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(log.contains("Post it.") && log.contains("acceptEdits"));
+    assert!(!log.contains("bypassPermissions"), "{log}");
+    // Its plan used up, Claude goes on with it, maybe without asking anybody:
+    // nothing goes there from a browser.
+    let full =
+        json!({ "usedPercent": 100, "windowDurationMins": 300, "resetsAt": 4_070_908_800_i64 });
+    let limits = json!({ "rateLimits": { "limitId": "codex", "primary": full } });
+    chatgpt::account::told(&t.st, "account/rateLimits/updated", &limits);
+    send(&mut ws, json!({ "type": "sessions", "id": "s2" })).await;
+    let rows = next_of(&mut ws, "ok").await["data"]["sessions"].clone();
+    let its = |r: &&Value| r["id"] == json!(id);
+    let row = rows.as_array().unwrap().iter().find(its).unwrap();
+    assert_eq!(row["canTell"], false, "{rows}");
+    let why = row["whyNot"].as_str().unwrap();
+    assert!(why.starts_with("ChatGPT's plan is used up"), "{why}");
+    let tell = json!({ "type": "session.tell", "id": "t1", "session": id, "message": "Post it." });
+    send(&mut ws, tell).await;
+    assert_eq!(next_of(&mut ws, "error").await["code"], "used_up");
 }
 
 /// OpenAI refuses it at 99 % of the plan's window: the session hears until when

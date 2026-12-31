@@ -97,6 +97,8 @@ pub(super) fn keep(
     let Some(dir) = dir_of(state, &before.id) else {
         return;
     };
+    // (A role Claude has for now is kept as it was set up.)
+    let before = &before.as_set_up();
     // It ran since the edit before it, or since the team started.
     let saved_at = revisions::numbers(&dir)
         .last()

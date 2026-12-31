@@ -75,6 +75,9 @@ export class SessionContext {
    * have none of Claude Code's own settings and files. */
   readonly assistant = computed(() => assistantName(this.session()));
   readonly chatGpt = computed(() => isChatGpt(this.session()));
+  /** Claude goes on with this conversation of ChatGPT's while that has no room:
+   * what is said here goes there. */
+  readonly goesToClaude = computed(() => !!this.session()?.wentOn?.now);
   readonly loading = signal(true);
   readonly loadError = signal('');
   /** The server said 404 (as opposed to not answering at all). */
@@ -309,6 +312,9 @@ export class SessionContext {
         ...(images.length ? { images } : {}),
       });
       if (res?.delivery === 'queued' || res?.delivery === 'relayed') this.scheduleDetail();
+      if (res?.session && res.session !== id && this.chatGpt()) {
+        void this.actions.wentOn(id, res.session);
+      }
       return res ?? { delivery: 'sent', messageId: '' };
     } catch (e) {
       const s = this.session();

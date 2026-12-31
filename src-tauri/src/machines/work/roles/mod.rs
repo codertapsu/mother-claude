@@ -91,7 +91,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::target::FileSpec;
-use crate::claude::model::Assistant;
+use crate::claude::model::{Assistant, WentOn};
 use crate::machines::choice::{self, Needs};
 use crate::machines::code::TaskTip;
 use crate::machines::grants::Grant;
@@ -701,6 +701,11 @@ pub struct RoleSpec {
     /// older computer passes this over, and asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unasked: bool,
+    /// Claude has it for a ChatGPT whose plan is used up
+    /// (`orchestration::stand_in`): what is said to the conversation it had is for
+    /// its session. An older computer passes this over.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stands_in: bool,
 }
 
 /// A role this computer runs for another one, as it keeps it (`role.json`;
@@ -1018,6 +1023,31 @@ impl Roles {
             .values()
             .find(|h| h.peek(|r| r.session.as_deref() == Some(session)))
             .cloned()
+    }
+
+    /// Where the role is that conversation `id` of ChatGPT's had here, while Claude
+    /// has it for that. (Of a team that is stopped only for as long as the plan is
+    /// used up: then it is a conversation as any.)
+    pub fn went_on(&self, state: &AppState, id: &str) -> Option<WentOn> {
+        let all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        let its = |r: &HostedRecord| {
+            let stands_in = r.spec.as_ref().is_some_and(|s| s.stands_in);
+            stands_in && r.previous.iter().any(|p| p == id)
+        };
+        let h = all.values().find(|h| h.peek(its))?.clone();
+        drop(all);
+        let r = h.record();
+        let session = r.session.clone().filter(|s| s != id)?;
+        let until = state.chatgpt.account.used_up();
+        if until.is_none() && !runner::is_up(state, &session) {
+            return None;
+        }
+        Some(WentOn {
+            session,
+            at: r.started_at.unwrap_or(r.created_at),
+            until: until.flatten(),
+            ..Default::default()
+        })
     }
 
     pub(crate) fn insert(&self, record: HostedRecord) -> Option<Arc<Hosted>> {

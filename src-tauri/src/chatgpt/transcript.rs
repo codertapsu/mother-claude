@@ -152,6 +152,16 @@ pub async fn page(state: &AppState, id: &str, asked: Asked) -> ApiResult<Transcr
     page.flatten().ok_or_else(|| ApiError::no_such_session(id))
 }
 
+/// All that was said and done in the conversation, oldest first.
+pub(super) async fn whole(state: &AppState, id: &str) -> ApiResult<Vec<UiEvent>> {
+    ensure(state, id).await?;
+    let all = state.chatgpt.threads.with_log(id, |log| {
+        let log = log.as_ref()?;
+        Some(log.events.clone())
+    });
+    all.flatten().ok_or_else(|| ApiError::no_such_session(id))
+}
+
 /// A picture the conversation made: where Codex has it, and what it was made
 /// with.
 #[derive(Debug, Clone, PartialEq, Eq)]

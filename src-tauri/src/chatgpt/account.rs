@@ -26,6 +26,9 @@ use crate::state::AppState;
 pub const FRESH_MS: i64 = 60_000;
 /// The longest anybody waits for a read somebody else began.
 const READ_LIMIT: Duration = Duration::from_secs(60);
+/// How often the plan is looked at again while it counts as used up and somebody
+/// goes by that.
+const LOOKS_AGAIN_MS: i64 = 10 * 60_000;
 /// A sign-in nobody finishes is ended after this long.
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -110,6 +113,13 @@ impl Refused {
 impl Limits {
     fn used_up(&self, now: i64) -> Option<Option<i64>> {
         self.full(now).or_else(|| self.refused(None, now))
+    }
+
+    /// [`Self::used_up`], for a conversation that runs with `model`: that may have
+    /// a limit of its own.
+    fn used_up_for(&self, model: Option<&str>, now: i64) -> Option<Option<i64>> {
+        let own = || self.refused(Some(model?), now);
+        self.used_up(now).or_else(own)
     }
 
     /// When there is room again in the windows that are as good as full (the
@@ -327,6 +337,11 @@ impl AccountState {
         self.lock().limits.used_up(now_ms())
     }
 
+    /// … or `model`'s own limit is reached.
+    pub(super) fn used_up_for(&self, model: Option<&str>) -> Option<Option<i64>> {
+        self.lock().limits.used_up_for(model, now_ms())
+    }
+
     /// The models whose own limit is reached.
     pub fn models_used_up(&self) -> Vec<ModelUsedUp> {
         let (now, known) = (now_ms(), self.lock());
@@ -337,6 +352,11 @@ impl AccountState {
             Some(ModelUsedUp { model, until })
         })
         .collect()
+    }
+
+    /// How full the plan is was read since the start.
+    pub(super) fn says_room(&self) -> bool {
+        self.lock().limits.read_at > 0
     }
 
     /// The refusals that hold, to be kept over a restart: the windows alone may
@@ -612,6 +632,14 @@ pub(super) fn ran(state: &AppState, model: Option<&str>, began: i64) {
     if news {
         state.chatgpt.save_soon(state);
         super::publish(state, "status");
+    }
+}
+
+/// Somebody goes by it that the plan is used up: it may have been opened early,
+/// which only a new look says.
+pub(crate) fn look_again(state: &AppState) {
+    if state.chatgpt.account.used_up().is_some() {
+        refresh_if_older(state, LOOKS_AGAIN_MS);
     }
 }
 
@@ -1025,16 +1053,13 @@ mod tests {
     fn a_models_own_limit_is_not_the_plans() {
         let mut limits = full(40, 52, 99);
         limits.note_refused(Some("small"), MIN);
-        let used_up = |l: &Limits, model: &str| {
-            let own = || l.refused(Some(model), 2 * MIN);
-            l.used_up(2 * MIN).or_else(own)
-        };
+        let used_up = |l: &Limits, model: &str| l.used_up_for(Some(model), 2 * MIN);
         assert_eq!(limits.used_up(2 * MIN), None);
         assert_eq!(used_up(&limits, "large"), None);
         assert_eq!(used_up(&limits, "small"), Some(Some(50_000_000)));
         // Nor does it open as the plan may be used: that is said of the others.
         limits.allowed = Some((true, 5 * MIN));
-        assert!(limits.refused(Some("small"), 6 * MIN).is_some());
+        assert!(limits.used_up_for(Some("small"), 6 * MIN).is_some());
         // Another model's turn says nothing about it; its own does.
         assert!(!limits.note_ran(Some("large"), 3 * MIN));
         assert!(limits.note_ran(Some("small"), 3 * MIN));
@@ -1051,6 +1076,7 @@ mod tests {
         let kept = serde_json::to_value(&limits.refused).unwrap();
         let state = AccountState::with_refusals(serde_json::from_value(kept).unwrap());
         assert_eq!(state.refusals(), limits.refused);
+        assert!(!state.says_room(), "it was not read yet");
     }
 
     #[test]

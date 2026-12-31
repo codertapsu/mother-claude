@@ -812,9 +812,11 @@ list `teamChatGpt` is never asked: it would start Claude Code instead.
 
 **What it waits for.** A place, as any worker. Not Claude's 5-hour window, the
 memory left or a budget in dollars, which say nothing about it. While ChatGPT is
-off, signed out or its plan is used up it waits with that reason, which names each
-computer that was looked at and what it lacks, and it never becomes Claude's. One
-whose plan runs out in the middle of a task gives its place back at the end of
+off or signed out it waits with that reason, which names each computer that was
+looked at and what it lacks. Once its plan is used up Claude has the role
+([When ChatGPT's plan is used up](#when-chatgpts-plan-is-used-up)) — or, where you
+turned that off or the role is to wait, it waits too: one whose plan runs out in the
+middle of a task gives its place back at the end of
 its turn: its conversation is closed, and once there is room it goes on with its
 task in the same one, unless the lead gave that to another role meanwhile. The
 lead hears of it at once, with the tasks that wait and the hour the plan opens
@@ -825,12 +827,61 @@ reads the same in the answer (`waiting` of `team_send`, `roleWaits` of
 hears it once, and the lead if it has not yet: a goal is not left hanging on one
 picture.
 
+<a id="when-chatgpts-plan-is-used-up"></a>
+**When ChatGPT's plan is used up**, Claude has its roles until there is room again
+(`orchestration/stand_in.rs`), with the model, effort and permission mode set under
+*Accounts* › *ChatGPT* ([CHATGPT.md](CHATGPT.md#when-its-plan-is-used-up)):
+
+* **When** the role has something to do — a task, or something it was told that ChatGPT
+  never answered — and the plan of the ChatGPT it runs on is used up: this computer's, that
+  of the computer it names or works on or, when nobody named one, of every computer it
+  could go to. A turn OpenAI refuses counts at once: nobody is asked for a result that
+  cannot come. A ChatGPT that is off or signed out is yours to settle: the role waits.
+* **How.** The team is changed as an edit would change it: the role is Claude's, in a
+  session of its own, with the same instructions, files, reviews and guard. Its place
+  stays: the computer it ran on, or would have run on, and the folder or the copy it works
+  in, with what ChatGPT had begun there. The task it had in hand goes on with that session,
+  which hears what ChatGPT said of it last and what somebody wrote to the role that it
+  never answered — but for what was written by somebody who may not write to a session
+  without permission prompts, when Claude runs without them: that is kept for ChatGPT,
+  which starts for it once it has room (*Keep Claude* says how much of it stays
+  unanswered). A mode without permission prompts holds only in a team whose starter may
+  choose one, for a role that nobody without that right changed last, and on another
+  computer only with its **Dangerous** permission, else *Accept edits*. A role that never
+  began goes where its ChatGPT is; while that computer takes nobody it waits, and says why.
+* **The lead is told**, once, and until when: Claude makes no pictures as ChatGPT does,
+  so what needs one waits. The session hears the same, and sets such a task aside.
+* **Back.** Once that ChatGPT says that it has room, between two tasks, the role is
+  ChatGPT's as you set it up, in the conversation it had and in the same place. In the
+  middle of a task, too, when a limit of Claude's own plan holds its session. It is told
+  which tasks Claude did; what is set aside or waits for an answer goes on with it, and so
+  does what was scheduled for the role's session, or held for it by a pause. What nobody
+  knows yet — after a restart, of a computer that has not answered — is no room, so a role
+  does not go to and fro.
+* **Its conversation.** What you write to ChatGPT's conversation of the role goes to
+  Claude's session, which goes on as the role when it has stopped; also on the computer it
+  runs on, when that is another one. In a stopped team it is a conversation of yours like
+  any other.
+* **Your say.** Its card says *Claude has it until 15:48*, with *Keep Claude* (`POST
+  /api/teams/{id}/roles/{role}/keep`): then it stays Claude's. *It waits for ChatGPT* in
+  the role's settings (`awaitsChatgpt`) keeps a role from Claude, for one whose voice
+  must be ChatGPT's. That, and turning Claude's going on off, holds for a role Claude has
+  already: it finishes its task and gives the role back. A session you give the role
+  keeps it.
+* **Your settings stay yours.** What you change of the team meanwhile is the team as you
+  set it up, with ChatGPT's role in it: its instructions and files hold for Claude too, its
+  model and effort once ChatGPT is back. So are the team's earlier settings. While Claude
+  runs the role without permission prompts, a change of the role takes the right to that.
+
+It is audited (`team.role.stand_in`, `team.role.stand_in.end`).
+
 **Pausing.** A paused team tells it to stop between two steps, as it tells a
 session started elsewhere; *now* interrupts its turn, and what that turn had not
 read yet is kept and handed over as the team goes on.
 
 **What it costs.** Its tasks are recorded as *on the ChatGPT plan* and have no
-price: neither the reports' dollars nor what the router learns count them.
+price: neither the reports' dollars nor what the router learns count them. One that
+Claude did in its place is Claude's, whoever has the role as it is accepted.
 
 **What leaves for OpenAI.** Everything it reads: its tasks, what other roles
 write to it, the project's files. The start sheet says so and names whose plan it

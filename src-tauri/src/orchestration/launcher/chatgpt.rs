@@ -11,13 +11,13 @@
 use super::*;
 use crate::chatgpt::threads::{self, Start};
 use crate::claude::model::Access;
-use crate::server::error::ApiError;
+use crate::server::error::{ApiError, NO_SUCH_SESSION};
 
 /// ChatGPT does not have that conversation any more, or not to go on with.
 fn is_gone(e: &ApiError) -> bool {
     matches!(
         e.code.as_str(),
-        "chatgpt_conversation_gone" | "chatgpt_conversation_archived" | "no_such_session"
+        "chatgpt_conversation_gone" | "chatgpt_conversation_archived" | NO_SUCH_SESSION
     )
 }
 
@@ -72,6 +72,8 @@ pub(crate) async fn open(
     choice: &ModelChoice,
 ) -> Result<Opened, ApiError> {
     if let Some(id) = before {
+        // (Its user may have it open: that is closed first.)
+        crate::orchestration::runner::hold_to_role(state, id).await?;
         if let Some(id) = go_on(state, id, name, told.clone(), choice).await? {
             return Ok(Opened { id, resumed: true });
         }
@@ -153,11 +155,12 @@ pub(super) async fn launch(
         text,
         carried,
         goals_told,
+        written,
     } = opening(state, team, role, &id, task, opened.resumed, None);
     // (One started with nothing to do yet is told nothing: it waits.)
     let said = match text.trim().is_empty() {
         true => Ok(()),
-        false => threads::send(state, true, &id, &text, &[])
+        false => threads::send_for_role(state, &id, &text, written)
             .await
             .map(|_| ()),
     };

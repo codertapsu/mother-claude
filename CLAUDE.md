@@ -1586,11 +1586,23 @@ Invariants:
   asks what runs a role. Nobody named a computer: this one's ChatGPT, else a
   paired computer's (`run` and `control`, the capability `teamChatGpt`, listed
   and never assumed: an older one would start Claude Code), where the role then
-  stays (`RoleSlot.remote`). It waits for ChatGPT's plan and never becomes
-  Claude's; Claude's plan, memory and dollar budgets say nothing about it, and
-  its work has no price (`TaskOutcome.assistant`). Once its plan is used up it
-  gives its place back between turns, keeps its task (the lead, told at once and
-  until when, may give that away) and goes on in the same conversation later
+  stays (`RoleSlot.remote`). Claude's plan, memory and dollar budgets say
+  nothing about it, and its work has no price (`TaskOutcome.assistant`). Once
+  its plan is used up **Claude has the role until there is room again**
+  (`orchestration::stand_in`: the team changed as by an edit; **its place stays** —
+  the computer, the folder or copy, the binding, the task in hand — and only who
+  runs it changes, by the launcher's own way of replacing a role's session; what
+  ChatGPT never answered goes along, `StandIn.told`, but never a restricted
+  sender's into a mode that asks nobody, `StandIn.held`: that is ChatGPT's again,
+  `RoleSlot.owed`, which starts for it; and a role whose last change came from
+  somebody restricted has a Claude that asks, `RoleSlot.asks`; `RoleSlot.stand_in` what it
+  goes back to between two tasks, by that ChatGPT's own word alone,
+  `elsewhere::Room`; `Team::as_set_up` is the team without that, which every edit
+  changes, `keep_stand_ins`, and its revisions keep; an edit takes the right that
+  Claude's session takes), but for a role that says it waits (`awaitsChatgpt`) or while
+  the desktop turned that off: it then gives its place back between turns, keeps
+  its task (the lead, told at once and until when, may give that away) and goes
+  on in the same conversation later
   (`tick::gives_up_place`, `launcher::held_back`). It commits nothing: what its
   task changed is read from what stands in its folder at the task's start and end
   (`machines::code::keep`, `refs/mother-claude/work/<team>/<role>`, gone with the
@@ -1600,6 +1612,21 @@ Invariants:
   ask: `place::chatgpt_can`), after the start sheet showed whom it goes to — a
   start that says nobody for a role ChatGPT would run is `409
   confirm_assistants`; a running team's role never has it.
+- **Claude goes on where its plan is used up** (`fallback.rs`, `chatgpt.json`
+  `fallback`: on, the newest Opus at `max`, `bypassPermissions`, as it comes; the
+  desktop's to change): a conversation goes on in a Claude session of its own —
+  one, until ChatGPT said or did something in it again (`WentOn::over`) —, told what
+  was said and, whole, what OpenAI refused (`Conversation.asked`), and says where;
+  what is said to it meanwhile goes there (`fallback::instead`, at the one door every
+  message goes through), by that session's rules: whoever judges a message by the
+  conversation it is for asks `fallback::claudes` first (a schedule, a pause, an
+  answer that comes late), and what was agreed about the conversation holds for that
+  session (`Target.named`). When the plan is used up
+  is `account::Limits`' alone to say: a turn OpenAI refused counts, whatever its
+  windows say. A mode without prompts only where everybody whose messages go
+  along has the dangerous right (`Said::restricted`, `Fallback::mode_for`), and
+  never in a folder Claude Code does not trust: it would run that folder's
+  settings, which Codex did not. Nothing makes up for a picture.
 - **`image_save`** puts a picture its conversation made into its folder, a change
   of a file as any other; Claude's sessions are not offered it. Its `size`, and
   `image_create`'s (`fit.rs`), makes the file exactly that large; as ChatGPT's own

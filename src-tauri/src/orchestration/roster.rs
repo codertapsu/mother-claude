@@ -347,7 +347,12 @@ fn place_changes(before: &Team, after: &Team, id: &str) -> Vec<String> {
     let (Some(b), Some(a)) = (before.role(id), after.role(id)) else {
         return Vec::new();
     };
-    let (b, a) = (place_of(before, b), place_of(after, a));
+    // Given to Claude, which has it for ChatGPT already: it goes on where it is.
+    let has_it = !a.is_chatgpt() && before.slot(id).stand_in.is_some();
+    let (mut b, a) = (place_of(before, b), place_of(after, a));
+    if let (true, Some(theirs), Some(now)) = (has_it, b.last_mut(), a.last()) {
+        theirs.clone_from(now);
+    }
     ["folder", "worktree", "machine", "account", "assistant"]
         .iter()
         .zip(b.iter().zip(a.iter()))
@@ -677,7 +682,12 @@ async fn apply(
                 .role(id)
                 .is_none_or(|b| runs_on(&before, b).as_deref() != Some(there.as_str()))
         });
-        if owned::is_dangerous_mode(Some(role.mode())) {
+        // (What changes for ChatGPT's role holds for Claude, which has it now.)
+        let now = state.teams.get(&before.id);
+        let runs = now.as_ref().and_then(|t| t.role(id).zip(t.roles.get(id)));
+        let runs = runs.filter(|(_, slot)| slot.stand_in.is_some());
+        let unprompted = |r: &RoleDef| owned::is_dangerous_mode(Some(r.mode()));
+        if unprompted(&role) || runs.is_some_and(|(r, _)| unprompted(r)) {
             right = Some("A team role that runs without permission prompts");
         } else if moved {
             right = Some("Running a team's role on another computer");
@@ -761,8 +771,10 @@ async fn apply(
     let made = state
         .teams
         .edit(&before.id, |t, starting| {
-            let same = t.template == before.template
-                && t.overrides == before.overrides
+            let ran = t.clone();
+            let set = t.as_set_up();
+            let same = set.template == before.template
+                && set.overrides == before.overrides
                 && t.starter == before.starter
                 && t.gate_sha256 == before.gate_sha256
                 // (What it is judged by: a tool more may be used by more.)
@@ -813,8 +825,8 @@ async fn apply(
             t.check_machines = after.check_machines.clone();
             super::outside::prune(&after.template, &mut t.allowed_tools);
             for r in &changed {
-                if let Some(s) = t.roles.get_mut(r).filter(|s| s.session_id.is_some()) {
-                    s.charter_changed = true;
+                if let Some(slot) = t.roles.get_mut(r) {
+                    slot.charter_is_news();
                 }
             }
             if let Some(r) = ends {
@@ -822,11 +834,22 @@ async fn apply(
                     t.roles.remove(r);
                 } else if let Some(s) = t.roles.get_mut(r) {
                     s.retire();
+                    // (ChatGPT's conversation is where it worked before, too.)
+                    if let Some(was) = s.stand_in.as_mut() {
+                        was.theirs = None;
+                    }
                 }
             }
-            Ok(t.clone())
+            if let Some(s) = id.as_deref().filter(|_| !removal) {
+                let slot = t.roles.entry(s.to_string()).or_default();
+                slot.asks = !by.ctx().is_some_and(ClientContext::may_dangerous);
+            }
+            // Those Claude has for now it goes on with.
+            t.keep_stand_ins(&ran);
+            Ok((ran, t.clone()))
         })
         .ok_or_else(|| ApiError::not_found("team_not_found", "No such team."))??;
+    let (ran, made) = made;
     history::keep(state, &before, &made, &edit, &what, &decider, now);
     if let (Some(r), true) = (id.as_deref(), removal) {
         state.teams.forget_runtime(&made.id, r);
@@ -841,6 +864,14 @@ async fn apply(
                 crate::machines::work::roles::lead::remove(&st, &gone, &r).await;
             });
         }
+    }
+    if let Some(r) = id.as_deref() {
+        let was = ran.slot(r).stand_in;
+        let was = was.filter(|_| made.slot(r).stand_in.is_none());
+        if let Some(was) = was {
+            super::stand_in::say_unanswered(state, &made.id, r, &was);
+        }
+        super::stand_in::say_where(state, &before.slot(r)).await;
     }
     // The computers its other roles run on hold them to it from now on.
     let (st, was, now_so) = (state.clone(), before.clone(), made.clone());
@@ -881,13 +912,62 @@ async fn apply(
     // Another model or effort is for the work at hand too.
     if let Some(r) = id.as_deref().filter(|_| !removal && !retire) {
         let role = |t: &Team| t.role(r).map(|d| (t.chosen_for(d), d.model.clone()));
-        if role(&before) != role(&made) {
+        if role(&ran) != role(&made) {
             super::launcher::tune_role(state, &made.id, r);
         }
     }
     super::delegation::publish_team(state, &made.id).await;
     state.teams.nudge();
     Ok(made)
+}
+
+/// `POST /api/teams/{id}/roles/{role}/keep` → the team: a role Claude has only
+/// while ChatGPT's plan is used up ([`super::stand_in`]) stays Claude's, with
+/// what it runs with now. An edit as any: it needs the dangerous right for a
+/// mode without permission prompts, and can be gone back on.
+pub async fn keep_claude(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path((id, role)): Path<(String, String)>,
+) -> ApiResult<Json<TeamView>> {
+    let before = team_of(&state, &id)?;
+    let Some(def) = before.role(&role) else {
+        return Err(ApiError::not_found("role_not_found", "No such role."));
+    };
+    if owned::is_dangerous_mode(Some(def.mode())) {
+        require_dangerous(&ctx, "A team role that runs without permission prompts")?;
+    }
+    let kept = state.teams.update(&id, |t| {
+        let was = t.roles.get_mut(&role)?.stays_claudes()?;
+        Some((t.clone(), was))
+    });
+    let (made, was) = kept.flatten().ok_or_else(|| {
+        ApiError::conflict(
+            "not_for_now",
+            format!("The {} role is not Claude's for now only.", def.title),
+        )
+    })?;
+    super::stand_in::say_unanswered(&state, &id, &role, &was);
+    super::stand_in::say_where(&state, &before.slot(&role)).await;
+    let what: Vec<String> = ["assistant", "model", "effort", "permissionMode"]
+        .map(str::to_string)
+        .into();
+    let edit = Edit::Change(role.clone());
+    let now = crate::claude::registry::now_ms();
+    history::keep(
+        &state,
+        &before,
+        &made,
+        &edit,
+        &what,
+        &who(&state, &ctx),
+        now,
+    );
+    let detail = json!({ "team": id, "role": role, "fields": what });
+    audit(&state, &ctx, edit.action(), detail);
+    note_device_action(&state, &ctx, &device_words(&edit, &made));
+    super::delegation::publish_team(&state, &id).await;
+    Ok(Json(teams::view(&state, &made).await))
 }
 
 /// The permission mode the user switched `session` to on its own page is the
@@ -918,6 +998,29 @@ pub async fn keep_mode(
              computer.",
         )));
     }
+    if team.slot(&id).stand_in.is_some() {
+        let free = owned::is_dangerous_mode(Some(mode));
+        if free {
+            let what = "A team role that runs without permission prompts";
+            if let Err(e) = require_dangerous(ctx, what) {
+                return Some(Err(e));
+            }
+        }
+        // For as long as Claude has it: set up, the role is ChatGPT's.
+        let label = who(state, ctx);
+        state.teams.update(&team.id, |t| {
+            t.change_role(&id, |role, _| role.permission_mode = Some(mode.to_string()));
+            // (Its next starts have the right of whoever gave it that.)
+            if free && !t.starter.may_dangerous {
+                (t.starter.may_dangerous, t.starter.label) = (true, label);
+            }
+            if let Some(slot) = t.roles.get_mut(&id).filter(|_| free) {
+                slot.asks = false;
+            }
+        });
+        super::delegation::publish_team(state, &team.id).await;
+        return Some(Ok(()));
+    }
     let what = match role.mode() == mode {
         true => Vec::new(),
         false => vec!["permissionMode".to_string()],
@@ -940,6 +1043,12 @@ pub async fn keep_mode(
     Some(made.map(|_| ()))
 }
 
+/// The team as its user set it up, which is what is changed: a role Claude has for
+/// a while is ChatGPT's in it ([`super::stand_in`]).
+fn set_up(state: &AppState, id: &str) -> ApiResult<Team> {
+    Ok(team_of(state, id)?.as_set_up())
+}
+
 /// `GET /api/teams/{id}/template` → the team's template as it runs now:
 /// its roles and settings, for a change to start from (each role's own
 /// account is on the team's view).
@@ -948,7 +1057,7 @@ pub async fn template(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Template>> {
-    Ok(Json(team_of(&state, &id)?.template))
+    Ok(Json(set_up(&state, &id)?.template))
 }
 
 /// Add the role the lead asked for (`request`, open), granted by the
@@ -966,7 +1075,7 @@ pub(super) async fn grant(
         request,
         reason,
     };
-    add_asked(state, by, before, request).await
+    add_asked(state, by, before.as_set_up(), request).await
 }
 
 /// Add the role the lead asks for (`request`, decided by the lead), in a
@@ -976,7 +1085,7 @@ pub(super) async fn add_by_lead(
     before: Team,
     request: &RoleRequest,
 ) -> ApiResult<Team> {
-    add_asked(state, By::Lead(request), before, request).await
+    add_asked(state, By::Lead(request), before.as_set_up(), request).await
 }
 
 async fn add_asked(
@@ -1041,7 +1150,7 @@ pub async fn add_role(
     Path(id): Path<String>,
     Body(body): Body<Value>,
 ) -> ApiResult<Response> {
-    let before = team_of(&state, &id)?;
+    let before = set_up(&state, &id)?;
     let mut role = role_from(body.get("role"))?;
     settle(&state, &before, &mut role).await;
     if before.role(&role.id).is_some() {
@@ -1087,7 +1196,7 @@ pub async fn change_role(
     Path((id, role_id)): Path<(String, String)>,
     Body(body): Body<Value>,
 ) -> ApiResult<Json<TeamView>> {
-    let before = team_of(&state, &id)?;
+    let before = set_up(&state, &id)?;
     let current = before.role(&role_id).cloned().ok_or_else(|| {
         ApiError::not_found(
             "role_not_found",
@@ -1170,7 +1279,7 @@ pub async fn remove_role(
     State(state): State<AppState>,
     Path((id, role_id)): Path<(String, String)>,
 ) -> ApiResult<Json<TeamView>> {
-    let before = team_of(&state, &id)?;
+    let before = set_up(&state, &id)?;
     if before.role(&role_id).is_none() {
         return Err(ApiError::not_found(
             "role_not_found",
@@ -1211,7 +1320,7 @@ pub async fn change_settings(
     Path(id): Path<String>,
     Body(body): Body<Value>,
 ) -> ApiResult<Json<TeamView>> {
-    let before = team_of(&state, &id)?;
+    let before = set_up(&state, &id)?;
     let Value::Object(body) = body else {
         return Err(ApiError::unprocessable(
             "invalid_settings",

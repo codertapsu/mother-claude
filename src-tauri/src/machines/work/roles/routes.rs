@@ -16,8 +16,10 @@
 //!   `POST /peer/teams/roles` (its code coming), `PUT …/{binding}/files/
 //!   {name}?offset=`, `POST …/{binding}/start`, `POST …/{binding}/code`
 //!   (the next task's code, while its session runs), `GET
-//!   …/{binding}?landed=`, `POST …/{binding}/message`, `POST …/{binding}/stop`, `DELETE
-//!   …/{binding}`, `GET …/{binding}/result`, `GET …/{binding}/result/files/
+//!   …/{binding}?landed=`, `POST …/{binding}/message`, `POST …/{binding}/left`
+//!   (what ChatGPT's conversation leaves to the Claude that has the role
+//!   next), `POST …/{binding}/stop`, `DELETE …/{binding}`, `GET
+//!   …/{binding}/result`, `GET …/{binding}/result/files/
 //!   {name}?seq=&offset=`, `POST …/{binding}/diff`, `POST
 //!   …/{binding}/deliverables`, `POST …/{binding}/deliverable`. A role that
 //!   works in place (`inPlace` on prepare, the code-less `POST
@@ -35,7 +37,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::{host, lead};
 use crate::machines::work::target::running_peer;
@@ -74,6 +76,7 @@ pub fn peer_router() -> Router<AppState> {
         .route("/peer/teams/roles/{binding}/start", post(peer_start))
         .route("/peer/teams/roles/{binding}/code", post(peer_code))
         .route("/peer/teams/roles/{binding}/message", post(peer_message))
+        .route("/peer/teams/roles/{binding}/left", post(peer_left))
         .route("/peer/teams/roles/{binding}/stop", post(peer_stop))
         .route("/peer/teams/roles/{binding}/result", get(peer_result))
         .route("/peer/teams/roles/{binding}/diff", post(peer_diff))
@@ -249,6 +252,17 @@ async fn peer_message(
     host::message(&state, &ctx, &from, &binding, b)
         .await
         .map(Json)
+}
+
+async fn peer_left(
+    ctx: ClientContext,
+    State(state): State<AppState>,
+    Path(binding): Path<String>,
+    Body(b): Body<host::LeftBody>,
+) -> ApiResult<Json<Value>> {
+    let from = running_peer(&state, &ctx)?;
+    let left = host::left(&state, &from, &binding, b).await?;
+    Ok(Json(json!(left)))
 }
 
 async fn peer_stop(

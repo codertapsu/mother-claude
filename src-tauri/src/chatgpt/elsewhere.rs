@@ -302,6 +302,114 @@ fn for_a_role(has: &Resources) -> bool {
     }
 }
 
+/// How a ChatGPT stands for a role that waits for room there, or that Claude has
+/// for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Room {
+    Yes,
+    /// Its plan is used up: until when, as far as that is known.
+    UsedUp(Option<i64>),
+    /// It is signed out, turned off or away, which is the person's to settle — or
+    /// nobody knows by now how it stands.
+    No,
+}
+
+/// This computer's own, for `model`: that may have a limit of its own.
+pub(crate) fn room_here(state: &AppState, model: Option<&str>) -> Room {
+    let account = &state.chatgpt.account;
+    if !state.chatgpt.is_on() || account.signed_out() {
+        return Room::No;
+    }
+    super::account::look_again(state);
+    match account.used_up_for(model) {
+        Some(until) => Room::UsedUp(until),
+        None if account.says_room() => Room::Yes,
+        // (Not read since the start: soon.)
+        None => {
+            super::account::refresh_if_old(state);
+            Room::No
+        }
+    }
+}
+
+/// The paired computer `machine`'s for `model`, as it said last. `anew`: a session
+/// there says that its plan is used up, so when it said that it has room it is asked
+/// again.
+pub(crate) async fn room_on(
+    state: &AppState,
+    machine: &str,
+    model: Option<&str>,
+    anew: bool,
+) -> Room {
+    let peer = state.machines.store_read(|f| f.peer(machine).cloned());
+    let Some(peer) = peer.filter(|p| not_allowed(state, p, Use::Role).is_none()) else {
+        return Room::No;
+    };
+    let room = room_in(peers::of(state, &peer, KNOWN_FOR).await, model);
+    match anew && room == Room::Yes {
+        true => room_in(peers::of(state, &peer, Duration::ZERO).await, model),
+        false => room,
+    }
+}
+
+/// … as it said what it has: not longer ago than a computer that answers is asked
+/// again.
+fn room_in(heard: Option<peers::Heard>, model: Option<&str>) -> Room {
+    let now = now_ms();
+    let fresh = |h: &peers::Heard| now - h.heard_at < 2 * KNOWN_FOR.as_millis() as i64;
+    let Some(heard) = heard.filter(fresh) else {
+        return Room::No;
+    };
+    let c = &heard.what.chatgpt;
+    let mut models = c.used_up_models.iter();
+    let own = models.find(|m| Some(m.model.as_str()) == model);
+    match cannot("", &heard.what, Use::Role) {
+        None if c.is_ready() => own
+            .filter(|m| m.until.is_none_or(|at| at > now))
+            .map_or(Room::Yes, |m| Room::UsedUp(m.until)),
+        Some(("chatgpt_limit", _)) if c.used_up_until.is_none_or(|at| at > now) => {
+            Room::UsedUp(c.used_up_until)
+        }
+        _ => Room::No,
+    }
+}
+
+/// The paired computers' together: one has room, else until the first of those
+/// whose plan is used up has; and which one that is.
+pub(crate) async fn room_elsewhere(state: &AppState, model: Option<&str>) -> (Room, Option<Place>) {
+    // (All are asked at once.)
+    let known = peers::all(state, KNOWN_FOR).await;
+    let mut first: Option<(Option<i64>, Place)> = None;
+    for c in &known.machines {
+        let there = Place::Peer {
+            id: c.machine.clone(),
+            name: m::peer_name(state, &c.machine),
+        };
+        match room_on(state, &c.machine, model, false).await {
+            Room::Yes => return (Room::Yes, Some(there)),
+            Room::UsedUp(at) => {
+                let opens = |at: Option<i64>| at.unwrap_or(i64::MAX);
+                if first.as_ref().is_none_or(|(b, _)| opens(at) < opens(*b)) {
+                    first = Some((at, there));
+                }
+            }
+            Room::No => {}
+        }
+    }
+    match first {
+        None => (Room::No, None),
+        Some((until, there)) => (Room::UsedUp(until), Some(there)),
+    }
+}
+
+/// That this computer's plan is used up for a role that runs with `model`, or that
+/// one's own limit is reached, in words; `None`: there is room.
+pub(crate) fn used_up_here(state: &AppState, model: Option<&str>) -> Option<String> {
+    let until = state.chatgpt.account.used_up_for(model)?;
+    let why = used_up(until, now_ms());
+    Some(format!("ChatGPT on {} {why}", m::this_name(state)))
+}
+
 /// Whether this computer's own could run a role of a team.
 pub(crate) async fn own_for_role(state: &AppState) -> bool {
     state.chatgpt.is_on() && for_a_role(&m::resources::here(state).await)

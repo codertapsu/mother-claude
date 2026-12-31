@@ -20,7 +20,7 @@ use super::format::{self, Kind};
 use super::later;
 use super::target::{self, Me, Place, Reach, Target, CALL};
 use super::wait::{self, Asked, Pace};
-use crate::chatgpt::{self, elsewhere};
+use crate::chatgpt::{self, elsewhere, threads};
 use crate::claude::model::{Access, Assistant, Delivery, MessageReceipt, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
 use crate::claude::{paths, uievents};
@@ -255,6 +255,10 @@ pub(super) struct Status {
     pub live: bool,
     /// A pause holds it: what it said until then is no answer yet.
     pub paused: bool,
+    /// The Claude session that has it, while ChatGPT's plan is used up.
+    pub claudes: Option<String>,
+    /// ChatGPT's plan was used up on its last turn, and nobody goes on with it yet.
+    pub refused: bool,
 }
 
 pub(super) async fn status_of(state: &AppState, place: &Place, id: &str) -> Option<Status> {
@@ -273,12 +277,15 @@ pub(super) async fn status_of(state: &AppState, place: &Place, id: &str) -> Opti
             };
             // (What runs here says so itself, before the session list does.)
             let turn = api_turn.or_else(|| runner::busy(state, id));
+            let failed = s.last_error.as_ref().map(|e| e.kind.as_str());
             Some(Status {
                 busy: turn.unwrap_or_else(|| t.busy()),
                 live: t.live,
                 paused: t.paused || runner::paused(state, id).is_some(),
                 status: t.status,
                 waiting_for: t.waiting_for,
+                claudes: t.claudes,
+                refused: failed == Some(threads::USED_UP),
             })
         }
         Place::Peer { id: machine, .. } => {
@@ -303,6 +310,8 @@ pub(super) async fn status_of(state: &AppState, place: &Place, id: &str) -> Opti
                 paused: t.paused,
                 status: t.status,
                 waiting_for: t.waiting_for,
+                claudes: t.claudes,
+                refused: v.pointer("/lastError/kind") == Some(&json!(threads::USED_UP)),
             })
         }
     }
@@ -413,15 +422,18 @@ async fn deliver_here(
         Principal::Mcp
     };
     match crate::server::routes::control::deliver_message(state, &ctx, &t.id, text).await {
-        // A role that had stopped goes on with it (`launcher::wake`).
+        // A role that had stopped goes on with it (`launcher::wake`), or Claude
+        // with a conversation ChatGPT has no room for (`chatgpt::fallback`).
         Ok(MessageReceipt {
             session: Some(session),
+            after,
+            message_id,
             ..
         }) => Ok(Delivered {
             delivery: "started",
             forked: session != t.id,
             session,
-            went_in: None,
+            went_in: after.map(|n| (n, message_id)),
             message: None,
         }),
         Ok(r) => Ok(Delivered {
@@ -431,7 +443,8 @@ async fn deliver_here(
             went_in: r.after.map(|n| (n, r.message_id.clone())),
             message: Some(r.message_id),
         }),
-        Err(e) if e.code == "no_channel" && !t.live => {
+        // (One of ChatGPT's is not Claude Code's to continue.)
+        Err(e) if e.code == "no_channel" && !t.live && t.assistant.is_none() => {
             let id = owned::continue_as(
                 state,
                 owned::Caller {
@@ -572,6 +585,16 @@ async fn unapproved(state: &AppState, t: &Target) -> Option<String> {
 }
 
 fn note_for(d: &Delivered, t: &Target) -> String {
+    let how = how_it_went(d, t);
+    match t.named {
+        Some(_) => {
+            format!("ChatGPT's plan is used up, and Claude has that conversation, in this session. {how}")
+        }
+        None => how,
+    }
+}
+
+fn how_it_went(d: &Delivered, t: &Target) -> String {
     match d.delivery {
         "sent" => "It has the message now.".to_string(),
         "queued" if t.reach == Reach::Owned => {
@@ -579,6 +602,11 @@ fn note_for(d: &Delivered, t: &Target) -> String {
         }
         "queued" => "It takes the message when it next runs a tool or its turn ends.".to_string(),
         "relayed" => "It has the message now.".to_string(),
+        _ if d.forked && t.assistant.is_some() => format!(
+            "ChatGPT's plan is used up: Claude goes on with that conversation in a session of its \
+             own, {}, and has the message.",
+            d.session
+        ),
         _ if d.forked => format!(
             "It had ended and another process holds it: Mother Claude continued it as a new \
              session, {}, with the message.",
@@ -987,7 +1015,7 @@ async fn start_here(
     };
     let started = match a.assistant {
         Some(Assistant::ChatGpt) => {
-            let start = chatgpt::threads::Start {
+            let start = threads::Start {
                 cwd: match folder {
                     Some(f) => owned::launch_cwd(&state.home, f, caller),
                     None => chatgpt::home::ready(state).await,
@@ -1001,9 +1029,11 @@ async fn start_here(
                     .transpose()
                     .map_err(api_err)?,
                 access: Access::Folder,
+                // (No session has the right to what asks nobody.)
+                restricted: true,
                 ..Default::default()
             };
-            chatgpt::threads::start(state, start).await
+            threads::start(state, start).await
         }
         None => {
             let spawn = SpawnRequest {
@@ -1134,12 +1164,26 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
     }));
     if a.wait {
         let began = Instant::now();
-        let deadline = began + a.timeout;
-        let answer = if place.is_here() {
-            wait::wait_owned(state, &id, 0, None, deadline, Pace::Call).await
-        } else {
-            wait::wait_transcript(state, &place, &id, None, &asked, deadline, Pace::Call).await
+        let t = Target {
+            place,
+            computer,
+            id: id.clone(),
+            assistant: a.assistant,
+            ..Default::default()
         };
+        let d = Delivered {
+            delivery: "started",
+            session: id,
+            forked: false,
+            went_in: None,
+            message: None,
+        };
+        let from = Mark {
+            turns: 0,
+            tail: None,
+        };
+        let until = began + a.timeout;
+        let answer = wait::wait(state, &t, &d, from, &asked, until, Pace::Call).await;
         if let (Some(o), Value::Object(more)) = (out.as_object_mut(), answer.json(began.elapsed()))
         {
             o.extend(more);

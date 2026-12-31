@@ -29,6 +29,7 @@ use super::{
     check_binding, is_binding_id, new_binding, secret_sha256, BindingClaim, BindingKey, InPlace,
     RoleSpec, WorkThere, IN_DIR, OUT_DIR,
 };
+use crate::chatgpt::fallback::{Leaves, Part};
 use crate::claude::owned;
 use crate::machines::chunks::{self, PutError};
 use crate::machines::code::{self, TaskBranchError, TaskTip};
@@ -42,6 +43,7 @@ use crate::orchestration::launcher::{self, StartError};
 use crate::orchestration::outside;
 use crate::orchestration::router;
 use crate::orchestration::sources::{self, Source};
+use crate::orchestration::stand_in;
 use crate::orchestration::teams::{RemoteSlot, RoleSlot, Team};
 use crate::orchestration::templates::RoleDef;
 use crate::orchestration::work::DiffError;
@@ -179,10 +181,8 @@ pub(crate) fn refuses(
     if let Some(why) = why_not(state, peer) {
         return Some(why);
     }
-    let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
     let free = crate::claude::owned::is_dangerous_mode(Some(role.mode()));
-    let given = peer.their_grants;
-    if !free || given.is_none_or(|g| g.allows(Grant::Dangerous, lan)) {
+    if !free || lets_unprompted(state, peer) {
         return None;
     }
     Some(format!(
@@ -193,6 +193,14 @@ pub(crate) fn refuses(
         name = peer.display_name(),
         this = m::this_name(state)
     ))
+}
+
+/// Whether `peer`, as far as it said, lets this computer's sessions run there
+/// without permission prompts.
+pub fn lets_unprompted(state: &AppState, peer: &crate::machines::store::PeerRecord) -> bool {
+    let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
+    let given = peer.their_grants;
+    given.is_none_or(|g| g.allows(Grant::Dangerous, lan))
 }
 
 /// The paired computer a role runs on, or would start on now: the one its
@@ -457,7 +465,7 @@ pub async fn start(
             .read(&team.project, |b| b.tasks.iter().any(holds)),
     };
     // The commit its worktree there is to be at (in place none travels).
-    let at = match &in_place {
+    let mut at = match &in_place {
         Some(_) => None,
         None => code_for(state, team, role, task).await,
     };
@@ -468,8 +476,7 @@ pub async fn start(
     let mut there = There::default();
     for _ in 0..2 {
         let resume = slot
-            .session_id
-            .clone()
+            .resumes()
             .filter(|_| secret.is_none() && !fresh)
             .filter(|id| owned::is_uuid(id));
         let mut ask = json!({
@@ -535,6 +542,12 @@ pub async fn start(
                 kept = r;
             }
         }
+        // It may be this very task's, which starts from it then.
+        if in_place.is_none() {
+            let read = |b: &crate::orchestration::board::Board| b.get(task?.id).cloned();
+            let task = state.teams.boards.read(&team.project, read);
+            at = code_for(state, team, role, task.as_ref()).await;
+        }
     }
     let slot_remote = |folder: &str| RemoteSlot {
         machine: peer.id.clone(),
@@ -585,9 +598,9 @@ pub async fn start(
     }
     // The id it runs under: its last session's when that resumes there.
     let resume = slot
-        .session_id
-        .clone()
-        .filter(|_| there.resumable && secret.is_none() && !fresh);
+        .resumes()
+        .filter(|_| there.resumable && secret.is_none() && !fresh)
+        .map(str::to_string);
     let session = resume
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -698,6 +711,7 @@ pub async fn start(
         uses: outside::used_by(&team.template, role),
         tools: outside::allowed_for(team, role),
         unasked: team.unasked,
+        stands_in: slot.stand_in.is_some(),
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
@@ -718,6 +732,7 @@ pub async fn start(
         "spec": spec,
         "prompt": opening.as_ref().map_or("", |o| o.text.as_str()),
         "account": account_ask(state, team, &role.id),
+        "takesHeld": true,
     });
     if let Some(p) = &in_place {
         ask["inPlace"] = json!(p);
@@ -811,7 +826,10 @@ pub async fn start(
         // (One started with nothing to do yet is told nothing: it waits.)
         let said = match words.text.trim().is_empty() {
             true => Ok(Value::Null),
-            false => say(state, team, &peer.id, &binding, &words.text).await,
+            false => {
+                let written = Some(words.written.as_slice());
+                say(state, team, &peer.id, &binding, &words.text, written).await
+            }
         };
         if let Err(e) = said {
             let new = !resumed;
@@ -825,6 +843,8 @@ pub async fn start(
                 if let Some(s) = t.roles.get_mut(&role.id) {
                     s.charter_changed = slot.charter_changed;
                     s.charter_rev = slot.charter_rev;
+                    s.away_since = slot.away_since;
+                    s.owed.clone_from(&slot.owed);
                 }
             });
             return Err(StartError::Failed(e.message));
@@ -833,6 +853,26 @@ pub async fn start(
     }
     for m in opening.into_iter().flat_map(|o| o.carried.reached()) {
         crate::orchestration::delegation::publish_message(state, &team.id, &m);
+    }
+    // What a pause held there for the session that had the role before this one.
+    let held = v
+        .get("held")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    let held: Vec<String> = held
+        .filter_map(Value::as_str)
+        .take(LEFT_MAX)
+        .map(str::to_string)
+        .collect();
+    if !held.is_empty() {
+        let parts: Vec<Part> = held.iter().cloned().map(Part::from).collect();
+        let text = stand_in::owed_words(&parts).unwrap_or_default();
+        let written = Some(parts.as_slice());
+        let said = say(state, team, &peer.id, &binding, &text, written).await;
+        if said.is_err() {
+            stand_in::owes(state, &team.id, &role.id, held);
+        }
     }
     // In place: the task it was handed starts where that computer read its
     // checkout before the session started.
@@ -950,6 +990,7 @@ fn bind(
                 s.charter_rev = told;
                 s.charter_changed = false;
                 s.sources_due = false;
+                s.has_told();
             }
         }
     });
@@ -1014,7 +1055,8 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
     let Some(r) = slot.remote.clone() else {
         return false;
     };
-    say(state, team, &r.machine, &r.binding, text).await.is_ok()
+    let said = say(state, team, &r.machine, &r.binding, text, None).await;
+    said.is_ok()
 }
 
 /// The sessions `team` may ask, the tools of other apps its roles use, or
@@ -1085,16 +1127,59 @@ pub(crate) async fn tune(
     crate::orchestration::launcher::tune::Took::read(said.ok()?.get("took")?)
 }
 
-/// Mother Claude's own words into the session of `binding` on `machine`.
+/// A task's packet for the role's session there: of a ChatGPT that never answers it
+/// nothing is passed on (`runner::hand`). Whether it was delivered.
+pub async fn hand(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
+    let Some(r) = team.slot(role).remote else {
+        return false;
+    };
+    let nothing = Some(&[][..]);
+    let said = say(state, team, &r.machine, &r.binding, text, nothing).await;
+    said.is_ok()
+}
+
+/// What ChatGPT's conversation of a role there, at `r`, leaves to whoever has that
+/// next, its plan being used up; `since`: when it was handed its task. (Nothing of
+/// a computer that does not answer, or whose Mother Claude does not know to say.)
+pub async fn left(state: &AppState, team: &Team, r: &RemoteSlot, since: Option<i64>) -> Leaves {
+    let path = format!("/peer/teams/roles/{}/left", r.binding);
+    let ago = since.map(|at| (now() - at).max(0));
+    let ask = json!({ "ms": ago });
+    let acting = acting(state, team);
+    let said = call(state, &r.machine, "POST", &path, Some(&ask), &acting, CALL).await;
+    let left = said.ok().and_then(|v| serde_json::from_value(v).ok());
+    let mut left: Leaves = left.unwrap_or_default();
+    left.told.truncate(LEFT_MAX);
+    left
+}
+
+/// What ChatGPT's conversation of a role there left ([`left`]) is kept here now: that
+/// one tells it nobody any more.
+pub async fn has_left(state: &AppState, team: &Team, r: &RemoteSlot) {
+    let path = format!("/peer/teams/roles/{}/left", r.binding);
+    let (ask, acting) = (json!({ "taken": true }), acting(state, team));
+    let _ = call(state, &r.machine, "POST", &path, Some(&ask), &acting, CALL).await;
+}
+
+/// The most messages one role leaves unanswered that another one is told.
+const LEFT_MAX: usize = 50;
+
+/// Mother Claude's own words into the session of `binding` on `machine`. `written`:
+/// what of them was written to the role, when that is not all
+/// (`fallback::Leaves`).
 async fn say(
     state: &AppState,
     team: &Team,
     machine: &str,
     binding: &str,
     text: &str,
+    written: Option<&[Part]>,
 ) -> ApiResult<Value> {
     let path = format!("/peer/teams/roles/{binding}/message");
-    let body = json!({ "text": text });
+    let mut body = json!({ "text": text });
+    if let Some(written) = written {
+        body["written"] = json!(written);
+    }
     let acting = acting(state, team);
     call(state, machine, "POST", &path, Some(&body), &acting, CALL).await
 }
@@ -1539,6 +1624,8 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
                 s.place_due = says("placeDue");
                 let waits = v.get("waits").and_then(Value::as_str);
                 s.waits = waits.map(|w| w.chars().filter(|c| !c.is_control()).take(300).collect());
+                s.unanswered = says("unanswered");
+                s.limited = says("limited");
                 let awaits = v.get("awaits").and_then(Value::as_array);
                 let heard = |a: &Value| {
                     let mut a = Awaited::from_peer(a, &own, at)?;

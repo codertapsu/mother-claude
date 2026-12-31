@@ -1,5 +1,5 @@
 import { resetClock } from '../shared/util';
-import { ChatGptState } from './chatgpt';
+import { ChatGptState, ChatGptView } from './chatgpt';
 import { tr } from './i18n/i18n';
 import { PlanWindow } from './models';
 
@@ -118,6 +118,41 @@ export function usedUpLine(c: Pick<ChatGptThere, 'usedUp' | 'usedUpUntil'>): str
   if (!c.usedUp) return '';
   const time = resetClock(c.usedUpUntil);
   return time ? tr('used up until {time}', { time }) : tr('used up for now');
+}
+
+/** What to know before a conversation starts on a plan that is used up (`claude`:
+ * Claude goes on with it; `folder`: it works in one that is not ChatGPT's own, so
+ * only where Claude Code may); '' while there is room. */
+export function usedUpNotice(
+  c: Pick<ChatGptView, 'usedUp' | 'usedUpUntil'>,
+  claude: boolean,
+  folder = false,
+): string {
+  if (!c.usedUp) return '';
+  const time = resetClock(c.usedUpUntil);
+  if (claude && folder) {
+    return time
+      ? tr(
+          'This ChatGPT plan is used up until {time}: Claude goes on with what you start now, in a folder where you have used Claude Code. Pictures wait.',
+          { time },
+        )
+      : tr(
+          'This ChatGPT plan is used up for now: Claude goes on with what you start now, in a folder where you have used Claude Code. Pictures wait.',
+        );
+  }
+  if (claude) {
+    return time
+      ? tr(
+          'This ChatGPT plan is used up until {time}: Claude goes on with what you start now. Pictures wait.',
+          { time },
+        )
+      : tr(
+          'This ChatGPT plan is used up for now: Claude goes on with what you start now. Pictures wait.',
+        );
+  }
+  return time
+    ? tr('This ChatGPT plan is used up until {time}.', { time })
+    : tr('This ChatGPT plan is used up for now.');
 }
 
 /** ChatGPT on a computer, in a word or two. */

@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::fallback::{self, Part, Said, WentOn};
 use super::routes::rpc_error;
 use super::rpc::{Asked, RpcError};
 use super::{account, events, transcript};
@@ -42,7 +43,7 @@ use crate::claude::model::{
     RenameCap, SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface,
     Todo, TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
 };
-use crate::mcp::sessions::{Gone, TurnEnd};
+use crate::mcp::sessions::{Gone, PassedOn, TurnEnd};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
 use crate::state::AppState;
@@ -154,6 +155,10 @@ pub struct Kept {
     /// Brought in from the ChatGPT app.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub brought: bool,
+    /// The Claude session it went on in, the last time ChatGPT's plan was used
+    /// up ([`fallback`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub went_on: Option<WentOn>,
 }
 
 /// A message Codex has not taken into a turn yet.
@@ -176,9 +181,23 @@ struct Waiting {
     /// From somebody without the dangerous right: never into a turn that
     /// asks nobody, also when it may do so only since this was sent.
     restricted: bool,
+    /// What of it was written to the role it is for ([`Said::parts`]).
+    parts: Option<Vec<Part>>,
 }
 
 impl Waiting {
+    /// As Claude gets it, when it goes on.
+    fn said(self) -> Said {
+        Said {
+            id: self.id,
+            at: self.at,
+            text: self.text,
+            images: self.images,
+            restricted: self.restricted,
+            parts: self.parts,
+        }
+    }
+
     /// Codex does not have it any more.
     fn take_back(&mut self) {
         self.given = false;
@@ -216,6 +235,18 @@ struct Conversation {
     ended_turn: Option<String>,
     activity: Option<Activity>,
     waiting: Vec<Waiting>,
+    /// The last message it was given came from somebody without the dangerous
+    /// right: what Claude goes on with asks before it acts.
+    restricted: bool,
+    /// What it was asked and has not answered, whole: in the turn that runs, and
+    /// in those before it that OpenAI refused. Claude goes on with it
+    /// ([`fallback`]).
+    asked: Vec<Said>,
+    /// ChatGPT said or did something in the turn that runs.
+    did: bool,
+    /// It is closed for whoever has its team's role next, as the plan is used up:
+    /// what it was asked, and what waits, is theirs ([`Threads::unanswered`]).
+    leaves: bool,
     /// Its team is paused: what waits stays here until that goes on
     /// ([`hold_back`]).
     held_back: bool,
@@ -552,7 +583,7 @@ fn caps(open: bool) -> ControlCaps {
     }
 }
 
-fn name_of(kept: &Kept) -> String {
+pub(super) fn name_of(kept: &Kept) -> String {
     kept.name
         .clone()
         .or_else(|| {
@@ -635,6 +666,7 @@ fn summary_of(c: &Conversation, model_name: &dyn Fn(&str) -> Option<String>) -> 
         }),
         queued: c.waiting.len() as u32,
         last_error: c.error.clone(),
+        went_on: k.went_on.clone(),
         control: caps(k.open),
         ..SessionSummary::default()
     }
@@ -659,6 +691,7 @@ pub fn summaries(state: &AppState) -> Vec<SessionSummary> {
 fn dress(state: &AppState, s: &mut SessionSummary) {
     s.access_fixed = crate::orchestration::runner::is_role(state, &s.id);
     s.role = state.teams.played_by(&s.id).map(|p| p.role);
+    s.went_on = fallback::shown(state, &s.id, s.went_on.take());
     s.scheduled = state.schedules.summary(&s.id);
     s.browser = crate::extension::session_view::summary(state, &s.id);
     s.pending = state
@@ -674,8 +707,11 @@ fn dress(state: &AppState, s: &mut SessionSummary) {
 }
 
 /// `GET /api/sessions/{id}`: with its queue, its plan and its cards.
-pub fn detail(state: &AppState, summary: SessionSummary) -> SessionDetail {
+pub fn detail(state: &AppState, mut summary: SessionSummary) -> SessionDetail {
     let threads = &state.chatgpt.threads;
+    // (As it is now: the plan may have opened since it was listed.)
+    let went_on = threads.get(&summary.id).and_then(|k| k.went_on);
+    summary.went_on = fallback::shown(state, &summary.id, went_on);
     SessionDetail {
         todos_detail: threads.todos(&summary.id),
         queued_messages: threads.queued(&summary.id),
@@ -712,6 +748,8 @@ pub struct Start {
     pub effort: Option<String>,
     pub access: Access,
     pub name: Option<String>,
+    /// Whoever starts it has no right to what asks nobody.
+    pub restricted: bool,
 }
 
 /// An effort as Codex names them (`low` … `ultra`): a word, since a newer
@@ -816,7 +854,7 @@ fn config_for(own: &Value, kept: &Kept, ours: Option<Value>) -> Value {
 /// Goes on to its end when whoever asked goes away meanwhile: half done, it
 /// would lose a message, or leave a conversation open in Codex that nobody
 /// here knows of.
-async fn to_its_end<T: Send + 'static>(
+pub(super) async fn to_its_end<T: Send + 'static>(
     work: impl std::future::Future<Output = ApiResult<T>> + Send + 'static,
 ) -> ApiResult<T> {
     let done = tokio::spawn(work).await;
@@ -839,9 +877,9 @@ async fn begin_new(state: &AppState, req: Start) -> ApiResult<String> {
         ));
     }
     let (prompt, images) = (req.prompt.clone(), req.images.clone());
+    let restricted = req.restricted;
     let id = make(state, req, None).await?;
-    // Whoever starts one may say what it may do: checked by the caller.
-    if let Err(e) = send(state, true, &id, &prompt, &images).await {
+    if let Err(e) = send(state, !restricted, &id, &prompt, &images).await {
         // Nothing was said in it: nobody misses it.
         forget(state, &id).await;
         return Err(e);
@@ -955,6 +993,8 @@ async fn fork(state: &AppState, id: &str, role: Option<&str>) -> ApiResult<Strin
             created_at: now,
             active_at: now,
             open: true,
+            // (Claude goes on with the one it was made of.)
+            went_on: None,
             ..kept
         },
     )
@@ -1197,6 +1237,26 @@ pub async fn send(
     to_its_end(async move { put_in(&state, &id, message).await }).await
 }
 
+/// Mother Claude's own words for the team's role this conversation has: `written` is
+/// what of them somebody else hears who has the role next, should ChatGPT never
+/// answer.
+pub(crate) async fn send_for_role(
+    state: &AppState,
+    id: &str,
+    text: &str,
+    written: Vec<Part>,
+) -> ApiResult<MessageReceipt> {
+    let message = Waiting {
+        id: uuid::Uuid::new_v4().to_string(),
+        text: text.to_string(),
+        at: now_ms(),
+        parts: Some(written),
+        ..Waiting::default()
+    };
+    let (state, id) = (state.clone(), id.to_string());
+    to_its_end(async move { put_in(&state, &id, message).await }).await
+}
+
 async fn put_in(state: &AppState, id: &str, message: Waiting) -> ApiResult<MessageReceipt> {
     let gate = gate_of(state, id)?;
     let (text, message_id) = (message.text.clone(), message.id.clone());
@@ -1264,6 +1324,8 @@ async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<(Deliv
                 }
                 let turn = c.turn.as_ref().map(|t| t.id.clone());
                 let starts = turn.is_none();
+                // (One in a turn that runs already is only more careful.)
+                c.restricted = message.restricted || !starts && c.restricted;
                 if starts {
                     c.held = c.kept.access;
                 }
@@ -1475,6 +1537,8 @@ fn begin(state: &AppState, id: &str, turn: &str) {
         c.error = None;
         c.said = None;
         c.answered = false;
+        c.did = false;
+        c.leaves = false;
         c.made.clear();
         c.taken.clear();
         c.earlier.clear();
@@ -1729,12 +1793,23 @@ async fn close(state: &AppState, id: &str) -> ApiResult<()> {
     // nothing opens the conversation again behind this.
     let gate = gate_of(state, id)?;
     let _one = tokio::time::timeout(GATE_WAIT, gate.lock()).await.ok();
-    // What waits is not sent after a stop.
-    let left = state
+    // What waits is not sent after a stop. (Of a role whose plan is used up it is
+    // for whoever has that next.)
+    let model = state.chatgpt.threads.model_of(id);
+    let used_up = state
         .chatgpt
-        .threads
-        .with(id, |c| std::mem::take(&mut c.waiting).len())
-        .unwrap_or(0);
+        .account
+        .used_up_for(model.as_deref())
+        .is_some();
+    let leaves = used_up && crate::orchestration::runner::is_role(state, id);
+    let left = state.chatgpt.threads.with(id, |c| {
+        c.leaves = leaves;
+        match leaves {
+            true => 0,
+            false => std::mem::take(&mut c.waiting).len(),
+        }
+    });
+    let left = left.unwrap_or(0);
     interrupt(state, id).await?;
     wait_until(|| state.chatgpt.threads.with(id, |c| c.turn.is_some()) != Some(true)).await;
     // The agents and the commands it left running.
@@ -2304,15 +2379,17 @@ fn took(state: &AppState, id: &str, item: &Value) {
         let Some(at) = at else {
             return;
         };
-        let message = c.waiting.remove(at).id;
+        let message = c.waiting.remove(at);
         // What it said last is the answer to the ones before this one.
         if std::mem::take(&mut c.answered) {
+            c.asked.clear();
             if let Some(said) = c.said.take() {
                 let before = c.taken.drain(..).map(|m| (m, said.clone()));
                 c.earlier.extend(before);
             }
         }
-        c.taken.push(message);
+        c.taken.push(message.id.clone());
+        c.asked.push(message.said());
     });
 }
 
@@ -2335,6 +2412,7 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
         if matches!(events::kind_of(item), "agentMessage" | "userMessage") {
             c.kept.messages += 1;
         }
+        c.did |= !matches!(events::kind_of(item), "userMessage" | "reasoning");
         if let Some(said) = said {
             c.kept.last_message = Some(clip(said, 240));
             c.said = Some(said.to_string());
@@ -2446,6 +2524,16 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         c.activity = None;
         c.kept.active_at = at;
         c.quiet_since = Some(Instant::now());
+        if status == Some("completed") || c.did {
+            // It went on itself, which Claude heard nothing of: that goes on anew
+            // the next time.
+            if let Some(on) = &mut c.kept.went_on {
+                on.over = true;
+            }
+        }
+        if !(failed && kind == USED_UP || c.leaves) {
+            c.asked.clear();
+        }
         if failed {
             c.error = Some(LastError {
                 kind: kind.clone(),
@@ -2461,9 +2549,11 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
             pictures: std::mem::take(&mut c.made),
             is_error: failed || status == Some("interrupted"),
             left: c.still_waiting(),
+            went_on: None,
         };
         let ran = ran.map(|t| (t.started.elapsed().as_millis() as u64, t.started_at));
-        Some((end, ran, left, untaken))
+        // (What waits for whoever has its role next is nothing to go on with.)
+        Some((end, ran, left && !c.leaves, untaken))
     });
     let Some((mut end, ran, left, untaken)) = ending.flatten() else {
         return;
@@ -2474,7 +2564,7 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         Some("interrupted") => Some("It was stopped.".into()),
         _ => end.text,
     };
-    // Its plan is used up: known from here on.
+    // Its plan is used up: known from here on, and Claude goes on with it.
     let refused = failed && kind == USED_UP;
     let model = state.chatgpt.threads.model_of(id);
     if refused {
@@ -2482,7 +2572,14 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     } else if let (Some("completed"), Some((_, began))) = (status, ran) {
         account::ran(state, model.as_deref(), began);
     }
-    state.mcp.turns().note(id, end);
+    let goes_on = refused && fallback::due(state, id).is_some();
+    let end = match goes_on {
+        true => Some(end),
+        false => {
+            state.mcp.turns().note(id, end);
+            None
+        }
+    };
     // The bubble of an answer that was cut off goes.
     ws::publish_stream(
         state,
@@ -2499,7 +2596,11 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     if failed {
         let text = error.unwrap_or_else(|| "The turn failed.".into());
         say(state, id, "error", UiKind::Error, text.clone());
-        crate::server::push::on_session_failed(state, id, &text);
+        // (A role's team says itself what becomes of a plan that is used up.)
+        let is_news = !refused || !crate::orchestration::runner::is_role(state, id);
+        if !goes_on && is_news {
+            crate::server::push::on_session_failed(state, id, &text);
+        }
     } else if !left {
         crate::server::push::on_turn_finished(state, id, ran.map_or(0, |(ms, _)| ms));
     }
@@ -2515,7 +2616,12 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     }
     state.chatgpt.save_soon(state);
     publish(state, id).await;
-    if left && !refused {
+    if let Some(end) = end {
+        // (Beside this: Codex is asked for what was said, and tells nothing
+        // meanwhile.)
+        let (state, id) = (state.clone(), id.to_string());
+        tokio::spawn(async move { hand_on(&state, &id, end).await });
+    } else if left && !refused {
         flush_soon(state, id);
     }
 }
@@ -2532,6 +2638,120 @@ fn error_kind(turn: &Value) -> &str {
 /// Whether OpenAI refused `turn` as the plan is used up.
 pub(super) fn is_used_up(turn: &Value) -> bool {
     error_kind(turn) == USED_UP
+}
+
+/// ChatGPT's plan is used up: Claude goes on with conversation `id`. Whoever
+/// waits for the turn that ended so (`end`) hears where.
+async fn hand_on(state: &AppState, id: &str, mut end: TurnEnd) {
+    let why = end.text.clone().unwrap_or_default();
+    let went = fallback::after_refusal(state, id).await;
+    // (What waited for the next turn has gone along.)
+    end.left = state
+        .chatgpt
+        .threads
+        .with(id, |c| c.still_waiting())
+        .unwrap_or_default();
+    match went {
+        Some(Ok(receipt)) => {
+            let text = "Claude goes on with this conversation, in a session of its own.";
+            say(state, id, "went_on", UiKind::Notice, text.into());
+            end.went_on = receipt.session.map(|session| PassedOn {
+                session,
+                after: receipt.after.unwrap_or(0),
+                message: receipt.message_id,
+            });
+        }
+        Some(Err(e)) => {
+            let text = format!("Claude could not go on with it: {}", e.message);
+            say(state, id, "went_on", UiKind::Error, text.clone());
+            crate::server::push::on_session_failed(state, id, &text);
+        }
+        None => crate::server::push::on_session_failed(state, id, &why),
+    }
+    state.mcp.turns().note(id, end);
+}
+
+impl Threads {
+    /// Conversation `id` went on in a Claude session: how its last turn failed
+    /// is no news of it any more.
+    pub(super) fn note_went_on(&self, id: &str, on: WentOn) {
+        self.with(id, |c| {
+            c.kept.went_on = Some(on);
+            c.error = None;
+        });
+    }
+
+    /// What conversation `id` was asked in turns that OpenAI refused, and whether
+    /// the last message it was given came from somebody without the dangerous
+    /// right.
+    pub(super) fn take_asked(&self, id: &str) -> (Vec<Said>, bool) {
+        let taken = self.with(id, |c| match c.turn.is_some() {
+            // (Being answered.)
+            true => (Vec::new(), c.restricted),
+            false => (std::mem::take(&mut c.asked), c.restricted),
+        });
+        taken.unwrap_or_default()
+    }
+
+    /// Nobody went on with what was `asked`: it goes along the next time.
+    pub(super) fn keep_asked(&self, id: &str, asked: Vec<Said>) {
+        self.with(id, |c| {
+            if c.turn.is_none() {
+                c.asked.splice(..0, asked);
+            }
+        });
+    }
+
+    /// What conversation `id` was told and has not answered, as OpenAI refused that
+    /// turn, and what waits for its next one.
+    pub(super) fn unanswered(&self, id: &str) -> Vec<Said> {
+        let told = self.with(id, |c| {
+            let waits = c.waiting.iter().filter(|w| !w.given && !w.stuck);
+            let waits = waits.cloned().map(Waiting::said);
+            // (A turn that runs answers what it was asked.)
+            let refused = c.asked.iter().filter(|_| c.turn.is_none());
+            refused.cloned().chain(waits).collect()
+        });
+        told.unwrap_or_default()
+    }
+
+    /// Somebody else answers that from here on.
+    pub(crate) fn answered_elsewhere(&self, id: &str) {
+        self.take_asked(id);
+        self.take_waiting(id);
+    }
+
+    /// What waits for conversation `id`'s next turn, taken out of its queue. (Not
+    /// what is the person's to send again.)
+    pub(super) fn take_waiting(&self, id: &str) -> Vec<Said> {
+        let taken = self.with(id, |c| {
+            let all = std::mem::take(&mut c.waiting);
+            let (go, stay) = all.into_iter().partition(|w| !w.given && !w.stuck);
+            c.waiting = stay;
+            let go: Vec<Waiting> = go;
+            go.into_iter().map(Waiting::said).collect()
+        });
+        taken.unwrap_or_default()
+    }
+
+    /// Those wait again, before what was said since.
+    pub(super) fn put_back(&self, id: &str, said: Vec<Said>) {
+        let back = said.into_iter().map(|m| Waiting {
+            id: m.id,
+            text: m.text,
+            images: m.images,
+            at: m.at,
+            restricted: m.restricted,
+            parts: m.parts,
+            // (Not by itself: what ChatGPT refused, it would refuse again.)
+            stuck: true,
+            ..Waiting::default()
+        });
+        self.with(id, |c| {
+            let since = std::mem::take(&mut c.waiting);
+            c.waiting = back.chain(since).collect();
+        });
+    }
 }
 
 /// Messages no turn took are the person's now.

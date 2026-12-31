@@ -47,6 +47,7 @@ pub mod roster;
 pub mod routes;
 pub mod routines;
 pub mod runner;
+pub mod stand_in;
 pub mod suggestions;
 pub mod take;
 pub mod teams;

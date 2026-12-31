@@ -384,12 +384,26 @@ pub(crate) struct Target {
     pub paused: bool,
     /// A ChatGPT conversation (absent: Claude Code).
     pub assistant: Option<Assistant>,
+    /// … that Claude has while ChatGPT's plan is used up, and in which session:
+    /// what is said to it goes there.
+    pub claudes: Option<String>,
+    /// The Claude session that has it, reached by the conversation's own name (its
+    /// id): what is agreed about that one holds here.
+    pub named: Option<String>,
 }
 
 impl Target {
     /// Its turn runs.
     pub(crate) fn busy(&self) -> bool {
         matches!(self.status.as_str(), "working" | "starting")
+    }
+
+    /// What it may be known by: its id, and the conversation it was reached by.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        [Some(&self.id), self.named.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
     }
 }
 
@@ -434,6 +448,11 @@ pub(crate) async fn from_summary(state: &AppState, s: &SessionSummary) -> Target
         paused_by_hand: s.paused.as_ref().is_some_and(|p| p.kind == "manual"),
         paused: s.paused.is_some(),
         assistant: s.assistant,
+        claudes: match s.assistant {
+            Some(_) => crate::chatgpt::fallback::claudes(state, &s.id),
+            None => None,
+        },
+        named: None,
     }
 }
 
@@ -486,6 +505,13 @@ pub(crate) fn from_value(v: &Value, machine: &str, computer: &str) -> Option<Tar
         paused_by_hand: v.pointer("/paused/kind").and_then(Value::as_str) == Some("manual"),
         paused: v.get("paused").is_some_and(Value::is_object),
         assistant: assistant_of(v),
+        claudes: v
+            .get("wentOn")
+            .filter(|w| w["now"] == true)
+            .and_then(|w| w["session"].as_str())
+            .filter(|i| ids::is_session_id(i))
+            .map(str::to_string),
+        named: None,
         id,
     })
 }
@@ -662,7 +688,36 @@ fn self_error() -> ToolError {
 /// write): one conversation on several computers must be told apart by
 /// its lease or by running on exactly one of them, else `computer` must
 /// say which; a read takes the most recent.
+///
+/// A write to a conversation Claude has for ChatGPT is one to the Claude session
+/// that gets it: by its name, its mode, its pauses.
 pub(crate) async fn resolve(
+    state: &AppState,
+    me: &Me,
+    wanted: &str,
+    computer: Option<&str>,
+    strict: bool,
+) -> Result<Target, ToolError> {
+    let t = resolve_itself(state, me, wanted, computer, strict).await?;
+    let Some(session) = t.claudes.clone().filter(|_| strict) else {
+        return Ok(t);
+    };
+    let there = t.place.machine().unwrap_or("here");
+    let unreached = |c: &Target| c.lives_on.is_some() || (c.live && c.reach == Reach::None);
+    match find(state, me, &session, Some(there), strict).await {
+        // (Nobody can write to it: the conversation goes on in another one.)
+        Ok(claudes) if unreached(&claudes) => Ok(t),
+        Ok(claudes) => Ok(Target {
+            named: Some(t.id),
+            ..claudes
+        }),
+        Err(e) if e.code == "not_found" => Ok(t),
+        Err(e) => Err(me.hears(e)),
+    }
+}
+
+/// … the session itself, whoever has it for now.
+pub(crate) async fn resolve_itself(
     state: &AppState,
     me: &Me,
     wanted: &str,

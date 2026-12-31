@@ -32,7 +32,7 @@ describe('ChatGptPageComponent', () => {
     setActiveMock(null);
   });
 
-  const chatGpt = (state: string) =>
+  const chatGpt = (state: string, more: object = {}) =>
     backend.routes.set('/chatgpt', () => ({
       status: 200,
       body: {
@@ -41,6 +41,7 @@ describe('ChatGptPageComponent', () => {
         minVersion: '0.180.0',
         refreshing: false,
         ...(state === 'ready' ? { account: { plan: 'plus' }, folder: '/Users/me/MC' } : {}),
+        ...more,
       },
     }));
   const text = (el: Element | null | undefined) =>
@@ -113,6 +114,38 @@ describe('ChatGptPageComponent', () => {
     }));
     const el = await render();
     expect(text(el.querySelector('.notice.warn'))).toMatch(words);
+    // Nobody knows whether Claude goes on there.
+    const box = el.querySelector('textarea')!;
+    box.value = 'Name my app';
+    box.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
+  });
+
+  it('starts one that Claude goes on with while its plan is used up', async () => {
+    const fallback = {
+      on: true,
+      model: 'opus',
+      effort: 'max',
+      permissionMode: 'bypassPermissions',
+    };
+    chatGpt('ready', { usedUp: true, usedUpUntil: tonight, fallback });
+    backend.routes.set('/sessions', () => ({ status: 201, body: { id: 'gpt-1' } }));
+    const el = await render();
+    expect(text(el.querySelector('.notice.warn'))).toMatch(
+      /^This ChatGPT plan is used up until .*59.*: Claude goes on with what you start now\. Pictures wait\.$/,
+    );
+    await say(el, 'Name my app');
+    expect(backend.bodyOf('POST /sessions')).toMatchObject({ assistant: 'chatgpt' });
+  });
+
+  it('starts none while its plan is used up and everything waits for it', async () => {
+    const fallback = { on: false, model: 'opus', permissionMode: 'default' };
+    chatGpt('ready', { usedUp: true, fallback });
+    const el = await render();
+    expect(text(el.querySelector('.notice.warn'))).toBe('This ChatGPT plan is used up for now.');
+    await say(el, 'Name my app');
+    expect(backend.calls).not.toContain('POST /sessions');
   });
 
   it('says what it takes where there is none, and lists only its own conversations', async () => {

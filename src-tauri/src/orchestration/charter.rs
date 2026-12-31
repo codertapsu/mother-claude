@@ -3252,6 +3252,19 @@ mod tests {
             ..Default::default()
         };
         assert!(team.open_to(&named).is_none());
+        // … and none that Claude has for ChatGPT for a while.
+        let writer = RoleDef {
+            id: "writer".into(),
+            ..Default::default()
+        };
+        let docker = RoleDef {
+            machine: Some("has:docker".into()),
+            ..writer.clone()
+        };
+        assert!(team.open_to(&writer).is_some() && team.open_to(&docker).is_some());
+        let slot = team.roles.entry("writer".into()).or_default();
+        slot.stand_in = Some(Default::default());
+        assert!(team.open_to(&writer).is_none() && team.open_to(&docker).is_none());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
@@ -6,6 +6,7 @@ import { setActiveMock } from '../../core/mock/mock-api';
 import { useLanguage } from '../../core/i18n/i18n';
 import { RealtimeService } from '../../core/realtime.service';
 import { RoleView, TeamView } from '../../core/teams';
+import { resetClock } from '../../shared/util';
 import { TeamRosterComponent } from './team-roster.component';
 
 const role = (over: Partial<RoleView>): RoleView => ({
@@ -29,9 +30,13 @@ const role = (over: Partial<RoleView>): RoleView => ({
 });
 
 const M = 60_000;
+/** When ChatGPT has room again. */
+const until = new Date().setHours(23, 58, 0, 0);
 
 /** What a role waits for from other sessions (`session_ask`) shows on its card. */
 describe('a role that waits for another session’s answer', () => {
+  let fixture: ComponentFixture<TeamRosterComponent>;
+
   beforeEach(() => useFakeServer(new FakeBackend(), [provideRouter([])]));
   afterEach(async () => {
     TestBed.inject(RealtimeService).stop();
@@ -63,11 +68,12 @@ describe('a role that waits for another session’s answer', () => {
             },
           ],
         }),
-        role({ id: 'writer', title: 'Writer' }),
+        role({ id: 'writer', title: 'Writer', standIn: { since: 1, until } }),
+        role({ id: 'reader', title: 'Reader', standIn: { since: 1 } }),
       ],
       counts: {},
     } as unknown as TeamView;
-    const fixture = TestBed.createComponent(TeamRosterComponent);
+    fixture = TestBed.createComponent(TeamRosterComponent);
     fixture.componentRef.setInput('team', team);
     fixture.detectChanges();
     await flush();
@@ -93,6 +99,22 @@ describe('a role that waits for another session’s answer', () => {
       '/session/s-win/on/m1',
     ]);
     expect(el.querySelector('[data-role="writer"] .awaits')).toBeNull();
+  });
+
+  it('says that Claude has a role of ChatGPT’s for now, and lets it keep that', async () => {
+    const el = await render();
+    const line = (id: string) => el.querySelector(`[data-role="${id}"] .stand-in`);
+    expect(text(line('writer')?.querySelector('span'))).toBe(
+      `ChatGPT’s plan is used up: Claude has it until ${resetClock(until)}.`.replace(/\s/g, ' '),
+    );
+    expect(text(line('reader')?.querySelector('span'))).toBe(
+      'ChatGPT’s plan is used up: Claude has it for now.',
+    );
+    expect(line('dev')).toBeNull();
+    const kept: string[] = [];
+    fixture.componentInstance.keepClaude.subscribe((r) => kept.push(r.id));
+    line('writer')?.querySelector('button')?.click();
+    expect(kept).toEqual(['writer']);
   });
 
   it('says it in Vietnamese', async () => {

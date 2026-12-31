@@ -158,6 +158,9 @@ export interface RoleDef {
    * nobody: `chatgpt` where a computer has it, else Claude. Settled as a
    * team starts. */
   prefers?: string;
+  /** One of ChatGPT's that waits while ChatGPT's plan is used up; else Claude
+   * has it until then. */
+  awaitsChatgpt?: boolean;
   /** The computer it runs on: a paired computer's name or id, or
    * `os:windows` / `os:macos` / `os:linux`. Absent: the team's computer. */
   machine?: string;
@@ -1571,6 +1574,9 @@ export interface RoleView {
   description?: string;
   /** Who runs it, when that is not Claude. */
   assistant?: 'chatgpt';
+  /** Claude has it for now, as ChatGPT's plan is used up: until when, as far
+   * as that is known. */
+  standIn?: { since: number; until?: number };
   state: RoleState;
   sessionId?: string;
   sessionName: string;

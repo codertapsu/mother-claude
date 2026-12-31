@@ -126,6 +126,18 @@ pub struct TurnEnd {
     pub is_error: bool,
     /// The messages it did not take: they start the next turn at once.
     pub left: Vec<String>,
+    /// ChatGPT's plan was used up on it, and Claude goes on with what it was
+    /// asked: the answer comes there.
+    pub went_on: Option<PassedOn>,
+}
+
+/// Where what a session was asked went on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassedOn {
+    pub session: String,
+    /// How many of its turns were over as the message went in, and its id.
+    pub after: u64,
+    pub message: String,
 }
 
 /// Why no turn answers a message that waited in a session.

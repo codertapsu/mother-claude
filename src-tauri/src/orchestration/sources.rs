@@ -115,7 +115,9 @@ pub async fn settle(
         };
         let on = a.machine.as_deref().map(str::trim);
         let on = on.filter(|m| !m.is_empty()).unwrap_or("here");
-        let t = target::resolve(state, &Me::default(), &a.session, Some(on), true).await;
+        // (The conversation that is named, also while Claude has it for ChatGPT.)
+        let me = Me::default();
+        let t = target::resolve_itself(state, &me, &a.session, Some(on), true).await;
         let t = t.map_err(|e| no(&e.code, e.message))?;
         if t.reach == Reach::Api {
             let why = "That conversation belongs to a client of an HTTP API server.".to_string();
@@ -255,11 +257,9 @@ pub async fn put(
     state.teams.update(&team.id, |t| {
         t.sources.clone_from(&sources);
         if !kept {
-            let had_one = |s: &&mut teams::RoleSlot| s.session_id.is_some();
             t.roles
                 .values_mut()
-                .filter(had_one)
-                .for_each(|s| s.charter_changed = true);
+                .for_each(teams::RoleSlot::charter_is_news);
         }
     });
     audit(
