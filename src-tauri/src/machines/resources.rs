@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use super::grants::Grant;
 use crate::chatgpt::routes::Standing;
 use crate::claude::model::{PlanUsage, PlanWindow, SessionStatus};
+use crate::orchestration::board::clock;
 use crate::orchestration::host::GIB;
 use crate::orchestration::{capacity, host, launcher};
 use crate::server::auth::Authed;
@@ -144,6 +145,8 @@ pub struct ChatGptThere {
     pub windows: Vec<PlanWindow>,
     /// The plan is used up for now (until the window that is full resets).
     pub used_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_up_until: Option<i64>,
 }
 
 impl ChatGptThere {
@@ -241,6 +244,7 @@ impl Resources {
                 "makesPictures": self.chatgpt.images,
                 "usedPercent": used(&self.chatgpt.windows),
                 "usedUp": self.chatgpt.used_up,
+                "usedUpUntil": self.chatgpt.used_up_until.map(clock),
             },
             "claude": self
                 .claude
@@ -315,7 +319,8 @@ pub async fn here(state: &AppState) -> Resources {
             plan: v.account.and_then(|a| a.plan),
             images: v.images,
             windows: v.usage.as_ref().map(windows_of).unwrap_or_default(),
-            used_up: state.chatgpt.account.used_up().is_some(),
+            used_up: v.used_up,
+            used_up_until: v.used_up_until,
         }
     };
     let claude = state

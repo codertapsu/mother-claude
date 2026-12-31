@@ -1586,8 +1586,9 @@ Invariants:
   stays (`RoleSlot.remote`). It waits for ChatGPT's plan and never becomes
   Claude's; Claude's plan, memory and dollar budgets say nothing about it, and
   its work has no price (`TaskOutcome.assistant`). Once its plan is used up it
-  gives its place back between turns, keeps its task (the lead may give that
-  away) and goes on in the same conversation later (`tick::gives_up_place`). It commits nothing: what its
+  gives its place back between turns, keeps its task (the lead, told at once and
+  until when, may give that away) and goes on in the same conversation later
+  (`tick::gives_up_place`, `launcher::held_back`). It commits nothing: what its
   task changed is read from what stands in its folder at the task's start and end
   (`machines::code::keep`, `refs/mother-claude/work/<team>/<role>`, gone with the
   team), and the lead commits it. A template may leave a role to

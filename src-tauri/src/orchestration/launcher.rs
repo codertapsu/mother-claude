@@ -46,7 +46,7 @@ use super::board::{
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, RoleChoice, TaskClass, TaskFacts};
 use super::runner;
-use super::teams::{liveness, RoleSlot, Team, Waiting};
+use super::teams::{liveness, RoleSlot, Team};
 use super::templates::RoleDef;
 use crate::claude::control::{SpawnOptions, StoppedAtStart};
 use crate::claude::model::{ImageInput, NoticeLevel};
@@ -787,13 +787,7 @@ async fn try_start(
     let left_over = its_session(&slot).is_some_and(|s| runner::left_over(state, s));
     let waits = |reasons: Vec<String>| {
         state.teams.with_runtime(team_id, role_id, |r| {
-            let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now_ms());
-            let pushed = r.waiting.as_ref().is_some_and(|w| w.pushed);
-            r.waiting = Some(Waiting {
-                reasons: reasons.clone(),
-                since,
-                pushed,
-            });
+            r.waits_for(reasons.clone(), now_ms());
         });
         Err(StartError::Waiting(reasons).into())
     };
@@ -1004,6 +998,30 @@ async fn no_chatgpt(state: &AppState, role: &RoleDef) -> Option<String> {
     }
 }
 
+/// What `role`, whose session does not run, waits for before it may start, as far
+/// as that is known: room, or a ChatGPT for one that needs it, looked for as its
+/// start looks (its plan is used up here, and on every computer it may go to).
+pub async fn held_back(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+    let slot = team.slot(&role.id);
+    let chatgpt = match role.is_chatgpt() {
+        false => None,
+        true => match place::choose(state, team, role, &slot, None).await {
+            Err(why) => Some(why),
+            Ok(Some(chosen)) if !chosen.place.is_here() => None,
+            Ok(None) if team.runs_elsewhere(role) => slot
+                .remote
+                .and_then(|r| state.teams.remote_status(&r.binding)?.waits),
+            Ok(_) => no_chatgpt(state, role).await,
+        },
+    };
+    let waits = state.teams.runtime(&team.id, &role.id).waiting;
+    chatgpt.or_else(|| {
+        waits
+            .map(|w| w.reasons.join("; "))
+            .filter(|w| !w.is_empty())
+    })
+}
+
 /// Start (or resume) a role that runs on another computer — its template
 /// names one, its own folder is on one, or it was given one (`placed`) —
 /// there (`machines::work::roles::lead::start`): that computer's own admission
@@ -1059,13 +1077,7 @@ async fn start_remote(state: &AppState, away: Away) -> Result<String, StartError
                 // Another computer is tried before anybody is told.
                 Err(_) if placed.is_some() => true,
                 Err(StartError::Waiting(reasons)) => {
-                    let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now);
-                    let pushed = r.waiting.as_ref().is_some_and(|w| w.pushed);
-                    r.waiting = Some(Waiting {
-                        reasons: reasons.clone(),
-                        since,
-                        pushed,
-                    });
+                    r.waits_for(reasons.clone(), now);
                     false
                 }
                 Err(e) => {

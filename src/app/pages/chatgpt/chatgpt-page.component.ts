@@ -17,6 +17,7 @@ import { EmptyStateComponent } from '../../shared/empty-state.component';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
 import { SessionCardComponent } from '../../shared/session-card.component';
+import { resetClock } from '../../shared/util';
 import { ChatGptCardComponent } from '../accounts/chatgpt-card.component';
 
 /** How many conversations show at first. */
@@ -69,7 +70,11 @@ const SHOWN = 20;
           <p class="muted small on">{{ on() }}</p>
           @if (p.usedUp) {
             <p class="notice warn small">
-              {{ 'This ChatGPT plan is used up for now: Accounts says until when.' | t }}
+              @if (until(); as time) {
+                {{ 'This ChatGPT plan is used up until {time}.' | t: { time } }}
+              } @else {
+                {{ 'This ChatGPT plan is used up for now.' | t }}
+              }
             </p>
           }
           @if (error()) {
@@ -160,6 +165,8 @@ export class ChatGptPageComponent {
       .filter(Boolean)
       .join(' · ');
   });
+  /** Until when its plan is used up, when that is known. */
+  protected readonly until = computed(() => resetClock(this.place()?.usedUpUntil));
   protected readonly words = signal('');
   protected readonly starting = signal(false);
   protected readonly error = signal('');

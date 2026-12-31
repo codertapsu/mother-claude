@@ -816,9 +816,14 @@ off, signed out or its plan is used up it waits with that reason, which names ea
 computer that was looked at and what it lacks, and it never becomes Claude's. One
 whose plan runs out in the middle of a task gives its place back at the end of
 its turn: its conversation is closed, and once there is room it goes on with its
-task in the same one, unless the lead gave that to another role meanwhile. When
-one has waited ten minutes, your phone hears it once and so does the lead, with
-the task that waits: a goal is not left hanging on one picture.
+task in the same one, unless the lead gave that to another role meanwhile. The
+lead hears of it at once, with the tasks that wait and the hour the plan opens
+again (OpenAI usually says it): it plans otherwise for twenty minutes than for
+three hours. Whoever writes to such a role, and the lead as it gives one a task,
+reads the same in the answer (`waiting` of `team_send`, `roleWaits` of
+`task_create` and `task_update`). When one has waited ten minutes, your phone
+hears it once, and the lead if it has not yet: a goal is not left hanging on one
+picture.
 
 **Pausing.** A paused team tells it to stop between two steps, as it tells a
 session started elsewhere; *now* interrupts its turn, and what that turn had not

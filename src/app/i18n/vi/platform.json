@@ -2020,6 +2020,7 @@
   "They use the ChatGPT plan of {computer} ({plan}).": "Các vai trò này dùng gói ChatGPT của {computer} ({plan}).",
   "They use the ChatGPT plan of {computer}.": "Các vai trò này dùng gói ChatGPT của {computer}.",
   "Its plan is used up for now: they wait until there is room again.": "Gói ChatGPT tạm thời đã dùng hết: các vai trò này chờ đến khi có thể dùng lại.",
+  "Its plan is used up until {time}: they wait until then.": "Gói ChatGPT đã dùng hết cho đến {time}: các vai trò này chờ đến lúc đó.",
   "No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.": "Chưa máy nào của bạn có ChatGPT sẵn sàng: các vai trò này chờ đến khi có, hoặc bạn giao chúng cho Claude.",
   "Sessions it may ask": "Các phiên nhóm được hỏi",
   "One that knows the product or the project, for example. Its roles read what it said and ask it when they need a fact, and you are not asked each time. The session stays as it is.": "Ví dụ: một phiên hiểu rõ sản phẩm hoặc dự án. Các vai trò đọc những gì phiên đó đã nói và hỏi nó khi cần một thông tin, và bạn không bị hỏi mỗi lần. Phiên đó giữ nguyên như cũ.",

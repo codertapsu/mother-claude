@@ -36,8 +36,10 @@ export interface ChatGptView {
   place?: 'app' | 'command' | 'setting';
   account?: ChatGptAccount;
   usage?: PlanUsage;
-  /** The plan is used up for now (absent from an older server). */
+  /** The plan is used up for now (absent from an older server), and until
+   * when, if OpenAI says it (epoch ms). */
   usedUp?: boolean;
+  usedUpUntil?: number;
   /** The plan makes pictures. */
   images?: boolean;
   /** Where a conversation without a project works. */

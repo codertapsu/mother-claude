@@ -87,7 +87,7 @@ app out too.
 
 | Route | Who | Does |
 |---|---|---|
-| `GET /api/chatgpt` | anyone signed in | whether it is there and turned on, the account, the plan's windows, `usedUp`, `error` |
+| `GET /api/chatgpt` | anyone signed in | whether it is there and turned on, the account, the plan's windows, `usedUp` and `usedUpUntil`, `error` |
 | `PUT /api/chatgpt {enabled}` | the desktop | turn it on or off (`409 chatgpt_unavailable` with why) |
 | `POST /api/chatgpt/refresh` | anyone signed in | look for Codex and read the account now |
 | `POST /api/chatgpt/sign-in` · `DELETE` | the desktop | start or stop signing in |

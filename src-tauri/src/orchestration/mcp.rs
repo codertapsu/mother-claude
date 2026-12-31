@@ -357,6 +357,9 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         let merges = super::links::merges(state, &m.team);
         out["waits"] = json!(waits_note(&task, w, who.as_deref(), merges));
     }
+    if let Some(why) = role_waits(state, &m, &task).await {
+        out["roleWaits"] = json!(why);
+    }
     // Its plan's shape: a long row of tasks is what a goal waits for.
     if m.binding.lead {
         let row = |b: &super::board::Board| super::timing::row_note(&b.tasks, task.id);
@@ -365,6 +368,21 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         }
     }
     Ok(ToolOutput::json(out))
+}
+
+/// That the role ChatGPT runs which `task` is for stands still now, and until
+/// when: its lead, that just gave it the task, may plan otherwise.
+async fn role_waits(state: &AppState, m: &Member, task: &Task) -> Option<String> {
+    let role = m.team.role(task.role.as_deref()?)?;
+    if !m.binding.lead || !role.is_chatgpt() || task.status.ended() {
+        return None;
+    }
+    let why = super::launcher::held_back(state, &m.team, role).await?;
+    let why = why.trim_end_matches('.');
+    Some(format!(
+        "The {} role stands still: {why}. It takes this once it goes on.",
+        role.title
+    ))
 }
 
 /// What the writer of a task that waits is told: the lead, of its goal's
@@ -648,6 +666,11 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         .read(&m.team.project, |b| b.get(id).cloned())
         .unwrap_or(task);
     let mut out = json!({ "task": task.row() });
+    if args.get("role").is_some_and(Value::is_string) {
+        if let Some(why) = role_waits(state, &m, &task).await {
+            out["roleWaits"] = json!(why);
+        }
+    }
     let holds = task.claimed_by.as_deref() == Some(m.session.as_str());
     if let Some(w) = task.aside().filter(|_| aside && holds) {
         let until = w.until.map(super::board::clock).unwrap_or_default();

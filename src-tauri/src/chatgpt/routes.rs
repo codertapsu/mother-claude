@@ -99,8 +99,11 @@ pub struct View {
     pub account: Option<Account>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<PlanUsage>,
-    /// The plan is used up for now.
+    /// The plan is used up for now: until this hour (epoch ms), when OpenAI
+    /// says it.
     pub used_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_up_until: Option<i64>,
     /// The plan makes pictures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
@@ -145,6 +148,7 @@ fn view_of(state: &AppState, found: Found, desktop: bool) -> View {
         Found::Ready(_) => Standing::Checking,
     };
     let install = found.install();
+    let used_up = known.used_up();
     View {
         enabled,
         state: standing,
@@ -153,7 +157,8 @@ fn view_of(state: &AppState, found: Found, desktop: bool) -> View {
         place: install.map(|i| i.place),
         account: known.account(),
         usage: known.usage(),
-        used_up: known.used_up().is_some(),
+        used_up: used_up.is_some(),
+        used_up_until: used_up.flatten(),
         images: known.images(),
         sign_in: known.sign_in().filter(|_| desktop),
         folder: state

@@ -4158,7 +4158,7 @@ const TOPICS: HelpTopicSource[] = [
           'It builds nothing and commits nothing: the lead commits what it left. What each task changed is shown on the task all the same.',
           'A template can leave it open: **ChatGPT where a computer has it, else Claude**. **Start a team** shows whom each role goes to, and you can still change it. In **Marketing campaign** the two writers are like that, and the designer is ChatGPT’s.',
           'It runs on the computer that has ChatGPT. When that is another one, it works there on a copy of the project, which must be in git, and its work comes back as a branch. That computer needs to give this one **Run** and **Drive**.',
-          'When its plan is used up, or ChatGPT is off or signed out, the role waits and its card says so. It goes on by itself once there is room again, in the same conversation, and Claude never takes its place. After ten minutes your phone and the lead are told that it waits.',
+          'When its plan is used up, or ChatGPT is off or signed out, the role waits and its card says so. It goes on by itself once there is room again, in the same conversation, and Claude never takes its place. When the plan runs out while it works, the lead is told at once, with the hour there is room again. After ten minutes your phone is told, too.',
           'Its tasks count as on the ChatGPT plan: they have no price in **Activity** or the reports.',
         ],
         links: [{ label: 'See Talk to ChatGPT', path: '/help/chatgpt' }],

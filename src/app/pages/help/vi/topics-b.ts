@@ -1205,7 +1205,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nó không build và không commit gì: trưởng nhóm commit những gì nó để lại. Dù vậy, mỗi tác vụ vẫn cho thấy những gì nó đã thay đổi.',
           'Một mẫu có thể để ngỏ lựa chọn này: **ChatGPT nếu có máy cài sẵn, nếu không thì Claude**. **Bắt đầu một nhóm** cho thấy mỗi vai trò được giao cho ai, và bạn vẫn đổi được. Trong **Marketing campaign**, hai vai trò viết để ngỏ như vậy, còn vai trò thiết kế là của ChatGPT.',
           'Nó chạy trên máy có ChatGPT. Nếu đó là máy khác, nó làm việc ở đó trên một bản sao của dự án (dự án phải nằm trong git), và kết quả trở về dưới dạng một nhánh. Máy đó cần cấp cho máy này quyền **Chạy** và **Điều khiển**.',
-          'Khi gói đã dùng hết, hoặc ChatGPT bị tắt hay chưa đăng nhập, vai trò sẽ chờ và ô của nó cho biết lý do. Nó tự làm tiếp khi có thể, trong cùng cuộc trò chuyện, và Claude không bao giờ làm thay. Sau mười phút, điện thoại của bạn và trưởng nhóm được báo rằng nó đang chờ.',
+          'Khi gói đã dùng hết, hoặc ChatGPT bị tắt hay chưa đăng nhập, vai trò sẽ chờ và ô của nó cho biết lý do. Nó tự làm tiếp khi có thể, trong cùng cuộc trò chuyện, và Claude không bao giờ làm thay. Khi gói hết giữa lúc nó làm việc, trưởng nhóm được báo ngay, kèm giờ có thể dùng lại. Sau mười phút, điện thoại của bạn cũng được báo.',
           'Các tác vụ của nó được tính vào gói ChatGPT: không có giá trong **Hoạt động** hay trong các báo cáo.',
         ],
         links: [{ label: 'Xem Trò chuyện với ChatGPT', path: '/help/chatgpt' }],

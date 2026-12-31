@@ -1170,9 +1170,9 @@ describe('StartTeamSheetComponent', () => {
       roles: [posts.roles[0], { id: 'artist', title: 'Artist', assistant: 'chatgpt' }],
     };
     /** Ready on DESKTOP-PC, none here. */
-    const there = (state: string) => {
+    const there = (state: string, more: object = {}) => {
       pairedMachines();
-      const chatgpt = { state, plan: 'plus', usedUp: false };
+      const chatgpt = { state, plan: 'plus', usedUp: false, ...more };
       backend.routes.set('/machines/resources', () => ({
         status: 200,
         body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt } }] },
@@ -1186,6 +1186,16 @@ describe('StartTeamSheetComponent', () => {
     const field = (name: string) => el().querySelector(`[name="${name}"]`) as HTMLInputElement;
     /** What a select says while nothing is chosen in it. */
     const first = (name: string) => text((field(name) as unknown as HTMLSelectElement).options[0]);
+
+    it('says until when its plan is used up', async () => {
+      asDesktop();
+      const usedUpUntil = new Date().setHours(23, 59, 0, 0);
+      there('ready', { usedUp: true, usedUpUntil });
+      await render([posts]);
+      await choose('project', 'shop');
+      await choose('runner-writer', 'ChatGPT');
+      expect(says()).toMatch(/Its plan is used up until .*59.*: they wait until then\./);
+    });
 
     it('can run any role but the lead, wherever it is', async () => {
       asDesktop();

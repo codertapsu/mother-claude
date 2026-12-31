@@ -9,6 +9,7 @@ use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::chatgpt;
 use mother_claude_lib::claude::{owned, usage, usage_guard};
 use mother_claude_lib::machines::code::GitRunner;
+use mother_claude_lib::mcp::{self, Caller, ToolCtx};
 use mother_claude_lib::orchestration::sources::Source;
 use mother_claude_lib::orchestration::{launcher, runner, scheduler};
 use mother_claude_lib::pending::{self, PendingItem};
@@ -255,6 +256,23 @@ impl Team {
         let kept = self.m.st.teams.runtime(&self.id, "lead").pending_notices;
         let all = lines.filter_map(text).chain(kept);
         all.filter(|t| t.contains(what)).collect()
+    }
+
+    /// The lead calls one of its team tools; what it answered.
+    async fn lead_calls(&self, tool: &str, args: Value) -> Value {
+        let lead = self.m.st.teams.get(&self.id).unwrap().slot("lead");
+        let ctx = ToolCtx {
+            state: self.m.st.clone(),
+            caller: Caller {
+                session_id: lead.session_id,
+                cwd: Some(self.project.to_string_lossy().into_owned()),
+                owned: true,
+                ..Default::default()
+            },
+        };
+        let out = mcp::registry().call(tool, ctx, args).await.unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        out.structured_content.unwrap()
     }
 
     /// The last thing the conversation was told.
@@ -549,7 +567,7 @@ async fn a_role_of_chatgpts_waits_for_chatgpt_and_never_becomes_claudes() {
         one.contains("The Writer role cannot start: ChatGPT is not turned on"),
         "{one}"
     );
-    assert!(one.contains("task 1 «A post» waits for it"), "{one}");
+    assert!(one.contains("Task 1 «A post» waits for it"), "{one}");
     assert_eq!(told.len(), 1, "once: {told:#?}");
     chatgpt::set_enabled(&t.m.st, true).await.unwrap();
     t.until(task, "started", |t| t["claimedBy"].is_string())
@@ -791,7 +809,12 @@ async fn it_waits_for_its_plan_and_goes_on_when_there_is_room() {
     }
     let role = t.role().await;
     let why = role["waitReasons"][0].as_str().unwrap_or_default();
-    assert!(why.contains("has used up its plan for now"), "{role:#}");
+    // (`plan_at`: the window opens again in an hour.)
+    let hour = |text: &str| {
+        text.contains("has used up its plan until ")
+            && (text.contains("(in 1 h)") || text.contains("(in 59 min)"))
+    };
+    assert!(hour(why), "{role:#}");
     assert_eq!(role["state"], "waiting");
     assert!(role.get("quietSince").is_none(), "{role:#}");
     assert_eq!(runs().await, before - 1);
@@ -801,6 +824,44 @@ async fn it_waits_for_its_plan_and_goes_on_when_there_is_room() {
         "its task stays its own"
     );
     assert_eq!(t.told().len(), told);
+    // Its lead heard of it at once, a single time: what waits, and until when.
+    let heard = t.lead_told("The Writer role stands still").await;
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(hour(&heard[0]), "{heard:#?}");
+    assert!(heard[0].contains("Task 1 «A post» waits"), "{heard:#?}");
+    // So does whoever writes to it meanwhile, or gives it more to do.
+    let path = format!("/teams/{}/messages", t.id);
+    let body = json!({ "to": "writer", "text": "The product is called Kite." });
+    let (s, v) = t.m.call("POST", &path, Some(body)).await;
+    assert!(s.is_success(), "{v}");
+    assert!(hour(&v["waiting"][0]["why"].to_string()), "{v:#}");
+    let next = json!({ "title": "A film", "goal": "Then this.", "role": "writer" });
+    let v = t.lead_calls("task_create", next).await;
+    let note = v["roleWaits"].as_str().unwrap_or_default();
+    assert!(note.starts_with("The Writer role stands still: "), "{v:#}");
+    assert!(hour(note), "{v:#}");
+    // (Given to nobody again, there is nothing to say.)
+    let task = v["task"]["id"].clone();
+    let v = t
+        .lead_calls("task_update", json!({ "id": task, "role": "lead" }))
+        .await;
+    assert!(v.get("roleWaits").is_none(), "{v:#}");
+    let gone = json!({ "id": task, "status": "cancelled", "note": "Not now." });
+    t.lead_calls("task_update", gone).await;
+    // Long after, only the user hears of the wait again.
+    t.m.st.teams.with_runtime(&t.id, "writer", |r| {
+        let wait = r.waiting.as_mut().expect("it waits");
+        assert!(!wait.pushed);
+        wait.since -= 11 * 60_000;
+    });
+    for _ in 0..2 {
+        launcher::tick(&t.m.st).await;
+    }
+    let rt = t.m.st.teams.runtime(&t.id, "writer");
+    assert!(rt.told_lead && rt.waiting.is_some_and(|w| w.pushed));
+    // (What it hears waits for its session to be between turns.)
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(t.lead_told("cannot start").await.is_empty());
     // Room again: it goes on with its task, in the same conversation.
     t.plan_at(20);
     for _ in 0..200 {
@@ -1111,7 +1172,13 @@ async fn a_role_of_chatgpts_runs_on_the_computer_that_has_it() {
     let why = role["waitReasons"][0]
         .as_str()
         .unwrap_or_else(|| panic!("{role:#}"));
-    assert!(why.contains("has used up its plan for now"), "{why}");
+    assert!(why.contains("has used up its plan until "), "{why}");
+    let heard = t.lead_told("The Writer role stands still").await;
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(
+        heard[0].contains(&there.name()) && heard[0].contains("Task 2 «Another post» waits"),
+        "{heard:#?}"
+    );
 
     // Stopped from here: closed there.
     let stop = format!("/teams/{}/roles/writer/stop", t.id);

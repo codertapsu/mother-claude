@@ -527,6 +527,24 @@ pub(super) async fn hand(
             Err(not_now) => {
                 // It waits again: the loop, or its next start, takes it.
                 drop(claim);
+                // (What keeps it from starting, and until when: whoever wrote
+                // plans by that.)
+                let held = match not_now {
+                    NotNow::NotRunning => {
+                        super::super::launcher::held_back(state, team, role).await
+                    }
+                    _ => None,
+                };
+                if let Some(held) = held {
+                    let why = held.trim_end_matches('.');
+                    waiting.push(Later {
+                        role: role.id.clone(),
+                        why: format!(
+                            "its session cannot run now: {why}. It reads this with its next start"
+                        ),
+                    });
+                    continue;
+                }
                 let why = match not_now {
                     NotNow::NotRunning if wakes(team, &from, role) => {
                         "its session is not running: Mother Claude starts it as capacity allows, \

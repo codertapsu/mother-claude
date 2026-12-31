@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 use super::{draw, images};
 use crate::claude::model::ImageInput;
+use crate::claude::registry::now_ms;
 use crate::claude::uievents::sniff_image;
 use crate::machines::grants::Grant;
 use crate::machines::resources::{peers, Resources};
@@ -34,6 +35,8 @@ use crate::machines::work::roles;
 use crate::machines::{self as m};
 use crate::mcp::sessions::target::{self, Place};
 use crate::mcp::ToolError;
+use crate::orchestration::board::clock;
+use crate::orchestration::capacity::span_label;
 use crate::server::context::ClientContext;
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -60,6 +63,21 @@ pub enum Use {
     Picture,
     /// A role of a team, which runs there (`machines::work::roles`).
     Role,
+}
+
+/// That its plan is used up, and until when: who waits for it plans otherwise
+/// for twenty minutes than for three hours.
+fn used_up(until: Option<i64>, now: i64) -> String {
+    match until.filter(|at| *at > now) {
+        Some(at) => format!(
+            "has used up its plan until {} (in {}).",
+            clock(at),
+            span_label(at - now)
+        ),
+        None => "has used up its plan for now: the Accounts page there says until when, once that \
+                 is known."
+            .into(),
+    }
 }
 
 /// Why the ChatGPT of a computer cannot be used now, from what it says it
@@ -97,10 +115,7 @@ fn cannot(name: &str, has: &Resources, what: Use) -> Option<(&'static str, Strin
         }
     }
     if c.used_up {
-        return because(
-            "chatgpt_limit",
-            "has used up its plan for now: the Accounts page there says until when.",
-        );
+        return because("chatgpt_limit", &used_up(c.used_up_until, now_ms()));
     }
     if what == Use::Picture && c.images == Some(false) {
         return because(
@@ -723,6 +738,18 @@ mod tests {
         let (code, why) = cannot("Studio", &has, Use::Talk).unwrap();
         assert_eq!(code, "chatgpt_limit");
         assert!(why.starts_with("ChatGPT on Studio has used up"), "{why}");
+        assert!(
+            why.contains("the Accounts page there says until when"),
+            "{why}"
+        );
+        has.chatgpt.used_up_until = Some(now_ms() + 2 * 3_600_000 + 5_000);
+        let (_, why) = cannot("Studio", &has, Use::Role).unwrap();
+        assert!(why.contains("its plan until "), "{why}");
+        assert!(why.ends_with("(in 2 h)."), "{why}");
+        // Over meanwhile, and that computer has not said so yet.
+        has.chatgpt.used_up_until = Some(now_ms() - 5_000);
+        let (_, why) = cannot("Studio", &has, Use::Talk).unwrap();
+        assert!(why.contains("its plan for now"), "{why}");
     }
 
     #[test]

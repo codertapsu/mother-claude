@@ -948,6 +948,9 @@ pub enum StartClaim {
 #[derive(Debug, Clone, Default)]
 pub struct RoleRuntime {
     pub waiting: Option<Waiting>,
+    /// The lead was told that this role of ChatGPT's cannot go on, and what
+    /// waits for it: once, until it runs again.
+    pub told_lead: bool,
     pub starting: bool,
     /// The task it is about to be handed: the one its session starts for,
     /// or, on another computer, the next one while its code is on its way
@@ -977,6 +980,19 @@ pub struct RoleRuntime {
     /// The computers that turned it down lately, when Mother Claude chooses
     /// its computer (`launcher::place`).
     pub turned_down: Vec<TurnedDown>,
+}
+
+impl RoleRuntime {
+    /// It waits for room, for `reasons` as of `now`: the same wait as before, if
+    /// it did already.
+    pub fn waits_for(&mut self, reasons: Vec<String>, now: i64) -> &mut Waiting {
+        let wait = self.waiting.get_or_insert_with(|| Waiting {
+            since: now,
+            ..Default::default()
+        });
+        wait.reasons = reasons;
+        wait
+    }
 }
 
 /// A computer a role was to start on, which did not take it.

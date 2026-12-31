@@ -1,3 +1,4 @@
+import { resetClock } from '../shared/util';
 import { ChatGptState } from './chatgpt';
 import { tr } from './i18n/i18n';
 import { PlanWindow } from './models';
@@ -26,6 +27,24 @@ export interface ChatGptThere {
   images?: boolean;
   windows?: PlanWindow[];
   usedUp: boolean;
+  /** Until when, if that computer says it (epoch ms). */
+  usedUpUntil?: number;
+}
+
+/** A thing one session uses alone on a computer (docs/MACHINES.md "Taking
+ * turns"). */
+export interface Held {
+  name: string;
+  /** What the session that has it is called, and the computer it is on when that
+   * is another one. */
+  by: string;
+  on?: string;
+  /** What for. */
+  note?: string;
+  /** Epoch ms. */
+  until: number;
+  /** It is past that time, and a run of that session still uses it. */
+  past?: boolean;
 }
 
 export interface Resources {
@@ -89,6 +108,14 @@ export function planFill(windows: readonly PlanWindow[] | undefined): string {
   ]
     .filter(Boolean)
     .join(', ');
+}
+
+/** That its plan is used up, and until when, if that is known; '' while there
+ * is room. */
+export function usedUpLine(c: Pick<ChatGptThere, 'usedUp' | 'usedUpUntil'>): string {
+  if (!c.usedUp) return '';
+  const time = resetClock(c.usedUpUntil);
+  return time ? tr('used up until {time}', { time }) : tr('used up for now');
 }
 
 /** ChatGPT on a computer, in a word or two. */

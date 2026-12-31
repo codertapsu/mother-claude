@@ -98,6 +98,23 @@ describe('ChatGptPageComponent', () => {
     expect(TestBed.inject(Router).url).toBe(`/session/gpt-2/on/${PEER_ID}`);
   });
 
+  const tonight = new Date().setHours(23, 59, 0, 0);
+  it.each([
+    // (An older computer does not say until when, nor does OpenAI always.)
+    [undefined, /^This ChatGPT plan is used up for now\.$/],
+    [tonight, /^This ChatGPT plan is used up until .*59.*\.$/],
+  ])('says that its plan is used up, and until when (%s)', async (usedUpUntil, words) => {
+    chatGpt('missing');
+    pairedMachines();
+    const chatgpt = { state: 'ready', plan: 'plus', usedUp: true, usedUpUntil };
+    backend.routes.set('/machines/resources', () => ({
+      status: 200,
+      body: { here: {}, machines: [{ machine: PEER_ID, has: { chatgpt } }] },
+    }));
+    const el = await render();
+    expect(text(el.querySelector('.notice.warn'))).toMatch(words);
+  });
+
   it('says what it takes where there is none, and lists only its own conversations', async () => {
     chatGpt('missing');
     const sessions = [remoteSession('claude-1'), remoteSession('gpt-1', { assistant: 'chatgpt' })];

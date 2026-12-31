@@ -81,6 +81,7 @@ import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
 import { ModelSelectComponent } from '../../shared/model-select.component';
 import { SheetComponent } from '../../shared/sheet.component';
+import { resetClock } from '../../shared/util';
 import { ChecksAskComponent } from './checks-ask.component';
 import { SessionChoiceComponent } from './session-choice.component';
 import { ToolChoiceComponent } from './tool-choice.component';
@@ -1898,7 +1899,12 @@ export class StartTeamSheetComponent {
         'No computer of yours has a ChatGPT that is ready: they wait until one has, or give them to Claude.',
       );
     }
-    if (p.usedUp) return tr('Its plan is used up for now: they wait until there is room again.');
+    if (p.usedUp) {
+      const time = resetClock(p.usedUpUntil);
+      return time
+        ? tr('Its plan is used up until {time}: they wait until then.', { time })
+        : tr('Its plan is used up for now: they wait until there is room again.');
+    }
     return p.plan
       ? tr('They use the ChatGPT plan of {computer} ({plan}).', { computer: p.name, plan: p.plan })
       : tr('They use the ChatGPT plan of {computer}.', { computer: p.name });

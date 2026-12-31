@@ -18,8 +18,9 @@ export interface ChatGptPlace {
   /** Its plan by name (`Plus`). */
   plan: string;
   windows: PlanWindow[];
-  /** The plan is used up for now. */
+  /** The plan is used up for now, and until when, if OpenAI says it. */
   usedUp: boolean;
+  usedUpUntil?: number;
   /** Roles of a team started here may run there. */
   runsRoles: boolean;
 }
@@ -48,9 +49,9 @@ export class ChatGptPlacesService {
     const places = v.peers.flatMap((p) => {
       const c = this.said(p.id);
       if (!p.online || grantedByPeer(p, 'control') === false || c?.state !== 'ready') return [];
-      const { plan, windows = [], usedUp } = c;
+      const { plan, windows = [], usedUp, usedUpUntil } = c;
       const runsRoles = grantedByPeer(p, 'run') !== false && !!p.capabilities?.includes(RUNS_ROLES);
-      const its = { plan: chatGptPlan(plan), windows, usedUp, runsRoles };
+      const its = { plan: chatGptPlan(plan), windows, usedUp, usedUpUntil, runsRoles };
       return [{ machine: p.id, name: p.name, ...its }];
     });
     return places.sort((a, b) => +a.usedUp - +b.usedUp || fill(a) - fill(b));
@@ -60,11 +61,11 @@ export class ChatGptPlacesService {
   readonly here = computed<ChatGptPlace | null>(() => {
     if (!this.own.ready()) return null;
     const v = this.own.view();
-    const usedUp = !!v?.usedUp;
+    const { usedUp = false, usedUpUntil } = v ?? {};
     const windows = v?.usage?.windows ?? [];
     const plan = chatGptPlan(v?.account?.plan);
     const name = tr('this {computer}', { computer: computerNoun() });
-    return { machine: '', name, plan, windows, usedUp, runsRoles: true };
+    return { machine: '', name, plan, windows, usedUp, usedUpUntil, runsRoles: true };
   });
 
   /** Where a conversation starts unless another computer is chosen: here,
