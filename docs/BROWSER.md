@@ -464,7 +464,7 @@ browser, paired and open or not.
 |---|---|
 | `url` | the page's address (`docs.rs/tokio` is one, too) |
 | `selector` | only the first element that matches this CSS selector; one that comes late is waited for, up to 8 seconds |
-| `picture` | `true`: also a JPEG, 1280 pixels wide, of its first 2400 pixels |
+| `picture` | `true`: also a JPEG, 1280 pixels wide, of its first 2400 pixels, in its light look |
 | `maxChars`, `from` | how much of its text (40,000 characters, at most 100,000), and where to go on |
 
 Two pages are read at a time on a computer, each within a minute. A session has

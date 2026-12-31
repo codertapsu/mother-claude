@@ -235,6 +235,11 @@ async fn tab(cdp: &mut Cdp) -> Result<String, Fault> {
         ("Page.enable", json!({})),
         ("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
         ("Emulation.setDeviceMetricsOverride", window),
+        // (Not as this computer happens to be set just then: dark in the evening.)
+        (
+            "Emulation.setEmulatedMedia",
+            json!({ "features": [{ "name": "prefers-color-scheme", "value": "light" }] }),
+        ),
         // The system's own window for a key or a fingerprint does not open.
         ("WebAuthn.enable", json!({ "enableUI": false })),
         // (Some pages print themselves: no printer is asked for them.)
@@ -598,6 +603,7 @@ pub mod tests {
         for first in [
             "Fetch.enable",
             "WebAuthn.enable",
+            "Emulation.setEmulatedMedia",
             "Page.addScriptToEvaluateOnNewDocument",
         ] {
             assert!(at(first) < at("Page.navigate"), "{first}");
