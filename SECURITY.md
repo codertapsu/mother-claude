@@ -767,7 +767,9 @@ brings, as a child process and speaks to it over its own pipe.
 - **Mother Claude's tools** reach it by a secret of each conversation's own
   that opens `/mcp` and nothing else. It has the session and browser tools,
   by the same cards, site rules and Stop. It cannot run commands on your
-  other computers.
+  other computers. A picture file it is shown (`image_show`) is one of its own
+  folder, links resolved, and never one that usually holds secrets: it could
+  open that itself.
 - **As a role of a team** (never the lead) it only reads, and asks for each
   change it wants to make: the team's guard lets the files of its own paths
   through and refuses the rest; whatever is outside its folder, dangerous or a
@@ -938,6 +940,11 @@ computer runs for the others; it does not unpair — revoking does.
   Everything else answers `404`: the admin routes, accounts, backups,
   devices, deleting, Machines' own settings, `/hooks/*`, `/mcp`,
   `/ws/browser`, `/v1`.
+- **Taking turns** ([MACHINES.md](docs/MACHINES.md#taking-turns)): with the
+  `run` grant its sessions may take a thing here by its name for a while, such
+  as a test server. That locks nothing and starts nothing: it is an agreement
+  among sessions that ask. They hear what a session here, or of their own
+  computer, took and what for; of a third computer's only that it did.
 - **Grants**, set per computer for the **same network** (a direct path to a
   private or loopback address, as the transport sees it for each request)
   and for the **internet** (relayed or public) apart: `view`, `control` and
