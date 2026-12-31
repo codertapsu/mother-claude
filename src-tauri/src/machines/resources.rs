@@ -155,6 +155,18 @@ pub struct ChatGptThere {
     pub used_up: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used_up_until: Option<i64>,
+    /// The models whose own limit is reached, whatever the plan's says.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub used_up_models: Vec<ModelUsedUp>,
+}
+
+/// A model of ChatGPT's whose own limit is reached.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelUsedUp {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 impl ChatGptThere {
@@ -205,6 +217,10 @@ impl Resources {
         short(&mut self.chatgpt.state, 20);
         self.chatgpt.plan.iter_mut().for_each(|p| short(p, 40));
         plain(&mut self.chatgpt.windows);
+        self.chatgpt.used_up_models.truncate(12);
+        for m in &mut self.chatgpt.used_up_models {
+            short(&mut m.model, 80);
+        }
         self.claude.truncate(40);
         for c in &mut self.claude {
             short(&mut c.account, 80);
@@ -281,7 +297,11 @@ impl Resources {
     /// Whether the same can be done there as with `other`: what is on it and
     /// answers, however busy it is.
     fn can_do_the_same(&self, other: &Self) -> bool {
-        let chatgpt = |c: &ChatGptThere| (c.state.clone(), c.images, c.used_up);
+        let chatgpt = |c: &ChatGptThere| {
+            let models = c.used_up_models.iter().map(|m| m.model.clone());
+            let models: Vec<String> = models.collect();
+            (c.state.clone(), c.images, c.used_up, models)
+        };
         self.programs == other.programs && chatgpt(&self.chatgpt) == chatgpt(&other.chatgpt)
     }
 }
@@ -345,6 +365,7 @@ pub async fn here(state: &AppState) -> Resources {
             windows: v.usage.as_ref().map(windows_of).unwrap_or_default(),
             used_up: v.used_up,
             used_up_until: v.used_up_until,
+            used_up_models: state.chatgpt.account.models_used_up(),
         }
     };
     let claude = state

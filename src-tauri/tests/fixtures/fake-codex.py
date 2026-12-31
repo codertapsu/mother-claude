@@ -25,7 +25,9 @@ not), `[net <host>]`, `[patch <path>,…]`, `[askpatch <path>,…]`, `[access <d
 `[ask]`, `[app]`, `[plan]`, `[search <words>]`, `[picture <words>]`,
 `[nopicture]`, `[mc <tool> <json>]` (calls Mother Claude's tool; `[mc list]`
 names the ones it is offered), `[wait]` (until it is steered or interrupted),
-`[busy]` (takes no steer), `[fail <why>]`, `[crash]`, `[say <text>]` (the
+`[busy]` (takes no steer), `[fail <why>]`, `[limit]` (OpenAI refuses it: the plan
+is used up, though its window still says 99 %; `[limit <id>]`: only a limit of its
+own that one model has), `[crash]`, `[say <text>]` (the
 answer; else "You said: …"), `[runin <dir> <command>]` (asks to run it there),
 `[askmove <from>,<to>]`, `[deaf]` (the turn ends without taking the message),
 `[nap <seconds>]` (it reads nothing for a while).
@@ -90,14 +92,33 @@ def limit(five_hours=12, weekly=4, reached=None):
     }
 
 
+class UsedUp(RuntimeError):
+    """OpenAI refuses the turn: the plan is used up, or a limit of its own that a
+    single model has (`of`)."""
+
+    # Whether the last turn ended so: the windows stay as full as it found them.
+    last = False
+    # The model's limit that is reached.
+    own = None
+
+    def __init__(self, of):
+        super().__init__("You've hit your usage limit. Try again later.")
+        self.of = of or None
+
+
+def models_limit(of):
+    return dict(limit(99), limitId=of, limitName=of)
+
+
 def limits_answer():
     if "limits" in OPTIONS:
         return OPTIONS["limits"]
-    own = limit()
+    own = limit(99) if UsedUp.last else limit()
+    models = {UsedUp.own: models_limit(UsedUp.own)} if UsedUp.own else {}
     return {
-        "ordinaryUsageAllowed": True,
+        "ordinaryUsageAllowed": not UsedUp.last,
         "rateLimits": own,
-        "rateLimitsByLimitId": {"codex": own},
+        "rateLimitsByLimitId": {"codex": own, **models},
         "rateLimitResetCredits": None,
         "accountId": "acc-1",
         "rateLimitUpsell": None,
@@ -744,6 +765,8 @@ class Turn:
             threading.Thread(target=agent.works, args=(what, rest), daemon=True).start()
         elif what == "fail":
             raise RuntimeError(rest)
+        elif what == "limit":
+            raise UsedUp(rest)
         elif what == "crash":
             die("the fake ends in a turn")
 
@@ -755,7 +778,7 @@ class Turn:
 
     def play(self):
         t = self.t
-        status, error, last = "completed", None, None
+        status, error, last, refused, own = "completed", None, None, False, None
         tell("thread/status/changed", {"threadId": t.id, "status": {"type": "active", "activeFlags": []}})
         tell("turn/started", {"threadId": t.id, "turn": self.view("inProgress")})
         if "[deaf]" in json.dumps(self.given.get("input")):
@@ -784,10 +807,11 @@ class Turn:
         except Interrupted:
             status = "interrupted"
         except RuntimeError as e:
-            status = "failed"
+            status, refused = "failed", isinstance(e, UsedUp)
+            own = e.of if refused else None
             error = {
                 "message": str(e),
-                "codexErrorInfo": "usageLimitExceeded",
+                "codexErrorInfo": "usageLimitExceeded" if refused else "other",
                 "additionalDetails": None,
                 "misalignment": None,
             }
@@ -806,7 +830,11 @@ class Turn:
             "thread/tokenUsage/updated",
             tokenUsage={"total": used, "last": used, "modelContextWindow": 272000},
         )
-        tell("account/rateLimits/updated", {"rateLimits": limit(13)})
+        UsedUp.last = refused and not own
+        tell("account/rateLimits/updated", {"rateLimits": limit(99 if UsedUp.last else 13)})
+        if own:
+            UsedUp.own = own
+            tell("account/rateLimits/updated", {"rateLimits": models_limit(own)})
         with t.server.lock:
             t.turn = None
         tell("thread/status/changed", {"threadId": t.id, "status": {"type": "idle"}})

@@ -716,6 +716,40 @@ async fn it_works_in_the_persons_browser_by_the_same_rules() {
     );
 }
 
+/// OpenAI refuses it at 99 % of the plan's window: the session hears until when
+/// there is none, and so does everybody else.
+#[tokio::test]
+async fn a_picture_that_is_refused_as_the_plan_is_used_up_says_until_when() {
+    let t = Test::on(json!({})).await;
+    let dir = folder();
+    let call = t.claude_calls_in(
+        &dir,
+        "image_create",
+        json!({ "prompt": "[limit] A rocket" }),
+    );
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let out = call.await.unwrap();
+    assert_eq!(out["isError"], true, "{out}");
+    let why = out["content"][0]["text"].as_str().unwrap();
+    assert!(why.contains("ChatGPT has used up its plan until "), "{why}");
+    assert!(why.contains("(chatgpt_limit)"), "{why}");
+    let v = t.status().await;
+    assert_eq!(v["usedUp"], true, "{v:#}");
+    // One it had made by then is there all the same.
+    let t = Test::on(json!({})).await;
+    let made = json!({ "prompt": "[picture A rocket] [limit]" });
+    let call = t.claude_calls_in(&dir, "image_create", made);
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let out = call.await.unwrap();
+    assert_ne!(out["isError"], true, "{out}");
+    let file = out["structuredContent"]["path"].as_str().unwrap();
+    assert!(Path::new(file).is_file(), "{out}");
+}
+
 /// The size of the PNG a tool answered (`path`): its header says it.
 fn size_of(answer: &Value) -> (u32, u32) {
     let file = std::fs::read(answer["path"].as_str().unwrap()).unwrap();

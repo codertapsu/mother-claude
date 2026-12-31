@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 
 use super::routes::rpc_error;
 use super::rpc::RpcError;
-use super::{events, images, threads};
+use super::{account, elsewhere, events, images, threads};
 use crate::claude::model::ImageInput;
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -54,6 +54,8 @@ struct End {
     said: Option<String>,
     /// Why the turn failed.
     error: Option<String>,
+    /// OpenAI refused it, as the plan is used up.
+    used_up: bool,
 }
 
 #[derive(Debug)]
@@ -128,6 +130,7 @@ impl Drawing {
             }
             "turn/completed" => {
                 let turn = params.get("turn").unwrap_or(&Value::Null);
+                job.end.used_up = threads::is_used_up(turn);
                 job.end.error = turn
                     .get("error")
                     .and_then(|e| e.get("message"))
@@ -259,6 +262,18 @@ pub async fn draw(state: &AppState, ask: Ask) -> ApiResult<images::Bytes> {
     let end = turn(state, process, &id, &ask.prompt, &references, wait).await;
     making.done = end.is_ok();
     drop(making);
+    if end.as_ref().is_ok_and(|e| e.used_up) {
+        account::refused(state, None);
+        // (What it made before that is there.)
+        if end.as_ref().is_ok_and(|e| e.picture.is_none()) {
+            let until = state.chatgpt.account.used_up().flatten();
+            let why = elsewhere::used_up(until, super::now_ms());
+            return Err(ApiError::conflict(
+                "chatgpt_limit",
+                format!("ChatGPT {why}"),
+            ));
+        }
+    }
     let root = images::made_in(state);
     let made = tokio::task::spawn_blocking(move || picture_of(end?, root.as_deref()));
     made.await.map_err(|e| ApiError::internal(e.to_string()))?

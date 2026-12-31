@@ -33,7 +33,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::routes::rpc_error;
 use super::rpc::{Asked, RpcError};
-use super::{events, transcript};
+use super::{account, events, transcript};
 use crate::claude::activity::tool_activity;
 use crate::claude::model::{
     Access, Activity, ActivityKind, ApproveVia, Assistant, AttachCap, ContextFill, ControlCaps,
@@ -2430,12 +2430,7 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         .and_then(|e| e.get("message"))
         .and_then(Value::as_str)
         .map(|m| clip(m, 600));
-    let kind = turn
-        .get("error")
-        .and_then(|e| e.get("codexErrorInfo"))
-        .and_then(Value::as_str)
-        .unwrap_or("error")
-        .to_string();
+    let kind = error_kind(turn).to_string();
     let at = now_ms();
     let ending = state.chatgpt.threads.with(id, |c| {
         let ran = match &c.turn {
@@ -2479,6 +2474,14 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         Some("interrupted") => Some("It was stopped.".into()),
         _ => end.text,
     };
+    // Its plan is used up: known from here on.
+    let refused = failed && kind == USED_UP;
+    let model = state.chatgpt.threads.model_of(id);
+    if refused {
+        account::refused(state, model.as_deref());
+    } else if let (Some("completed"), Some((_, began))) = (status, ran) {
+        account::ran(state, model.as_deref(), began);
+    }
     state.mcp.turns().note(id, end);
     // The bubble of an answer that was cut off goes.
     ws::publish_stream(
@@ -2512,9 +2515,23 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     }
     state.chatgpt.save_soon(state);
     publish(state, id).await;
-    if left {
+    if left && !refused {
         flush_soon(state, id);
     }
+}
+
+/// What Codex calls a turn it refuses as the plan is used up.
+pub(crate) const USED_UP: &str = "usageLimitExceeded";
+
+/// Why `turn` failed, by Codex's name for it.
+fn error_kind(turn: &Value) -> &str {
+    let kind = turn.pointer("/error/codexErrorInfo");
+    kind.and_then(Value::as_str).unwrap_or("error")
+}
+
+/// Whether OpenAI refused `turn` as the plan is used up.
+pub(super) fn is_used_up(turn: &Value) -> bool {
+    error_kind(turn) == USED_UP
 }
 
 /// Messages no turn took are the person's now.

@@ -133,10 +133,15 @@ impl ChatGpt {
             .and_then(Value::as_str)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
+        let refused = kept
+            .as_ref()
+            .and_then(|v| v.get("refused").cloned())
+            .and_then(|v| serde_json::from_value(v).ok());
         Self {
             enabled: AtomicBool::new(enabled),
             path,
             folder: Mutex::new(folder),
+            account: account::AccountState::with_refusals(refused.unwrap_or_default()),
             threads: threads::Threads::load(kept.as_ref().and_then(|v| v.get("conversations"))),
             ..Self::default()
         }
@@ -226,6 +231,7 @@ impl ChatGpt {
                 &json!({
                     "enabled": self.enabled.load(Ordering::SeqCst),
                     "folder": *lock(&self.folder),
+                    "refused": self.account.refusals(),
                     "conversations": self.threads.kept(),
                 }),
             ),

@@ -67,7 +67,7 @@ pub enum Use {
 
 /// That its plan is used up, and until when: who waits for it plans otherwise
 /// for twenty minutes than for three hours.
-fn used_up(until: Option<i64>, now: i64) -> String {
+pub(super) fn used_up(until: Option<i64>, now: i64) -> String {
     match until.filter(|at| *at > now) {
         Some(at) => format!(
             "has used up its plan until {} (in {}).",
