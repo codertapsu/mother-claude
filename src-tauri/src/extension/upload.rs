@@ -169,7 +169,7 @@ fn refuse(message: impl Into<String>) -> ToolError {
 }
 
 /// `p` resolved (symlinks followed), when it exists.
-fn canonical(p: &Path) -> Option<PathBuf> {
+pub(crate) fn canonical(p: &Path) -> Option<PathBuf> {
     dunce::canonicalize(p).ok()
 }
 
@@ -203,6 +203,21 @@ pub(crate) fn config_dirs(state: &AppState) -> Vec<PathBuf> {
     out
 }
 
+/// The folders below `dirs`, which are Mother Claude's and Claude Code's own, that
+/// are none of that but the project `cwd` works in: the code of a task or a role
+/// another computer sent here (`machines::work::project_folder`).
+fn own_work(dirs: &[PathBuf], cwd: Option<&str>) -> Vec<PathBuf> {
+    let Some(cwd) = cwd.filter(|c| !c.is_empty()).map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for at in std::iter::once(cwd.clone()).chain(canonical(&cwd)) {
+        let of = |d: &PathBuf| crate::machines::work::project_folder(d, &at);
+        out.extend(dirs.iter().filter_map(of).filter_map(|p| canonical(&p)));
+    }
+    out
+}
+
 /// Check the paths a model asked to upload.
 pub fn check(
     state: &AppState,
@@ -227,6 +242,7 @@ pub fn check(
         ));
     }
     let forbidden = config_dirs(state);
+    let own = own_work(&forbidden, cwd);
     let env = crate::pending::DangerEnv::current(cwd);
     let mut out = Vec::new();
     for raw in paths {
@@ -266,7 +282,8 @@ pub fn check(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if forbidden.iter().any(|d| path.starts_with(d)) {
+        let within = |dirs: &[PathBuf]| dirs.iter().any(|d| path.starts_with(d));
+        if within(&forbidden) && !within(&own) {
             return Err(refuse(format!(
                 "{raw} is in a Claude Code configuration folder or Mother Claude's own data: \
                  never uploaded."
@@ -479,6 +496,26 @@ mod tests {
         }
         assert_eq!(mime_for("a.PNG"), "image/png");
         assert_eq!(mime_for("noext"), "application/octet-stream");
+    }
+
+    /// The project of a role another computer sent here lies among our data, and
+    /// is none of it.
+    #[test]
+    fn a_roles_own_project_is_not_mother_claudes_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = canonical(dir.path()).unwrap();
+        let work = data.join("machines/work");
+        let project = work.join("roles/rb_0123456789abcdef/shop");
+        std::fs::create_dir_all(project.join("art")).unwrap();
+        let dirs = [data.clone(), PathBuf::from("/Users/me/.claude")];
+        let own = |cwd: &Path| own_work(&dirs, Some(&cwd.to_string_lossy()));
+        assert!(own(&project).contains(&project));
+        assert!(own(&project.join("art")).contains(&project));
+        // Its record beside it, another folder of ours, a project elsewhere.
+        for other in [work.join("roles"), work.join("runs"), data, "/tmp".into()] {
+            assert_eq!(own(&other), Vec::<PathBuf>::new(), "{other:?}");
+        }
+        assert_eq!(own_work(&dirs, None), Vec::<PathBuf>::new());
     }
 
     #[test]

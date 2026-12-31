@@ -797,7 +797,7 @@ with, after the user's own instructions for ChatGPT. Codex takes no other
 instructions for a conversation later, so a changed charter goes in as a message.
 Its tools are the worker's (`mcp::WORKER_TOOLS`): `task_*`, `team_send`,
 `team_status`, `team_roles`, `team_playbook`; besides them `session_*`,
-`browser_*` and `image_save`. Codex asks for the list once, as a conversation
+`browser_*`, `image_save` and `image_show`. Codex asks for the list once, as a conversation
 opens (verified on 0.180.0-alpha.5), so one that is opened for a role is offered
 the role's from its first moment.
 

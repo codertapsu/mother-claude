@@ -99,6 +99,8 @@ const PICTURE_LIMIT: Duration = Duration::from_secs(16 * 60);
 pub const IMAGE_TOOL: &str = "image_create";
 /// `image_save`: only a ChatGPT conversation has pictures of its own.
 pub const SAVE_TOOL: &str = "image_save";
+/// `image_show`: Claude Code reads pictures itself, whatever their size.
+pub const SHOW_TOOL: &str = "image_show";
 /// Sessions whose turn ends are kept (the newest), and how many of each.
 const TURNS_KEPT: usize = 256;
 const ENDS_KEPT: usize = 4;
@@ -770,6 +772,60 @@ pub(crate) fn register(r: &mut Registry) {
             picture::save(&ctx.state, &me, asked)
                 .await
                 .map(ToolOutput::json)
+        },
+    );
+
+    r.add(
+        def(
+            SHOW_TOOL,
+            "Look at a picture file",
+            "See a picture file of this conversation's folder, however large it is: you get a \
+             smaller copy of it, and hear how large it is itself. Use it instead of view_image, \
+             which shows nothing of a large one. To read small print or check a detail, ask for \
+             a part of it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "The PNG, JPEG or WebP file: its path in this conversation's folder." },
+                    "part": {
+                        "type": "object",
+                        "description": "Only this part of it, in its own pixels from its upper left corner.",
+                        "properties": {
+                            "x": { "type": "integer", "minimum": 0 },
+                            "y": { "type": "integer", "minimum": 0 },
+                            "width": { "type": "integer", "minimum": 16 },
+                            "height": { "type": "integer", "minimum": 16 }
+                        },
+                        "required": ["x", "y", "width", "height"],
+                        "additionalProperties": false
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }),
+            ToolAnnotations {
+                read_only_hint: Some(true),
+                idempotent_hint: Some(true),
+                open_world_hint: Some(false),
+                ..Default::default()
+            },
+        ),
+        |ctx: ToolCtx, args: Value| async move {
+            let file = text(&args, "file").filter(|f| !f.trim().is_empty());
+            let file = file.ok_or_else(|| {
+                ToolError::invalid("Name the picture: {\"file\": \"pictures/launch.png\"}.")
+            })?;
+            let part = match args.get("part").filter(|p| !p.is_null()) {
+                None => None,
+                Some(p) => Some(serde_json::from_value(p.clone()).map_err(|_| {
+                    ToolError::invalid(
+                        "part is {\"x\": 0, \"y\": 0, \"width\": 800, \"height\": 600}, in the \
+                         picture's own pixels.",
+                    )
+                })?),
+            };
+            let me = target::me(&ctx.state, &ctx.caller).await?;
+            picture::show(&ctx.state, &me, file, part).await
         },
     );
 }

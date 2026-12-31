@@ -329,3 +329,8 @@ Full reference: **[docs/BRIDGE.md](docs/BRIDGE.md)**.
 > only; a tunnel pointed at it switches its tokenless mode off — and so for
 > every other API server's port, each on its own. See [SECURITY.md](SECURITY.md)
 > and [docs/REMOTE.md](docs/REMOTE.md).
+
+## Software it is made of
+
+This software is based in part on the work of the Independent JPEG Group (the
+`jpeg-encoder` crate, for the pictures `image_show` hands to ChatGPT).

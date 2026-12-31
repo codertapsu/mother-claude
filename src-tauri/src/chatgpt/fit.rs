@@ -184,7 +184,7 @@ fn written(info: Info<'_>, pixels: &[u8]) -> Result<Vec<u8>, png::EncodingError>
 
 /// For each of `to` pixels along a side of `side`, of which the middle `part`
 /// is shown: the first pixel it is made of, and how much each of them counts.
-fn axis(side: u32, part: f64, to: u32) -> Vec<(usize, Vec<f32>)> {
+pub(super) fn axis(side: u32, part: f64, to: u32) -> Vec<(usize, Vec<f32>)> {
     let step = part / f64::from(to);
     let from = (f64::from(side) - part) / 2.0;
     // Smaller than it was: each one is made of as many as it stands for.
@@ -219,7 +219,7 @@ fn lanczos(x: f64) -> f64 {
 
 /// `pixels` (lines of `line` bytes, `channels` for each pixel, the last of them
 /// its opacity with `alpha`) made of `across` and `down`.
-fn resample(
+pub(super) fn resample(
     pixels: &[u8],
     line: usize,
     channels: usize,

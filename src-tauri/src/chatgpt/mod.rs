@@ -31,6 +31,7 @@ pub mod install;
 pub mod models;
 pub mod routes;
 pub mod rpc;
+pub mod show;
 pub mod threads;
 pub mod tools;
 pub mod transcript;

@@ -159,6 +159,7 @@ pub fn offers(tool: &str) -> bool {
                 | "session_ask"
                 | "session_start"
                 | crate::mcp::sessions::SAVE_TOOL
+                | crate::mcp::sessions::SHOW_TOOL
                 | crate::pages::TOOL
         )
 }
@@ -189,7 +190,8 @@ anything on a website that neither searching the web nor page_read answers. Ther
 browser here. The user decides per site what may be done, and can stop it at any time.
 
 A picture you make stays in this conversation. When it is wanted as a file, in the project or \
-for another session, save it there with image_save.
+for another session, save it there with image_save. Look at a picture file with image_show: \
+view_image shows nothing of a large one.
 
 A message whose first line is in square brackets, such as [Question from the session …], \
 [Message from the session …] or [Answer from the session …], was written by that session, not by \

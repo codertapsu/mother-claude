@@ -225,7 +225,7 @@ with the conversation, when ChatGPT is turned off, and with Mother Claude.
 |---|---|
 | `session_list`, `session_read`, `session_send`, `session_ask`, `session_start` | `machine_*` (the person's other computers) |
 | `browser_*`: the person's browser, through the extension; `page_read`: a public page without it ([BROWSER.md](BROWSER.md#13-public-pages-without-your-browser)), asked on a card unless the conversation may do everything or a permission for web pages covers it | `task_*`, `team_*`, but a worker's ones while it is a role of a team |
-| `image_save`: a picture it made, as a file | `image_create`: it draws itself |
+| `image_save`: a picture it made, as a file; `image_show`: a picture file, however large | `image_create`: it draws itself |
 | `mc_ping`, `mc_session` | |
 
 What the tools are for is said in the conversation's instructions, after the
@@ -277,6 +277,15 @@ unless `replace` does. It is a change of a file like any other: a conversation
 that works in its folder saves without asking, one that only reads there asks on
 a card, and a team's guard answers for a role — each about the very name it is
 saved under, a free one when the one asked for is taken.
+
+**A picture file, however large** (`image_show {file, part?}`, `chatgpt/show.rs`).
+Codex's own viewer hands on the whole file, and Codex drops what is more than one
+answer of its may hold (*output limit reached*, 0.180.0-alpha.5): of a large picture
+nothing arrives. This shows it a smaller copy — a JPEG, 1280 pixels on its longer
+side and 220 KB at most — and says how large the picture is; `part` shows a part of
+it in its own pixels, to read small print. PNG, JPEG and WebP, up to 64 MB, only
+from the conversation's own folder (links resolved; never a file that usually holds
+secrets). It could open the file itself, so nobody is asked.
 
 **At an exact size** (`size` of either, such as `1200x630`; `chatgpt/fit.rs`).
 ChatGPT chooses a size near the one it is asked for, and a post, a cover or a

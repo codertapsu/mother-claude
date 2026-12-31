@@ -1458,7 +1458,7 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   connection our Codex holds. Codex asks for the tools once, as the
   conversation opens: one opened for a role gets a role's list from then on
   (`tools::secret_for`), and each call is judged by what it is now. It is offered the tools meant for it
-  (`tools::offers`: `session_*`, `browser_*`, `mc_*`, `image_save`), never
+  (`tools::offers`: `session_*`, `browser_*`, `mc_*`, `image_save`, `image_show`), never
   `machine_*` or `image_create`, and `team_*`/`task_*` only while it is a role
   of a team, a worker's (`tools::offers_role`).
 - **The caller** is `X-MC-Pid` (the headers helper's `$PPID`, the CLI) mapped
@@ -1605,6 +1605,9 @@ Invariants:
   `image_create`'s (`fit.rs`), makes the file exactly that large; as ChatGPT's own
   mark in it (C2PA) is lost then, the new file says itself that AI made it: never
   write one without that.
+- **`image_show`** shows it a picture file of its own folder in a size it can take
+  (`show.rs`), or a part of it: Codex drops what its own viewer hands on of a large
+  one. Nobody is asked, as it could open the file itself.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
   `full` needs the dangerous right and shows as `bypassPermissions`, so every
   gate for a session without prompts holds. A turn keeps the access it began

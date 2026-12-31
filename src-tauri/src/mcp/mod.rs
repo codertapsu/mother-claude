@@ -68,7 +68,7 @@ impl Caller {
     pub fn may_use(&self, tool: &str) -> bool {
         use crate::chatgpt::tools;
         match self.assistant {
-            None => tool != sessions::SAVE_TOOL,
+            None => tool != sessions::SAVE_TOOL && tool != sessions::SHOW_TOOL,
             Some(_) => tools::offers(tool) || (self.role && tools::offers_role(tool)),
         }
     }

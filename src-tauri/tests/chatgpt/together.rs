@@ -889,6 +889,52 @@ async fn a_picture_it_made_becomes_a_file_where_it_may_write() {
         let why = out["text"].as_str().unwrap();
         assert!(why.contains(&format!("({code})")), "{args}: {why}");
     }
+    // It looks at a file of its folder, however large, in a size it can take —
+    // and at a part of it.
+    let mut large = Vec::new();
+    let mut encoder = png::Encoder::new(&mut large, 3000, 2000);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![90; 3000 * 2000 * 3]).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(cwd.join("art/large.png"), &large).unwrap();
+    assert!(names.contains("image_show"), "{names}");
+    assert!(!mcp::Caller::default().may_use("image_show"), "nor this");
+    let looks = |args: &str| {
+        let call = format!("image_show {args}");
+        let (t, id) = (&t, &id);
+        async move { t.calls_tool(id, &call).await }
+    };
+    let out = looks(r#"{"file": "art/large.png"}"#).await;
+    let said = out["text"].as_str().unwrap();
+    assert!(
+        said.contains("large.png is 3000 x 2000 pixels") && said.contains("shown at 1280 x 853"),
+        "{out}"
+    );
+    let part =
+        r#"{"file": "art/large.png", "part": {"x": 100, "y": 50, "width": 400, "height": 300}}"#;
+    let out = looks(part).await;
+    let said = out["text"].as_str().unwrap();
+    assert!(
+        said.contains("the part of 400 x 300 from 100, 50 on"),
+        "{out}"
+    );
+    std::fs::write(cwd.join("notes.md"), "No picture.").unwrap();
+    std::fs::write(cwd.parent().unwrap().join("beside.png"), &large).unwrap();
+    for (args, code) in [
+        (r#"{"file": "art/gone.png"}"#, "not_found"),
+        (r#"{"file": "notes.md"}"#, "no_picture"),
+        (r#"{"file": "../beside.png"}"#, "no_picture"),
+        (
+            r#"{"file": "art/large.png", "part": "left"}"#,
+            "invalid_arguments",
+        ),
+        (r#"{}"#, "invalid_arguments"),
+    ] {
+        let out = looks(args).await;
+        let why = out["text"].as_str().unwrap();
+        assert!(why.contains(&format!("({code})")), "{args}: {why}");
+    }
     // A place that is dangerous to change is the user's to allow.
     let sly = r#"[mc image_save {"folder": ".claude/skills/art"}]"#;
     t.send(&id, sly).await;

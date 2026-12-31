@@ -1,5 +1,6 @@
-//! Pictures: from ChatGPT for a Claude session (`image_create`), and a
-//! ChatGPT conversation's own as a file (`image_save`).
+//! Pictures: from ChatGPT for a Claude session (`image_create`), a ChatGPT
+//! conversation's own as a file (`image_save`), and a file it looks at
+//! (`image_show`).
 //!
 //! `image_create`: a picture from ChatGPT for a Claude session, saved into
 //! the folder the session works in: made by this computer's ChatGPT
@@ -18,7 +19,10 @@
 //! its guard; else a conversation that may change its folder does so, and
 //! one that may only read there asks ([`may_save`]).
 //!
-//! Either gives it the exact `size` it is needed in, when asked to
+//! `image_show` hands it a picture file of its folder in a size it can take
+//! (`chatgpt::show`): what it may open itself, so nobody is asked.
+//!
+//! The first two give a picture the exact `size` it is needed in, when asked to
 //! (`chatgpt::fit`): ChatGPT chooses one near what it hears.
 
 use std::path::Path;
@@ -29,12 +33,12 @@ use serde_json::{json, Value};
 use super::approve::{self, Action, Card};
 use super::target::{self, Me};
 use crate::chatgpt::fit::{self, Size};
-use crate::chatgpt::{approvals, draw, elsewhere, images, transcript};
+use crate::chatgpt::{approvals, draw, elsewhere, images, show, transcript};
 use crate::claude::model::{
     Access, Assistant, ImageInput, PendingItem, PendingKind, PendingSource,
 };
 use crate::extension::upload;
-use crate::mcp::ToolError;
+use crate::mcp::{Content, ToolError, ToolOutput};
 use crate::orchestration::guard::{self, Answer, Asks};
 use crate::server::error::ApiError;
 use crate::state::AppState;
@@ -340,6 +344,85 @@ pub(super) async fn save(state: &AppState, me: &Me, a: Save) -> Result<Value, To
         "path": saved.path,
         "size": fitted,
     })))
+}
+
+/// Why `image_show` shows nothing of `file`.
+fn not_shown(file: &str) -> ToolError {
+    ToolError::new(
+        "no_picture",
+        format!(
+            "{file} is none you can be shown: only a file in this conversation's folder, and none \
+             that usually holds secrets."
+        ),
+    )
+}
+
+/// `image_show`: the picture `file` of the conversation's folder, or `part` of
+/// it.
+pub(super) async fn show(
+    state: &AppState,
+    me: &Me,
+    file: String,
+    part: Option<show::Part>,
+) -> Result<ToolOutput, ToolError> {
+    let cwd = me.folder.as_deref().ok_or_else(|| {
+        ToolError::new(
+            "no_folder",
+            "Mother Claude does not know this conversation's folder, so it cannot find a file \
+             there.",
+        )
+    })?;
+    let checked = upload::check(state, Some(cwd), std::slice::from_ref(&file));
+    let files = checked.map_err(|e| match e.code.as_str() {
+        "upload_refused" => not_shown(&file),
+        _ => e,
+    })?;
+    let Some(found) = files.into_iter().next() else {
+        return Err(ToolError::invalid("Name the picture (file)."));
+    };
+    // (Nor one in a folder its user approved for uploads.)
+    let own = upload::canonical(Path::new(cwd));
+    if !own.is_some_and(|own| found.path.starts_with(own)) {
+        return Err(not_shown(&file));
+    }
+    let name = found.name.clone();
+    let no = |why: String| ToolError::new("no_picture", format!("{name} cannot be shown: {why}."));
+    if found.size > show::FILE_MAX {
+        let most = upload::size_label(show::FILE_MAX);
+        return Err(no(format!("it is larger than {most}")));
+    }
+    let path = found.path.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("it cannot be read: {e}"))?;
+        show::shown(&bytes, part)
+    });
+    let shown = read.await.map_err(|e| no(e.to_string()))?.map_err(no)?;
+    let (is, was) = (shown.is, shown.was);
+    let size = upload::size_label(found.size);
+    let whole = format!("{name} is {} x {} pixels, {size}.", was.width, was.height);
+    let said = match shown.part {
+        Some(p) => format!(
+            "{whole} This is the part of {} x {} from {}, {} on, shown at {} x {}.",
+            p.width, p.height, p.x, p.y, is.width, is.height
+        ),
+        None if is == was => format!("{whole} This is all of it."),
+        None => format!(
+            "{whole} This is all of it, shown at {} x {}. To see a part more closely, name it in \
+             the picture's own pixels (part).",
+            is.width, is.height
+        ),
+    };
+    Ok(ToolOutput {
+        content: vec![
+            Content::Text { text: said },
+            Content::Image {
+                data: base64::engine::general_purpose::STANDARD.encode(&shown.jpeg),
+                mime_type: "image/jpeg".into(),
+            },
+        ],
+        structured_content: None,
+        is_error: false,
+    })
 }
 
 /// Whether conversation `id` may make the file `path`, as it may change any
