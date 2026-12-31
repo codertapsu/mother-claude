@@ -116,6 +116,9 @@ const REFRESH_MS = 3000;
                   }}
                 </p>
               }
+              @if (r.waits && !ended(r)) {
+                <p class="small detail waits">{{ r.waits }}</p>
+              }
               @if (r.error) {
                 <p class="small detail">{{ r.error }}</p>
               }
@@ -314,7 +317,7 @@ export class RunsCardComponent {
   }
 
   protected label(r: MachineRun): string {
-    return runStateLabel(r.state);
+    return runStateLabel(r.state, !!r.waits);
   }
 
   protected readonly checkWords = runCheckWords;

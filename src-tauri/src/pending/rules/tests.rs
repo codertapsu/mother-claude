@@ -1232,6 +1232,7 @@ fn a_rule_for_another_computer_reads_claude_codes_own_prompt_for_its_tools() {
         "machine_wait",
         "machine_output",
         "machine_cancel",
+        "machine_hold",
     ] {
         let item = call(look, json!({ "id": "run_0123456789abcdef" }));
         assert!(

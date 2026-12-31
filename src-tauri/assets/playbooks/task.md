@@ -28,6 +28,10 @@ do what it says, show that it works, and report what you did.
   pass, and run it again.
 - Keep the change small enough to review. When it grows beyond what the
   packet meant, stop and say so: ask, or finish with your concerns.
+- What only one session can use at a time on a computer (a test server, a
+  port, a phone) you take first with `machine_hold`, by the name the packet
+  gives it, and give back as soon as you are done. Two that start the same
+  one break each other's work.
 - Delete a folder by its path written out. `rm -rf "$DIR"` waits for your
   user's answer even where permission prompts are off, and so do you;
   `rm -rf "${DIR:?}"` does not.

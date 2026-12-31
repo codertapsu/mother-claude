@@ -396,7 +396,8 @@ import {
  *   Servers   addBridgeServer(body) · updateBridgeServer(id, patch) ·
  *             removeBridgeServer(id) · startBridgeServer(id, defaults) ·
  *             stopBridgeServer(id) · setBridgeServerThread(id, threadId)
- *   Machines  getMachines() · getResources() · pollMachineSessions(etag) ·
+ *   Machines  getMachines() · getResources() · freeHold(name, until) ·
+ *             pollMachineSessions(etag) ·
  *             renameThisMachine(name) ·
  *             startPairing() · cancelPairing() · joinMachine(code, name?) ·
  *             confirmPairing(grants, digits?) · nearbyMachines() ·
@@ -2560,6 +2561,12 @@ export class ApiService {
   /** What each of the user's computers has, this one included. */
   getResources(): Promise<AllResources> {
     return this.req<AllResources>('/machines/resources');
+  }
+
+  /** Whoever has the thing `name` alone on this computer has it no more, if it
+   * is still as shown (`until`). */
+  freeHold(name: string, until: number): Promise<unknown> {
+    return this.post('/machines/holds/free', { name, until });
   }
 
   /** Polling fallback: the other computers' sessions as this computer last

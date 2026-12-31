@@ -10,7 +10,7 @@ approved.
   and the questions asked on it, with their answers.
 - Read before you ask: the code, its tests, the project's own instructions
   (CLAUDE.md, README) and the plans already in the repository. Never ask
-  your user what the folders answer.
+  what the folders answer.
 - **A goal another team gave yours** says whose task it is. Bring that
   team's newest code into your branch first, as the goal says, and plan
   inside what your team owns. That team's lead approves the plan and answers
@@ -26,7 +26,7 @@ approved.
   for, not what it might need one day.
 - **Something that works first**: the first tasks make one thin piece that
   runs from end to end, and each later one adds to what can be tried. Never
-  layer after layer, put together at the end.
+  layer after layer.
 - Decide what several tasks share before anybody writes code: names,
   signatures, data shapes, files. A worker sees only its own task, so
   whatever two tasks must agree on is decided here.
@@ -48,7 +48,7 @@ holds:
 
 - the goal in a sentence, the design in a few, and what stays out;
 - the constraints every task keeps (versions, names, the project's rules),
-  each once, with the exact values;
+  each once, exactly;
 - the tasks in order, each with what it takes from earlier tasks and what
   it gives later ones;
 - what your user answered, and what you assumed.
@@ -75,7 +75,8 @@ kind (`kind`) when roles share the work:
   a task out only once those are reviewed and merged, so write the whole plan
   at once. Two tasks that only agree on an interface do not build on each
   other, also when one role does both. Two that change the same file never
-  run at the same time: make one depend on the other.
+  run at the same time: make one depend on the other. Two that use the same
+  test server or phone take turns by a name you give (`machine_hold`).
 - **Priority** (0 highest … 3) and **class** (the kind of work: the model,
   and which review stages take it, follow from it).
 
@@ -100,7 +101,7 @@ kind (`kind`) when roles share the work:
 
 `team_goal {"id": G, "status": "active"}`. Where your user approves plans,
 this asks them, and the tasks wait for their answer; otherwise the goal
-starts at once. Either way you hear what comes of it.
+starts at once.
 
 A goal that comes after another (`team_goal {"id": G, "after": [E]}`) can be
 approved meanwhile; its tasks start once goal E is done.

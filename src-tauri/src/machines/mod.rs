@@ -39,6 +39,7 @@ pub mod code;
 pub mod copies;
 pub mod federation;
 pub mod grants;
+pub mod holds;
 pub mod identity;
 pub mod ids;
 pub mod intro;
@@ -179,6 +180,8 @@ pub struct MachinesState {
     pub resources: resources::Inventory,
     /// What was sent where lately, for the next choice between computers.
     pub(crate) sent: choice::Sent,
+    /// The things here that one session uses alone (`machines/holds.json`).
+    pub holds: holds::Holds,
     /// Introductions to another computer, received from paired ones
     /// (`intro`).
     pub(crate) intros: intro::Intros,
@@ -230,6 +233,7 @@ impl MachinesState {
             work: work::WorkState::load(data_dir),
             resources: resources::Inventory::default(),
             sent: choice::Sent::default(),
+            holds: holds::Holds::load(data_dir),
             intros: intro::Intros::default(),
             bulk_streams: std::sync::Arc::new(AtomicU64::new(0)),
             relay_pin: std::sync::Arc::default(),

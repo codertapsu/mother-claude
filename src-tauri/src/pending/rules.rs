@@ -810,14 +810,15 @@ pub fn machine_tool_asks<'a>(
             ..ask(RuleKind::Task)
         }],
         ("machine_output", _) if brings_files(item) => Vec::new(),
-        ("machine_list" | "machine_wait" | "machine_output" | "machine_cancel", _) => {
-            [RuleKind::Run, RuleKind::Task]
-                .map(|kind| Ask {
-                    any_target: true,
-                    ..ask(kind)
-                })
-                .into()
-        }
+        (
+            "machine_list" | "machine_wait" | "machine_output" | "machine_cancel" | "machine_hold",
+            _,
+        ) => [RuleKind::Run, RuleKind::Task]
+            .map(|kind| Ask {
+                any_target: true,
+                ..ask(kind)
+            })
+            .into(),
         _ => Vec::new(),
     }
 }

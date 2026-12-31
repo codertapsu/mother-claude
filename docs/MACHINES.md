@@ -262,12 +262,16 @@ behind **What it has**:
   Go, Java, .NET, Ruby, PHP, Flutter, Android platform tools, Xcode, CMake,
   FFmpeg, GitHub CLI, kubectl, Terraform and PowerShell 7. Docker also says
   when its engine is off: a run that needs it would fail.
+- **Used by one session**: what a session uses alone there now, who, until when
+  and what for ([Taking turns](#taking-turns)).
 
 A session reads the same with `machine_list`, this computer included, so it
 can choose the computer that has what the work needs and room for it.
 
-What travels is names, versions and numbers: never a path, a file, the
-environment, an email or an account's id. A computer says it only to the
+What travels is names, versions and numbers, and what sessions use alone here with
+what for, in their words: this computer's own and the asking one's; of a third
+computer's session only that it uses it. Never a path, a file, the environment, an
+email or an account's id. A computer says it only to the
 ones it gave the **See** permission, and while Computers is on there. The
 load is what the scheduler measures anyway, every five seconds. The programs
 are looked for on the `PATH` a run has there, asked for their version once
@@ -352,6 +356,50 @@ longest ago first, while all of them take more than 10 GB. Mother Claude looks
 when it starts and once a day. Never while a run, a task or a role still has its
 folder made of it, or when something used it within the hour. A computer whose
 disk is nearly full takes none.
+
+## Taking turns
+
+Some things on a computer only one session can use at a time: a test server, a
+port, a phone, a build folder. Two sessions that start the same one in the same
+minute break each other's work, and neither sees why. So a session takes it first
+(`machines/holds.rs`):
+
+```
+machine_hold {"name": "test server 5720", "machine": "DESKTOP-PC", "for": "1h",
+              "note": "recording the checkout"}
+```
+
+* **By a name everybody knows it by**: case and spaces do not count. Without
+  `machine` it is on the computer the session runs on.
+* **Whoever comes meanwhile** hears who has it, since and until when and what for,
+  and may wait for its turn (`wait`, up to 10 minutes in a call; asked again within
+  three minutes it has its place in the line again). What is given back goes to who
+  has waited longest. A session of a third computer hears only that *a session of
+  another computer* has it.
+* **It ends** when it is given back (`release: true`), at its time (`for`: 5 minutes
+  to 12 hours, 30 minutes when nothing is said; taken again it runs anew), and a
+  minute after its session has ended, also when that ran on another computer (told
+  again until this one has heard it, as is what a session gave back while this one
+  could not be reached). A team's role that was stopped as idle has ended too.
+* **For one command there**: `machine_run` with `hold` waits for its turn, has the
+  thing while the command runs and gives it back as that ends. The run is *queued*
+  meanwhile and says for whom it waits; the wait counts in its timeout, and one whose
+  turn never came says so. A run of the session that has the thing itself goes ahead,
+  and the thing is not free before that run has ended, whatever becomes of the
+  session's own turn, and however late it ends.
+* **An agreement, not a lock.** Mother Claude does not know the server or the phone:
+  it holds among sessions that ask. A team's lead agrees on the names in the tasks.
+* **You see it** under *What it has* on *Computers*, and *Free it* there gives it to
+  the next that waits (`POST /api/machines/holds/free {name, until?}`: `409
+  hold_changed` when it is another's by now than the page showed).
+
+The computer the thing is on keeps it (`<app data>/machines/holds.json`, over a
+restart too, but for what runs had), at most 10 for a session. A session of another
+computer needs that one's **Run** permission for its computer (`POST /peer/holds`,
+`/peer/holds/release`; the capability `holds`). Mother Claude asks nobody, as taking a
+turn changes nothing on any computer. (A session whose mode asks before it uses a tool
+gets Claude Code's own prompt, which a permission for commands or tasks there answers:
+[PERMISSIONS.md](PERMISSIONS.md).)
 
 ## Moving a session to another computer
 
@@ -763,7 +811,7 @@ The readiness test then runs a fixed `echo` each way *Run* is given
 
 ### How a session uses it
 
-Every session sees five tools, as `mcp__plugin_mother-claude_mc__machine_…`
+Every session sees six tools for it, as `mcp__plugin_mother-claude_mc__machine_…`
 (the reference is [MCP.md](MCP.md#machines)):
 
 | Tool | Does |
@@ -773,6 +821,7 @@ Every session sees five tools, as `mcp__plugin_mother-claude_mc__machine_…`
 | `machine_wait` | waits again for a run that is still running |
 | `machine_output` | reads a run's whole output, page by page — or brings a file it made into the project |
 | `machine_cancel` | stops a run, with everything it started |
+| `machine_hold` | takes a thing only one session may use at a time there, or gives it back ([Taking turns](#taking-turns)) |
 
 Ask in your own words — *run the tests on DESKTOP-PC* — and Claude looks
 the computer up (it runs PowerShell there), then calls `machine_run`:

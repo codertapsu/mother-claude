@@ -65,6 +65,8 @@ export interface MachineRun {
   timeoutSecs: number;
   artifactsGlob: string | null;
   state: RunState;
+  /** Who has what it is to use alone, while it waits for its turn. */
+  waits?: string | null;
   error: string | null;
   exitCode: number | null;
   createdAt: number;
@@ -174,13 +176,13 @@ export function runEnded(s: RunState): boolean {
   return !['sending', 'queued', 'preparing', 'running'].includes(s);
 }
 
-/** A run's state in words. */
-export function runStateLabel(s: RunState): string {
+/** A run's state in words; `waits`: it waits for its turn on something. */
+export function runStateLabel(s: RunState, waits = false): string {
   switch (s) {
     case 'sending':
       return tr('Sending the code');
     case 'queued':
-      return tr('Waiting for its folder');
+      return waits ? tr('Waiting for its turn') : tr('Waiting for its folder');
     case 'preparing':
       return tr('Setting up its folder');
     case 'running':

@@ -53,6 +53,7 @@ pub const CAPABILITIES: &[&str] = &[
     super::work::roles::CHATGPT,
     super::work::repos::CAPABILITY,
     super::resources::CAPABILITY,
+    super::holds::CAPABILITY,
     crate::chatgpt::elsewhere::SHARED,
     TURN_MESSAGES,
     SYNC,

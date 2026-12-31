@@ -8,6 +8,9 @@
 //! * `machine_run {machine, command, cwd?, timeout?, artifacts?}` — the run;
 //!   an approval here unless a permission covers it; waits up to 10
 //!   minutes.
+//! * `machine_hold {name, machine?, for?, note?, wait?, release?}` — what only
+//!   one session may use at a time on a computer (`machines::holds`): taken,
+//!   waited for, given back; `machine_run`'s `hold` for the time of a run.
 //! * `machine_wait {id, timeout?}`, `machine_output {id, from?, max?}` /
 //!   `{id, artifact, into?, replace?}`, `machine_cancel {id}`.
 //! * `machine_task {machine, task, permissionMode?, model?, effort?}` — an
@@ -25,7 +28,7 @@ use serde_json::{json, Value};
 
 use super::{fetch, source, tasks};
 use crate::machines::grants::Grant;
-use crate::machines::resources;
+use crate::machines::{holds, resources};
 use crate::mcp::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
 
 /// The longest `machine_run` may take here: an approval (10 minutes), the
@@ -89,7 +92,8 @@ pub fn register(r: &mut Registry) {
              and hand it tasks (mayTask), and its versions. `has` says what each one has, this \
              computer included: how much memory and disk is free and how busy its processors \
              are, the programs on it with their versions (Docker, Node.js, Xcode, …), whether \
-             ChatGPT is ready there, and how full each Claude plan is: use it to choose the one \
+             ChatGPT is ready there, how full each Claude plan is, and what one session uses \
+             alone there now (held; machine_hold): use it to choose the one \
              that can do the work and has room for it.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ToolAnnotations {
@@ -139,6 +143,11 @@ pub fn register(r: &mut Registry) {
                     "artifacts": {
                         "type": "string",
                         "description": "A glob of files the run makes, relative to the project's top (e.g. target/release/*.exe): listed with their sizes when it ends (500 at most); bring one here, or all of them, with machine_output's `artifact`."
+                    },
+                    "hold": {
+                        "type": "string",
+                        "maxLength": holds::NAME_MAX,
+                        "description": "What only one session may use at a time there, by the name the others know it by (a test server, a phone; see machine_hold): the run waits for its turn, and has it until it ends. The wait counts in its timeout."
                     }
                 },
                 "required": ["machine", "command"],
@@ -163,6 +172,7 @@ pub fn register(r: &mut Registry) {
                     None => None,
                 },
                 artifacts: text(&args, "artifacts"),
+                hold: text(&args, "hold"),
             };
             if ask.machine.trim().is_empty() {
                 return Err(ToolError::invalid(
@@ -173,6 +183,80 @@ pub fn register(r: &mut Registry) {
             source::run(&ctx.state, &ctx.caller, ask)
                 .await
                 .map(ToolOutput::text)
+        },
+    );
+    r.add_with_limit(
+        def(
+            "machine_hold",
+            "Use a thing alone for a while",
+            "Take turns on what only one session can use at a time on a computer: a test server, a \
+             port, a phone, a build folder. Take it before you use it, by the name the others \
+             know it by, and give it back (release: true) as soon as you are done. Whoever \
+             asks meanwhile hears who has it, until when and what for, and may wait for its \
+             turn. It ends by itself at its time, and when this session ends. Nothing is \
+             locked: it holds among sessions that ask, so agree on the name first (a \
+             team's lead writes it in the tasks). machine_list says what is taken on each \
+             computer; for one command there, machine_run has `hold`.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "maxLength": holds::NAME_MAX,
+                        "description": "What it is, as everybody calls it: \"test server 5720\". However it is written: case and spaces do not count."
+                    },
+                    "machine": {
+                        "type": "string",
+                        "description": "The computer it is on, by its name or id (machine_list). Left out: the one this session runs on."
+                    },
+                    "for": {
+                        "type": "string",
+                        "description": "For how long at most, \"5m\" to \"12h\" (default \"30m\"). Taken again while you have it, it runs anew from then."
+                    },
+                    "note": {
+                        "type": "string",
+                        "maxLength": holds::NOTE_MAX,
+                        "description": "What for, in a few words: who waits for it reads that."
+                    },
+                    "wait": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": holds::WAIT_MAX_SECS,
+                        "description": "Seconds to wait for your turn while somebody else has it (default 0: you hear who, at once)."
+                    },
+                    "release": {
+                        "type": "boolean",
+                        "description": "true: give it back."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            ToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(false),
+                idempotent_hint: Some(true),
+                open_world_hint: Some(false),
+            },
+        ),
+        Some(WAIT_LIMIT),
+        |ctx: ToolCtx, args: Value| async move {
+            let secs = number(&args, "wait")?.unwrap_or(0);
+            let wanted = holds::Wanted {
+                machine: text(&args, "machine"),
+                name: text(&args, "name").unwrap_or_default(),
+                for_ms: match text(&args, "for") {
+                    Some(t) => holds::span(&t).map_err(ToolError::invalid)?,
+                    None => holds::FOR_MS,
+                },
+                note: text(&args, "note"),
+                wait_secs: u64::try_from(secs)
+                    .map_err(|_| ToolError::invalid("`wait` is 0 or more seconds."))?,
+                release: args.get("release").and_then(Value::as_bool) == Some(true),
+            };
+            holds::hold(&ctx.state, &ctx.caller, wanted)
+                .await
+                .map(ToolOutput::json)
         },
     );
     r.add_with_limit(

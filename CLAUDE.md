@@ -1951,9 +1951,10 @@ developed on `main`, as the rest of the app is. Invariants:
   list on the `PATH` a run has (`resources::programs`, asked their version
   once an hour, only while paired or looked at), ChatGPT's standing and how
   full each Claude plan is, as known already. **Names, versions and numbers
-  only** — never a path, a file, the environment, an email or an account's
-  id. `GET /peer/resources` answers a paired computer with `view` while
-  Machines is on (the capability `resources`); what others said is kept in
+  only** (and, in their words, what this computer's and the asking one's
+  sessions use alone here: `holds`) — never a path, a file, the environment, an
+  email or an account's id. `GET /peer/resources` answers a paired computer with
+  `view` while Machines is on (the capability `resources`); what others said is kept in
   memory only (`resources::peers`), never in `machines.json`, and forgotten
   with the grant or the pairing. `machine_list` gives it to sessions
   (`has`). Programs are looked for only once `lib.rs` called
@@ -2044,6 +2045,16 @@ developed on `main`, as the rest of the app is. Invariants:
   (`Invoke-Expression`: its parser's errors, too) and runs get `PYTHONUTF8=1`;
   after a change there run `shell.rs`'s Windows tests on the PC. Tests run
   real `echo`/`exit`/`sleep` in zsh or PowerShell, never `claude`.
+- **Taking turns** (`machines::holds`, `machine_hold`, docs/MACHINES.md): what only
+  one session may use at a time on a computer, by a name. The computer it is on
+  keeps it (`machines/holds.json`), for its own sessions and for those of a
+  computer that has its `run` grant (the capability `holds`); it ends at its time,
+  with the run it was taken for (`machine_run` `hold`, `holds::Turn`: never before
+  that run has ended, whatever becomes of the session's own turn), and a minute
+  after its session has ended (`holds::sweep`, on other computers too, told again
+  until they heard it). What is free goes to who has waited longest, at once; a
+  third computer never hears whose it is. An agreement among sessions that ask:
+  nothing is locked, no card.
 - **Tasks on another computer** (`machines::work::tasks`, plan Phase 4
   decision 6): `machine_task` needs the target's `run` grant and an
   approval on the source unless a permission covers it (tasks from the

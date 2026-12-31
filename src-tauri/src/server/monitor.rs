@@ -511,6 +511,10 @@ async fn run_cycle(state: &AppState, cycle: &mut Cycle, trigger: Trigger) {
         }
     }
 
+    // What sessions that have ended used alone is free.
+    let runs = |id: &str| summaries.iter().any(|s| s.live && s.id == id);
+    crate::machines::holds::sweep(state, &runs);
+
     // Fleet.
     let names: HashMap<&str, &str> = summaries
         .iter()

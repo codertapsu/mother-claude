@@ -380,6 +380,12 @@ pub struct RunRecord {
     pub wanted: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_note: Option<String>,
+    /// What it uses alone there while it runs (`holds`), by its name, and who has
+    /// that while it waits for its turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
     pub state: RunState,
     #[serde(default)]
     pub error: Option<String>,

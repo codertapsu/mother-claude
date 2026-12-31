@@ -103,6 +103,23 @@ describe('RunsCardComponent', () => {
     ]);
   });
 
+  it('says whose turn it waits for, until it has it', async () => {
+    const waits = 'It waits for its turn: “shop/tester” uses “test server” until Dec 31, 14:30.';
+    const queued = { state: 'queued', exitCode: null, startedAt: null, endedAt: null } as const;
+    const el = await render([
+      run({ id: 'run_1111111111111111', ...queued, waits }),
+      run({ id: 'run_2222222222222222', ...queued }),
+      // (What it waited for is no news of one that has ended.)
+      run({ id: 'run_3333333333333333', state: 'cancelled', exitCode: null, waits }),
+    ]);
+    const rows = [...el.querySelectorAll('ul.list > li')];
+    expect(text(rows[0])).toContain('Waiting for its turn');
+    expect(text(rows[0].querySelector('.waits'))).toBe(waits);
+    expect(text(rows[1])).toContain('Waiting for its folder');
+    expect(rows[1].querySelector('.waits')).toBeNull();
+    expect(rows[2].querySelector('.waits')).toBeNull();
+  });
+
   it('lists runs both ways with how each stands, and cancels a running one', async () => {
     asDesktop({ hostOs: 'macos' });
     const running = run({

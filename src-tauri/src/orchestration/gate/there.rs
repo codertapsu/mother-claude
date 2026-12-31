@@ -403,6 +403,7 @@ impl There {
             project,
             cwd: self.place.rel.clone(),
             command: step.cmd.clone(),
+            hold: None,
             wanted: match brings(team, self.subject, &step.check) {
                 Some((_, c)) => c.artifacts,
                 None => Vec::new(),

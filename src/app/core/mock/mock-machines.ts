@@ -412,6 +412,7 @@ export class MockMachines {
     if (path === '/machines/resources' && method === 'GET') {
       return json(mockResources(this.view().self, this.peers));
     }
+    if (path === '/machines/holds/free' && method === 'POST') return json({ freed: true });
     if (path === '/machines/setup' && method === 'GET') return json(this.setup());
     if (path === '/machines/settings' && method === 'GET') return json(this.settingsView());
     if (path === '/machines/accounts' && method === 'GET') return json(this.accounts());

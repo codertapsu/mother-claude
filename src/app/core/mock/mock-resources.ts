@@ -59,6 +59,14 @@ const PC: Resources = {
   ],
   chatgpt: { state: 'missing', usedUp: false },
   claude: [{ account: 'Default', windows: windows(42, 10) }],
+  held: [
+    {
+      name: 'test server',
+      by: 'storefront/scout',
+      note: 'recording the checkout',
+      until: Date.now() + HOUR / 2,
+    },
+  ],
 };
 
 /** What this computer and the paired ones have. */

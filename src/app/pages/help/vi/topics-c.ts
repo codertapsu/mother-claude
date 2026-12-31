@@ -932,7 +932,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Nhờ một phiên dùng tính năng này',
         intro:
-          'Hãy nói bằng lời của bạn, chẳng hạn “chạy bộ kiểm thử trên DESKTOP-PC”. Claude tìm các máy tính của bạn, viết lệnh cho shell của máy đó (zsh trên máy Mac, PowerShell trên Windows) rồi chạy nó. Claude có năm công cụ cho việc này:',
+          'Hãy nói bằng lời của bạn, chẳng hạn “chạy bộ kiểm thử trên DESKTOP-PC”. Claude tìm các máy tính của bạn, viết lệnh cho shell của máy đó (zsh trên máy Mac, PowerShell trên Windows) rồi chạy nó. Claude có sáu công cụ cho việc này:',
         terms: [
           {
             term: '`machine_list`',
@@ -951,10 +951,15 @@ const TOPICS: HelpTopicSource[] = [
             term: '`machine_cancel`',
             text: 'Dừng một lần chạy, cùng mọi thứ nó đã khởi chạy.',
           },
+          {
+            term: '`machine_hold`',
+            text: 'Giữ lượt dùng một thứ mà mỗi lần chỉ một phiên dùng được ở đó, chẳng hạn máy chủ thử nghiệm hoặc điện thoại. Các phiên khác biết ai đang dùng, đến khi nào, và có thể chờ. Một lần chạy cũng có thể giữ lượt trong suốt thời gian chạy.',
+          },
         ],
         points: [
           'Phiên phải làm việc trong một kho git: mã nguồn của nó được gửi sang máy kia dưới dạng một bản chụp git. Phiên làm việc trong một worktree của dự án, chẳng hạn một vai trò của nhóm, gửi mã nguồn của worktree đó.',
           'Ở chế độ quyền mặc định của Claude Code, phiên sẽ hỏi trước khi dùng công cụ, như với mọi công cụ của Mother Claude. Việc đó chỉ cho phép phiên hỏi: mỗi lần chạy vẫn phải chờ bạn duyệt, ở mọi chế độ. Điều bạn đã cho phép bằng **Cho phép và ghi nhớ…** trả lời cả hai.',
+          'Thứ mà một phiên đang dùng riêng hiện trong **Máy này có gì** trên ô của máy tính đó. **Giải phóng** ở đó chuyển nó cho phiên chờ tiếp theo; nếu không, nó được trả khi hết giờ, hoặc một phút sau khi phiên kết thúc.',
         ],
       },
       {

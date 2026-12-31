@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::grants::Grant;
+use super::holds::{self, Shown};
 use crate::chatgpt::routes::Standing;
 use crate::claude::model::{PlanUsage, PlanWindow, SessionStatus};
 use crate::orchestration::board::clock;
@@ -72,8 +73,11 @@ async fn get_all(Authed(_): Authed, State(state): State<AppState>) -> Json<peers
 /// sessions, while Machines is on here.
 async fn peer_get(ctx: ClientContext, State(state): State<AppState>) -> ApiResult<Json<Resources>> {
     super::serving(&state)?;
-    super::routes::granted(&state, &ctx, Grant::View)?;
-    Ok(Json(here(&state).await))
+    let from = super::routes::granted(&state, &ctx, Grant::View)?;
+    // (What a third computer's sessions do is not this one's to say.)
+    let held = holds::taken_here(&state, Some(&from));
+    let here = here(&state).await;
+    Ok(Json(Resources { held, ..here }))
 }
 
 /// A computer as others see it. Read tolerantly: another version may say
@@ -91,6 +95,9 @@ pub struct Resources {
     pub chatgpt: ChatGptThere,
     /// Its Claude sign-ins, the Default first.
     pub claude: Vec<ClaudeThere>,
+    /// What one session uses alone there now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Shown>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -143,7 +150,8 @@ pub struct ChatGptThere {
     pub images: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<PlanWindow>,
-    /// The plan is used up for now (until the window that is full resets).
+    /// The plan is used up for now, until the window that is full resets: that
+    /// hour (epoch ms), when OpenAI says it (an older Mother Claude does not).
     pub used_up: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used_up_until: Option<i64>,
@@ -202,6 +210,8 @@ impl Resources {
             short(&mut c.account, 80);
             plain(&mut c.windows);
         }
+        self.held.truncate(40);
+        self.held = self.held.into_iter().map(Shown::tidy).collect();
         self
     }
 
@@ -227,7 +237,17 @@ impl Resources {
             Value::Object(said.collect())
         });
         let measured = self.hardware.memory > 0;
-        json!({
+        let held = self.held.iter().map(|h| {
+            json!({
+                "name": h.name,
+                "by": h.by,
+                "on": h.on,
+                "until": clock(h.until),
+                "note": h.note,
+            })
+        });
+        let held: Vec<Value> = held.collect();
+        let mut said = json!({
             "processors": self.hardware.cpus,
             "processorKind": self.hardware.arch,
             "processorsBusyPercent": self.room.busy.map(f64::round),
@@ -251,7 +271,11 @@ impl Resources {
                 .iter()
                 .map(|c| json!({ "account": c.account, "usedPercent": used(&c.windows) }))
                 .collect::<Vec<_>>(),
-        })
+        });
+        if !held.is_empty() {
+            said["held"] = json!(held);
+        }
+        said
     }
 
     /// Whether the same can be done there as with `other`: what is on it and
@@ -355,6 +379,7 @@ pub async fn here(state: &AppState) -> Resources {
         programs: state.machines.resources.programs(state).await,
         chatgpt,
         claude,
+        held: holds::taken_here(state, None),
     };
     let kept = &state.machines.resources.here;
     *kept.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(now.clone()));
@@ -444,6 +469,7 @@ mod tests {
             "room": { "busy": 700.0 },
             "programs": vec![json!({ "name": "x".repeat(300), "version": "1\u{1b}[31m" }); 500],
             "claude": [{ "account": "A".repeat(500), "windows": vec![window; 40] }],
+            "held": vec![json!({ "name": "s\nx".repeat(100), "until": 5 }); 90],
         }))
         .unwrap();
         let r = r.tidy();
@@ -456,6 +482,8 @@ mod tests {
             (80, 12)
         );
         assert_eq!(r.claude[0].windows[0].label, "fivehours");
+        assert_eq!((r.held.len(), r.held[0].name.len()), (40, 80));
+        assert!(!r.held[0].name.contains('\n'));
     }
 
     #[test]
@@ -507,6 +535,19 @@ mod tests {
             v["claude"],
             json!([{ "account": "Work", "usedPercent": { "five_hour": 42 } }])
         );
+        assert!(v.get("held").is_none(), "nothing is taken there");
+        let taken = Resources {
+            held: vec![Shown {
+                name: "test server".into(),
+                by: "shop/tester".into(),
+                until: 1_700_000_000_000,
+                ..Default::default()
+            }],
+            ..r
+        };
+        let v = taken.for_session();
+        assert_eq!(v["held"][0]["by"], "shop/tester", "{v}");
+        assert!(v["held"][0]["until"].is_string(), "a time as people say it");
         // Nothing measured: nothing claimed.
         let v = Resources::default().for_session();
         assert_eq!(

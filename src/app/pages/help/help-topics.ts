@@ -2695,7 +2695,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Ask a session to use it',
         intro:
-          "Ask in your own words, such as “run the tests on DESKTOP-PC”. Claude finds your computers, writes the command for that computer's shell (zsh on a Mac, PowerShell on Windows) and runs it. It has five tools for it:",
+          "Ask in your own words, such as “run the tests on DESKTOP-PC”. Claude finds your computers, writes the command for that computer's shell (zsh on a Mac, PowerShell on Windows) and runs it. It has six tools for it:",
         terms: [
           {
             term: '`machine_list`',
@@ -2711,10 +2711,15 @@ const TOPICS: HelpTopicSource[] = [
             text: 'Reads all a run printed, page by page, or brings files it made into the project.',
           },
           { term: '`machine_cancel`', text: 'Stops a run, with everything it started.' },
+          {
+            term: '`machine_hold`',
+            text: 'Takes a turn on what only one session can use at a time there, such as a test server or a phone. The others hear who has it and until when, and can wait. A run can take it, too, for as long as it lasts.',
+          },
         ],
         points: [
           "The session must work in a git repository: its code goes to the other computer as a git snapshot. A session in a worktree of the project, such as a team's role, sends that worktree's code.",
           "In Claude Code's default permission mode the session first asks to use the tool, as for any of Mother Claude's tools. That only lets it ask: each run still waits for your approval, in every mode. What you allowed with **Allow for…** answers both.",
+          "What a session uses alone shows under **What it has** on that computer's card. **Free it** there gives it to the next one that waits; without that it is free at its time, or a minute after its session has ended.",
         ],
       },
       {

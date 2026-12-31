@@ -32,7 +32,7 @@ use crate::machines::choice::{self, Needs, What};
 use crate::machines::chunks::{self, PutError};
 use crate::machines::grants::Grant;
 use crate::machines::store::PeerRecord;
-use crate::machines::{self as m, code, moves};
+use crate::machines::{self as m, code, holds, moves};
 use crate::mcp::{Caller, ToolError};
 use crate::orchestration::copies::counts_as;
 use crate::pending::{self, WaitEnd};
@@ -288,6 +288,8 @@ pub struct Ask {
     pub cwd: Option<String>,
     pub timeout_secs: Option<u64>,
     pub artifacts: Option<String>,
+    /// What it uses alone there while it runs (`machines::holds`).
+    pub hold: Option<String>,
 }
 
 /// The other computer's answer to *where would it run* ([`ask_where`]).
@@ -557,6 +559,8 @@ pub(crate) struct Order {
     pub artifacts: Option<String>,
     /// The files a team's check brings back, by their globs.
     pub wanted: Vec<String>,
+    /// What it uses alone there while it runs.
+    pub hold: Option<String>,
     pub dangerous: bool,
     /// The session that asked, or the team's check that did.
     pub session: Option<String>,
@@ -630,6 +634,8 @@ fn enter(
         artifacts_glob: order.artifacts,
         wanted: order.wanted,
         files_note: None,
+        hold: order.hold,
+        waits: None,
         state: RunState::Sending,
         error: None,
         exit_code: None,
@@ -773,6 +779,10 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
     if let Some(why) = why_not(state, &peer) {
         return Err(ToolError::new("not_allowed", why));
     }
+    let hold = match ask.hold.as_deref().filter(|h| !h.trim().is_empty()) {
+        Some(name) => Some(holds::there(&peer, name)?),
+        None => None,
+    };
     let asker = asker(state, caller).await?;
     let cwd = match ask.cwd.as_deref() {
         Some(c) => clean_cwd(c).ok_or_else(|| {
@@ -839,6 +849,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         timeout_secs: timeout,
         artifacts,
         wanted: Vec::new(),
+        hold,
         dangerous: dangerous.is_some(),
         session: Some(asker.session),
         session_title: asker.title,
@@ -930,6 +941,7 @@ async fn send(
             "session": r.session,
             "sessionTitle": r.session_title,
             "check": r.check,
+            "hold": r.hold,
             "files": files,
         })),
         r.dangerous,
@@ -1004,6 +1016,7 @@ fn take_status(state: &AppState, run: &Run, v: &Value) {
         .get("state")
         .and_then(|x| serde_json::from_value(x.clone()).ok());
     let before = run.state();
+    let waited = run.peek(|r| r.waits.clone());
     let num = |k: &str| s.get(k).and_then(Value::as_i64);
     run.update(|r| {
         r.unreachable = false;
@@ -1050,7 +1063,11 @@ fn take_status(state: &AppState, run: &Run, v: &Value) {
         if let Some(t) = s.get("tail").and_then(Value::as_str) {
             r.tail = tail_of(t, TAIL).to_string();
         }
+        r.waits = s.get("waits").and_then(Value::as_str).map(|w| clip(w, 400));
     });
+    if run.peek(|r| r.waits != waited) {
+        publish(state);
+    }
     let after = run.state();
     if after != before {
         if after.ended() && run.peek(|r| r.ended_at.is_none()) {
@@ -1210,11 +1227,14 @@ pub fn describe(r: &RunRecord, waited_secs: u64) -> String {
         } else {
             String::new()
         };
-        let waiting = match r.state {
-            RunState::Sending => "Its code is still on its way there.",
-            RunState::Queued => "It waits for another run in its work folder to end.",
-            RunState::Preparing => "Its work folder is being set to the code.",
-            _ => "It is still running.",
+        let waiting = match (r.state, &r.waits) {
+            (RunState::Sending, _) => "Its code is still on its way there.".to_string(),
+            (RunState::Queued, Some(who)) => format!("It waits for its turn: {who}."),
+            (RunState::Queued, None) => {
+                "It waits for another run in its work folder to end.".into()
+            }
+            (RunState::Preparing, _) => "Its work folder is being set to the code.".into(),
+            _ => "It is still running.".into(),
         };
         out.push_str(&format!(
             "{waiting}{so_far} (waited {} min.) Wait for it with machine_wait {{\"id\":\"{}\"}}, \
@@ -1250,6 +1270,11 @@ pub fn describe(r: &RunRecord, waited_secs: u64) -> String {
         RunState::Cancelled => {
             format!("It was cancelled{took}; its whole process tree was stopped.")
         }
+        RunState::TimedOut if r.started_at.is_none() => format!(
+            "Its command never started within its {} s: {}",
+            r.timeout_secs,
+            r.error.as_deref().unwrap_or("it still waited.")
+        ),
         RunState::TimedOut => format!(
             "It ran out of time ({} s){took}; its whole process tree was stopped.",
             r.timeout_secs
@@ -1699,6 +1724,8 @@ mod tests {
             artifacts_glob: None,
             wanted: Vec::new(),
             files_note: None,
+            hold: None,
+            waits: None,
             state,
             error: None,
             exit_code: None,
@@ -1748,6 +1775,23 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("compiling…"), "{t}");
+        // Waiting for what another session uses; and when its time ran out
+        // before its turn came, its command never started.
+        let mut r = record(RunState::Queued);
+        r.waits = Some("«the phone» is used by shop/a until Dec 31, 14:30".into());
+        let t = describe(&r, 600);
+        assert!(
+            t.contains("It waits for its turn: «the phone» is used"),
+            "{t}"
+        );
+        let mut r = record(RunState::TimedOut);
+        assert!(describe(&r, 0).contains("its whole process tree was stopped"));
+        (r.started_at, r.error) = (None, Some("«the phone» was used by shop/a.".into()));
+        let t = describe(&r, 0);
+        assert!(
+            t.contains("Its command never started within its 1800 s: «the phone»"),
+            "{t}"
+        );
         // Files it made.
         let mut r = record(RunState::Done);
         r.exit_code = Some(0);

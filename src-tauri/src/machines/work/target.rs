@@ -30,7 +30,7 @@ use super::{
 use crate::claude::paths;
 use crate::machines::chunks::{self, AppendError, Refusal};
 use crate::machines::grants::Grant;
-use crate::machines::{self as m, code, moves};
+use crate::machines::{self as m, code, holds, moves};
 use crate::server::context::{ClientContext, Principal};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -351,6 +351,9 @@ pub struct BeginBody {
     /// The team's check that asks, in place of a session.
     #[serde(default)]
     pub check: Option<super::CheckRun>,
+    /// What it uses alone here while it runs.
+    #[serde(default)]
+    pub hold: Option<String>,
     pub files: Vec<FileSpec>,
 }
 
@@ -437,6 +440,10 @@ fn check_begin(b: &BeginBody, in_dir: &Path) -> ApiResult<()> {
         {
             return Err(bad("The team's check."));
         }
+    }
+    let name = b.hold.as_deref();
+    if name.is_some_and(|n| holds::name_of(n).as_deref() != Some(n)) {
+        return Err(bad("What it uses alone."));
     }
     if b.files.len() > MAX_FILES {
         return Err(bad("Too many files."));
@@ -554,6 +561,8 @@ pub async fn begin(
             timeout_secs: b.timeout_secs,
             artifacts_glob: b.artifacts.clone(),
             wanted: b.wanted.clone(),
+            hold: b.hold.clone(),
+            waits: None,
             files_note: None,
             state: RunState::Sending,
             error: None,
@@ -681,6 +690,7 @@ fn finish_early(state: &AppState, run: &Arc<Run>, s: RunState, error: Option<Str
         if r.error.is_none() {
             r.error = error;
         }
+        r.waits = None;
         r.ended_at = Some(now);
     });
     state.machines.work.save(run);
@@ -824,12 +834,52 @@ async fn keep_made(state: &AppState, next: &RunRecord) {
     }
 }
 
-/// The run itself: its work folder's turn, the folder set to the
-/// snapshot, the command in this computer's shell, the files its glob
-/// names, the record kept and audited.
+/// The turn of `run` on what it uses alone here, waited for until its time is
+/// over or somebody cancels it: then it is ended, and there is `None`.
+async fn its_turn(
+    state: &AppState,
+    run: &Arc<Run>,
+    ask: holds::Ask,
+    deadline: tokio::time::Instant,
+) -> Option<holds::Turn> {
+    let tell = |who: Option<String>| {
+        run.update(|r| r.waits = who);
+        publish(state);
+    };
+    let mut cancel = run.cancelled();
+    let got = tokio::select! {
+        t = holds::for_run(state, ask, &tell) => Some(t),
+        _ = until_true(&mut cancel) => None,
+        _ = tokio::time::sleep_until(deadline) => None,
+    };
+    let (s, why) = match got {
+        Some(Ok(turn)) => return Some(turn),
+        Some(Err(why)) => (RunState::Error, Some(why)),
+        None if run.cancel_asked() => (RunState::Cancelled, None),
+        None => {
+            let who = run.peek(|r| r.waits.clone()).unwrap_or_default();
+            let why = format!("Its time ran out while it waited for its turn: {who}.");
+            (RunState::TimedOut, Some(why))
+        }
+    };
+    finish_early(state, run, s, why);
+    None
+}
+
+/// The run itself: its turn on what it uses alone, its work folder's turn, the
+/// folder set to the snapshot, the command in this computer's shell, the files
+/// its glob names, the record kept and audited.
 async fn runner(state: AppState, run: Arc<Run>, snap: String) {
     let r = run.record();
     let deadline = deadline_of(&r);
+    // (Its own until this ends.)
+    let _turn = match holds::of_run(&r) {
+        Some(ask) => match its_turn(&state, &run, ask, deadline).await {
+            Some(turn) => Some(turn),
+            None => return,
+        },
+        None => None,
+    };
     let mut cancel = run.cancelled();
     // One run at a time per work folder.
     let lock = state.machines.work.lock_of(&r.work);

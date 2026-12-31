@@ -89,6 +89,7 @@ pub fn api_router() -> Router<AppState> {
         .merge(super::sync::routes::api_router())
         // Runs on other computers (Phase 4).
         .merge(super::work::routes::api_router())
+        .merge(super::holds::api_router())
         // Copies kept current (Phase 3b).
         .merge(super::copies::routes::api_router())
         // What this computer has (docs/PLAN-TOGETHER.md).
@@ -147,6 +148,7 @@ pub fn peer_router() -> Router<AppState> {
         .merge(super::sync::routes::peer_router())
         // Running commands for another computer (Phase 4).
         .merge(super::work::routes::peer_router())
+        .merge(super::holds::peer_router())
         // Copies of its sessions this computer keeps for it (Phase 3b).
         .merge(super::copies::routes::peer_router())
         // What this computer has (docs/PLAN-TOGETHER.md).

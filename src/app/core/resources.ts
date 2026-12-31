@@ -67,6 +67,8 @@ export interface Resources {
   chatgpt: ChatGptThere;
   /** Its Claude sign-ins, the Default first. */
   claude: { account: string; windows?: PlanWindow[]; readAt?: number }[];
+  /** What one session uses alone there now. */
+  held?: Held[];
 }
 
 /** Why a computer says nothing now. */

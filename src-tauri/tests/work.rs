@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::claude::model::{PendingItem, PendingKind, PendingSource};
 use mother_claude_lib::claude::ClaudeHome;
-use mother_claude_lib::machines::{self, code::GitRunner, transport};
+use mother_claude_lib::machines::{self, code::GitRunner, holds, transport};
 use mother_claude_lib::pending;
 use mother_claude_lib::server::{self, auth::Auth};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
@@ -1084,6 +1084,183 @@ async fn a_cancel_or_a_timeout_stops_the_run_there() {
     let r = call.await.unwrap();
     assert!(text(&r).contains("cancelled"), "{}", text(&r));
     assert_eq!(w.b.run(&id).await["state"], "cancelled");
+}
+
+/// What only one session may use at a time on a computer (docs/MACHINES.md
+/// "Taking turns"), taken by sessions of both: who comes second hears who has
+/// it, a run waits for its turn and gives it back as it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_of_two_computers_take_turns() {
+    let w = world().await;
+    let (a, b) = (&w.a, &w.b);
+    let folder = w.r.b.to_string_lossy().into_owned();
+    // (The same id on both: they are two sessions all the same.)
+    b.st.mark_owned(SID, &folder, 1).await;
+    let hold = |on: &'static str, mut args: Value| {
+        let name = w.b_name();
+        async move {
+            let m = match on {
+                "b" => b,
+                _ => {
+                    args["machine"] = json!(name);
+                    a
+                }
+            };
+            let r = m.tool("machine_hold", args).await;
+            assert!(!is_error(&r), "{}", text(&r));
+            r["structuredContent"].clone()
+        }
+    };
+    let v = hold(
+        "b",
+        json!({ "name": "Test server", "note": "recording", "for": "1h" }),
+    )
+    .await;
+    assert_eq!(
+        (&v["held"], &v["computer"]),
+        (&json!(true), &json!(w.b_name()))
+    );
+    let v = hold("a", json!({ "name": "test  SERVER" })).await;
+    assert_eq!(v["held"], false, "{v}");
+    assert_eq!(
+        (&v["note"], &v["on"]),
+        (&json!("recording"), &json!(w.b_name())),
+        "{v}"
+    );
+    let (_, has) = b.call("GET", "/host/resources", None).await;
+    assert_eq!(has["held"][0]["name"], "Test server", "{has}");
+    // It is not A's to give back.
+    let v = hold("a", json!({ "name": "test server", "release": true })).await;
+    assert_eq!(v["released"], false, "{v}");
+
+    // A run waits for it, and says for whom.
+    let ask = json!({ "machine": w.b_name(), "command": "echo mine", "hold": "test server",
+                      "timeout": 120 });
+    let freed = async {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let waits = loop {
+            let run = b.runs().await.into_iter().find(|r| r["waits"].is_string());
+            if let Some(r) = run {
+                break r;
+            }
+            assert!(Instant::now() < deadline, "the run never waited");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(waits["state"], "queued", "{waits}");
+        let why = waits["waits"].as_str().unwrap();
+        assert!(why.starts_with("«Test server» is used by "), "{why}");
+        let v = hold("b", json!({ "name": "test server", "release": true })).await;
+        assert_eq!(v["released"], true, "{v}");
+    };
+    let (r, ()) = tokio::join!(w.run(ask, "allow"), freed);
+    assert!(
+        text(&r).contains("exit code 0") && text(&r).contains("mine"),
+        "{}",
+        text(&r)
+    );
+    let run = b.run(&World::id_of(&r)).await;
+    assert_eq!(run["hold"], "test server", "{run}");
+    assert!(run.get("waits").is_none(), "{run}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !b.st.machines.holds.all(now()).is_empty() {
+        assert!(Instant::now() < deadline, "the run gave it back");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Taken from afar: a session there waits for its turn, and gets it.
+    let v = hold("a", json!({ "name": "test server" })).await;
+    assert_eq!(v["held"], true, "{v}");
+    let v = hold("b", json!({ "name": "test server" })).await;
+    assert_eq!(
+        (&v["held"], &v["on"]),
+        (&json!(false), &json!(a.name())),
+        "{v}"
+    );
+    let gives = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        hold("a", json!({ "name": "test server", "release": true })).await
+    };
+    let waits = hold("b", json!({ "name": "test server", "wait": 30 }));
+    let (v, gave) = tokio::join!(waits, gives);
+    assert_eq!(gave["released"], true, "{gave}");
+    assert_eq!(v["held"], true, "{v}");
+    // The person frees it.
+    let until = b.st.machines.holds.all(now())[0].until();
+    let free = |until: i64| {
+        let seen = json!({ "name": "TEST server", "until": until });
+        b.call("POST", "/machines/holds/free", Some(seen))
+    };
+    let (s, v) = free(until - 1).await;
+    assert_eq!(s, StatusCode::CONFLICT, "not what is on the screen: {v}");
+    assert_eq!(free(until).await.0, StatusCode::OK);
+    assert_eq!(free(until).await.0, StatusCode::NOT_FOUND);
+
+    // A session that has ended gives back what it had on the other computer
+    // too, a minute later.
+    let v = hold("a", json!({ "name": "the phone" })).await;
+    assert_eq!(v["held"], true, "{v}");
+    a.st.first_look.send_replace(true);
+    let gone = |after: i64| holds::sweep_at(&a.st, &|_| false, now() + after);
+    gone(0);
+    gone(59_000);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(b.st.machines.holds.all(now()).len(), 1, "it may be back");
+    gone(61_000);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !b.st.machines.holds.all(now()).is_empty() {
+        assert!(Instant::now() < deadline, "it was not given back");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Given back while that computer cannot be asked, it hears of it as soon as
+    // it can — and what is not this session's there is not given back twice.
+    let v = hold("a", json!({ "name": "the phone" })).await;
+    assert_eq!(v["held"], true, "{v}");
+    let back = json!({ "name": "the phone", "machine": w.b_name(), "release": true });
+    machines::set_enabled(&a.st, false);
+    let r = a.tool("machine_hold", back.clone()).await;
+    let said = is_error(&r) && text(&r).contains("gives it back for you as soon as it can");
+    assert!(said, "{}", text(&r));
+    holds::sweep_at(&a.st, &|_| true, now() + 61_000);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(b.st.machines.holds.all(now()).len(), 1);
+    machines::set_enabled(&a.st, true);
+    holds::sweep_at(&a.st, &|_| true, now() + 122_000);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !b.st.machines.holds.all(now()).is_empty() {
+        assert!(Instant::now() < deadline, "that computer never heard of it");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    machines::set_enabled(&a.st, false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let r = loop {
+        // (Its answer to the sweep may not have been noted yet.)
+        let r = a.tool("machine_hold", back.clone()).await;
+        if !is_error(&r) {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "{}", text(&r));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(r["structuredContent"]["released"], false, "{r}");
+    machines::set_enabled(&a.st, true);
+    greet(a, b).await;
+
+    // On a computer that does not let this one run there: refused.
+    let path = format!("/machines/{}", a.id());
+    let none = json!({ "grants": grants(false, false) });
+    let v = hold("a", json!({ "name": "the phone" })).await;
+    assert_eq!(v["held"], true, "{v}");
+    let (s, v) = b.call("PATCH", &path, Some(none)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    greet(a, b).await;
+    let ask = json!({ "name": "test server", "machine": w.b_name() });
+    let r = a.tool("machine_hold", ask).await;
+    assert!(is_error(&r) && text(&r).contains("Run"), "{}", text(&r));
+    // What its sessions had there is free as well.
+    assert_eq!(b.st.machines.holds.all(now()).len(), 1);
+    holds::sweep_at(&b.st, &|_| true, now());
+    assert!(b.st.machines.holds.all(now()).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
